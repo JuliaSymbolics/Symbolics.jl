@@ -213,6 +213,7 @@ export Grad, Divergence, Curl, Laplacian
 @public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
+include("derivativegraph.jl")
 
 export SymbolicsSparsityDetector
 
