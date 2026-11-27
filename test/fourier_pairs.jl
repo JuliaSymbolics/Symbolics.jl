@@ -108,3 +108,13 @@ end
     @test isequal(fourier(rect(t), t => w), Complex{Num}(sinc(w / (2 * Num(π)))))
     @test isequal(fourier(rect(t), t => w; convention = :ordinary), Complex{Num}(sinc(w)))
 end
+
+@testset "t^n coefficients are exact" begin
+    for n in (1, 5, 19, 20, 30)
+        F = numeric(fourier(t^n * exp(-t) * heaviside(t), t => w), w, Dict())
+        exact = factorial(big(n)) / (1 + im)^(n + 1)  # at w = 1
+        for v in (Int64(1), big(1), 1.0)
+            @test F(v) ≈ exact rtol = (v isa BigInt ? 1.0e-60 : 1.0e-12)
+        end
+    end
+end

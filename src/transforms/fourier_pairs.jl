@@ -51,10 +51,11 @@ function _split_factor(e, x)
     return Num(1), e
 end
 
-# 1 / z^m, for a positive integer `m` and `z = a + iw`, by the binomial theorem.
-function _invpow(a, w, m)
-    re = sum(binomial(big(m), k) * (-1)^(k ÷ 2) * a^(m - k) * w^k for k in 0:2:m)
-    im_ = sum((binomial(big(m), k) * (-1)^(k ÷ 2) * a^(m - k) * w^k for k in 1:2:m); init = Num(0))
+# K / z^m = K conj(z)^m / |z|^2m for an integer `K`, a positive integer `m` and `z = a + iw`,
+# by the binomial theorem, with each integer coefficient computed exactly.
+function _invpow(K, a, w, m)
+    re = sum(K * binomial(big(m), k) * (-1)^(k ÷ 2) * a^(m - k) * w^k for k in 0:2:m)
+    im_ = sum((K * binomial(big(m), k) * (-1)^(k ÷ 2) * a^(m - k) * w^k for k in 1:2:m); init = Num(0))
     den = (a^2 + w^2)^m
     return Complex{Num}(re / den, -im_ / den)
 end
@@ -79,13 +80,13 @@ function _match_onesided(args, x, facts)
     (cd === nothing || pq === nothing) && return nothing
     (c, d), (p, q) = cd, pq
     # with c = ±1, t = c (u - d)
-    SymbolicUtils.isconst(unwrap(c)) && unwrap_const(unwrap(c)) in (1, -1) || return nothing
+    SymbolicUtils.isconst(unwrap(c)) && unwrap_const(unwrap(c)) isa Integer && unwrap_const(unwrap(c)) in (1, -1) || return nothing
     n > 0 && !_iszero(unwrap(d)) && return nothing
     a = -p * c
     _positive(a, facts) || return nothing
     K0 = q - p * c * d
-    K = (_iszero(unwrap(K0)) ? 1 : exp(K0)) * c^n * factorial(big(n))
-    return u, (w, ν) -> K * _invpow(a, w, n + 1)
+    K = unwrap_const(unwrap(c))^n * factorial(big(n))
+    return u, (w, ν) -> (_iszero(unwrap(K0)) ? 1 : exp(K0)) * _invpow(K, a, w, n + 1)
 end
 
 # `(u, F)` with `g = h(u)` and `F(w, ν)` the angular transform of `h(t)` at `w = 2πν`.
@@ -134,7 +135,12 @@ function _transform_pair(op::FourierOperator, g::SymbolicT, facts)
     if matched !== nothing
         u, F = matched
         base = function (op′)
-            z = map(p -> _mapconsts(v -> _narrow(v, keepbig), p), reim(_pair_transform(op′, F)))
+            z = reim(_pair_transform(op′, F))
+            # integers stay big if machine arithmetic on them could overflow when evaluated
+            mass = Ref(big(0))
+            foreach(p -> _mapconsts(v -> (v isa Union{Integer, Rational} && (mass[] += abs(numerator(v)) + denominator(v)); v), p), z)
+            keepints = mass[] > typemax(Int)
+            z = map(p -> _mapconsts(v -> keepints && v isa Union{BigInt, Rational{BigInt}} ? v : _narrow(v, keepbig), p), z)
             return any(_nonfinite, z) ? nothing : Complex{Num}(Num(z[1]), Num(z[2]))
         end
         transformed = _transform_affine(op, g, u, base, facts)
