@@ -77,7 +77,7 @@ end
     @syms s z
     I = Integral(s in Symbolics.DomainSets.ClosedInterval(0, t^2))(s)
     for ex in (
-            f(t)^2, f(t) * f(2t), exp(-t^2), t * f(t), f(t^2), f(a * t), f(t + sign(t)),
+            f(t)^2, f(t) * f(2t), exp(t^2), t * f(t), f(t^2), f(a * t), f(t + sign(t)),
             f(t) * I, f(t) / (1 + t^2), f(t + z), t, f(Inf * t), f(1.0e-320 * t),
         )
         @test isequal(fourier(ex, t => w), F(ex))

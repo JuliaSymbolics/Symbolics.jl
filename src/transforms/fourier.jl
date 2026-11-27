@@ -156,26 +156,33 @@ function _kernel_beta(op::FourierOperator)
 end
 _at(op::T, point) where {T <: FourierOperator} = T(op.var, unwrap(point), op.convention)
 
-function _transform(op::FourierOperator, g::SymbolicT)::Complex{Num}
+function _transform(op::FourierOperator, g::SymbolicT, facts)::Complex{Num}
     x = op.var
     _iszero(g) && return zero(Complex{Num})
     _depends_on(g, x) || return Num(g) * _transform_term(op, Const{VartypeT}(1))
     if isadd(g)
-        return sum(a -> _transform(op, a), arguments(g))
+        return sum(a -> _transform(op, a, facts), arguments(g))
     elseif ismul(g)
         args = arguments(g)
         coeff = filter(a -> !_depends_on(a, x), args)
-        isempty(coeff) && return _transform_term(op, g)
+        isempty(coeff) && return _transform_pair(op, g, facts)
         rest = filter(a -> _depends_on(a, x), args)
-        return prod(Num, coeff) * _transform(op, unwrap(prod(Num, rest)))
+        return prod(Num, coeff) * _transform(op, unwrap(prod(Num, rest)), facts)
     elseif isdiv(g)
         num, den = arguments(g)
-        _depends_on(den, x) && return _transform_term(op, g)
-        return _transform(op, num) / Num(den)
+        _depends_on(den, x) && return _transform_pair(op, g, facts)
+        return _transform(op, num, facts) / Num(den)
     elseif iscall(g) && operation(g) isa SymbolicT
-        return _transform_affine(op, g)
+        args = arguments(g)
+        i = findall(a -> _depends_on(a, x), args)
+        length(i) == 1 || return _transform_term(op, g)
+        newargs = collect(SymbolicT, args)
+        newargs[only(i)] = x
+        h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
+        transformed = _transform_affine(op, g, args[only(i)], op′ -> _transform_term(op′, h), facts)
+        return something(transformed, _transform_term(op, g))
     end
-    return _transform_term(op, g)
+    return _transform_pair(op, g, facts)
 end
 
 # Numeric constants are widened to `BigInt` and `BigFloat` while the shift rule computes, so
@@ -196,52 +203,58 @@ _anyconst(pred, ex) = (found = Ref(false); _mapconsts(v -> (found[] |= pred(v); 
 _hasbigfloat(ex) = _anyconst(v -> v isa BigFloat, ex)
 _nonfinite(ex) = _anyconst(v -> v isa Number && !isfinite(v), ex)
 
-# h(c x + d) ↔ e^{-iβkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument
-# depending on `x`, with `c` a finite nonzero real number and `d` real.
-function _transform_affine(op::FourierOperator, g::SymbolicT)
+# h(c x + d) ↔ e^{-iβkd/c} H(k/c) / |c|, where `base(op′)` is the transform `H` of `h(x)` at
+# the point of `op′`, or `nothing` if the rule does not apply. `c` is a finite nonzero real
+# number, or a symbolic one whose sign `facts` prove, and `d` is real; `g` is `h(c x + d)`.
+function _transform_affine(op::FourierOperator, g::SymbolicT, u::SymbolicT, base, facts)
     x = op.var
-    args = arguments(g)
-    i = findall(a -> _depends_on(a, x), args)
-    length(i) == 1 || return _transform_term(op, g)
-    cd = _affine_parts(_mapconsts(_widen, args[only(i)]), x)
-    cd === nothing && return _transform_term(op, g)
+    cd = _affine_parts(_mapconsts(_widen, u), x)
+    cd === nothing && return nothing
     c, d = unwrap(cd[1]), unwrap(cd[2])
-    SymbolicUtils.isconst(c) && unwrap_const(c) isa Real && isfinite(unwrap_const(c)) &&
-        !iszero(unwrap_const(c)) && _isreal_symbolic(d) || return _transform_term(op, g)
-    (isone(unwrap_const(c)) && _iszero(d)) && return _transform_term(op, g)
-    ic = (c = unwrap_const(c)) isa Integer ? 1 // c : inv(c)
+    _isreal_symbolic(d) || return nothing
     keepbig = _hasbigfloat(g) || _hasbigfloat(op.point)
     narrow = v -> _narrow(v, keepbig)
+    if SymbolicUtils.isconst(c)
+        c = unwrap_const(c)
+        c isa Real && isfinite(c) && !iszero(c) || return nothing
+        (isone(c) && _iszero(d)) && return base(op)
+        ic = c isa Integer ? 1 // c : inv(c)
+        scale = narrow(abs(ic))
+        isfinite(scale) || return nothing
+    else
+        sgn = _positive(c, facts) ? 1 : _positive(-c, facts) ? -1 : return nothing
+        ic = 1 / Num(c)
+        scale = Num(_mapconsts(narrow, sgn * ic))
+        _nonfinite(scale) && return nothing
+    end
     k = Num(_mapconsts(_widen, op.point)) * ic
     point = _mapconsts(narrow, k)
     # a rounded phase constant this large would be off by more than about 1e-8 rad
     θ = _mapconsts(v -> (r = narrow(v); v isa BigFloat && r != v && abs(r) > 2^26 ? NaN : r), -_kernel_beta(op) * k * Num(d))
-    scale = narrow(abs(ic))
-    # a float that cannot represent the phase, point or scale would make the result wrong
-    (_nonfinite(point) || _nonfinite(θ) || !isfinite(scale)) && return _transform_term(op, g)
-    newargs = collect(SymbolicT, args)
-    newargs[only(i)] = x
-    h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
+    # a float that cannot represent the phase or point would make the result wrong
+    (_nonfinite(point) || _nonfinite(θ)) && return nothing
+    transformed = base(_at(op, point))
+    transformed === nothing && return nothing
     phase = _iszero(θ) ? 1 : Complex{Num}(cos(Num(θ)), sin(Num(θ)))
-    return phase * scale * _transform_term(_at(op, point), h)
+    return phase * scale * transformed
 end
 
-function _expand_transforms(ex::SymbolicT)::SymbolicT
+function _expand_transforms(ex::SymbolicT, facts)::SymbolicT
     iscall(ex) || return ex
     f = operation(ex)
     args = arguments(ex)
     f isa FourierOperator && return ex
     if (f === real || f === imag) && is_fourier_term(only(args))
         z = only(args)
-        return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z))))))
+        return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z)), facts), facts)))
     end
-    newargs = map(_expand_transforms, args)
+    newargs = map(a -> _expand_transforms(a, facts), args)
     all(i -> newargs[i] === args[i], eachindex(args)) && return ex
     return maketerm(SymbolicT, f, newargs, metadata(ex))
 end
 
 """
-    expand_transforms(ex)
+    expand_transforms(ex; assume = [])
 
 Apply the Fourier transform rules to every [`FourierTransform`](@ref) and
 [`Symbolics.InverseFourierTransform`](@ref) term in `ex`, innermost first. This is to
@@ -249,16 +262,22 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
 
   - linearity: sums, and factors that are provably free of the integration variable;
   - shift, scaling and reversal of a symbolic function, ``f(ct + d)``, with `c` a finite
-    nonzero real number (not a symbol) and `d` real and free of `t`:
-    ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention.
+    nonzero real number, or a symbol whose sign is proven as described below, and `d` real
+    and free of `t`: ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention;
+  - the table of transform pairs of decaying signals listed in the manual, such as
+    `rect(t / T)` and `exp(-a * t) * heaviside(t)`, and their shifts and scalings.
 
-A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
-`Complex{Num}` or an array of them.
+A pair is used only when its condition, such as `a > 0`, is proven: `a` is a positive
+number or `π`, or `assume` contains `a > 0` (or `a > c` for a number `c >= 0`), or `a` is a
+product, quotient, power or square root of proven positive factors. Each `assume` entry must
+have that form. A term no rule applies to, or whose condition is not proven, stays
+unevaluated, so the result is exact. `ex` may be a `Num`, a `Complex{Num}` or an array of
+them.
 """
-expand_transforms(ex::Num) = Num(_expand_transforms(unwrap(ex)))
-expand_transforms(ex::Complex{Num}) = Complex{Num}(expand_transforms(real(ex)), expand_transforms(imag(ex)))
-expand_transforms(ex::AbstractArray) = map(expand_transforms, ex)
-expand_transforms(ex) = ex
+expand_transforms(ex::Num; assume = []) = Num(_expand_transforms(unwrap(ex), _positive_facts(assume)))
+expand_transforms(ex::Complex{Num}; assume = []) = Complex{Num}(expand_transforms(real(ex); assume), expand_transforms(imag(ex); assume))
+expand_transforms(ex::AbstractArray; assume = []) = map(x -> expand_transforms(x; assume), ex)
+expand_transforms(ex; assume = []) = ex
 
 _transform_input(ex::Union{Num, Complex{Num}}) = ex
 _transform_input(ex::Real) = Num(ex)
@@ -266,10 +285,10 @@ _transform_input(ex::Complex) = Complex{Num}(ex)
 _transform_input(ex::SymbolicT) = symtype(ex) <: Complex ? Complex{Num}(ex) : Num(ex)
 
 """
-    fourier(ex, t => ω; convention = :angular)
+    fourier(ex, t => ω; convention = :angular, assume = [])
 
 The Fourier transform of `ex` with respect to `t`, as a function of `ω`:
-`expand_transforms(FourierTransform(t => ω; convention)(ex))`, where a numeric `ex` is first
+`expand_transforms(FourierTransform(t => ω; convention)(ex); assume)`, where a numeric `ex` is first
 converted to `Num` (the operator itself takes only symbolic arguments). The result is a
 `Complex{Num}` in which any part no rule applies to stays an unevaluated
 [`FourierTransform`](@ref) term. An array is transformed elementwise.
@@ -288,20 +307,20 @@ julia> fourier(f(2t), t => ω)
 (1//2)*real(FourierTransform(t => (1//2)*ω)(f(t))) + (1//2)*im*imag(FourierTransform(t => (1//2)*ω)(f(t)))
 ```
 """
-function fourier(ex, p::Pair; convention = :angular)
-    ex isa AbstractArray && return map(x -> fourier(x, p; convention), ex)
-    return expand_transforms(FourierTransform(p; convention)(_transform_input(ex)))
+function fourier(ex, p::Pair; convention = :angular, assume = [])
+    ex isa AbstractArray && return map(x -> fourier(x, p; convention, assume), ex)
+    return expand_transforms(FourierTransform(p; convention)(_transform_input(ex)); assume)
 end
 
 """
-    inverse_fourier(F, ω => t; convention = :angular)
+    inverse_fourier(F, ω => t; convention = :angular, assume = [])
 
 The inverse Fourier transform of `F` with respect to `ω`, as a function of `t`, under the
 same `convention` as [`fourier`](@ref):
-`expand_transforms(Symbolics.InverseFourierTransform(ω => t; convention)(F))`, with a numeric
+`expand_transforms(Symbolics.InverseFourierTransform(ω => t; convention)(F); assume)`, with a numeric
 `F` first converted to `Num`.
 """
-function inverse_fourier(ex, p::Pair; convention = :angular)
-    ex isa AbstractArray && return map(x -> inverse_fourier(x, p; convention), ex)
-    return expand_transforms(InverseFourierTransform(p; convention)(_transform_input(ex)))
+function inverse_fourier(ex, p::Pair; convention = :angular, assume = [])
+    ex isa AbstractArray && return map(x -> inverse_fourier(x, p; convention, assume), ex)
+    return expand_transforms(InverseFourierTransform(p; convention)(_transform_input(ex)); assume)
 end

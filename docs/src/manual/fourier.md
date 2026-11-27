@@ -22,6 +22,38 @@ so a transform term appears through `real(FourierTransform(t => ω)(f(t)))` and
 `imag(FourierTransform(t => ω)(f(t)))`. The `convention` keyword selects `:angular` (the
 default), `:ordinary` or `:unitary`.
 
+## Transform pairs
+
+The transforms of the decaying signals below are evaluated, together with their shifts and
+scalings `u = c t + d`, where `c` is a nonzero number or a symbol whose sign is proven. The
+table is in the angular convention, ``F(ω) = ∫ f(t) e^{-iωt} dt``; the other conventions
+follow from it, and [`inverse_fourier`](@ref) uses the same table.
+
+| ``f(t)`` | ``F(ω)`` | Condition |
+|:---------|:---------|:----------|
+| `rect(t / T)` | ``T \operatorname{sinc}(ωT / 2π)`` | ``T > 0`` |
+| `tri(t / T)` | ``T \operatorname{sinc}^2(ωT / 2π)`` | ``T > 0`` |
+| `sinc(B * t)` | ``\operatorname{rect}(ω / 2πB) / B`` | ``B > 0`` |
+| `sinc(B * t)^2` | ``\operatorname{tri}(ω / 2πB) / B`` | ``B > 0`` |
+| `exp(-a * t^2)` | ``\sqrt{π / a}\, e^{-ω^2 / 4a}`` | ``a > 0`` |
+| `exp(-a * t) * heaviside(t)` | ``1 / (a + iω)`` | ``a > 0`` |
+| `exp(a * t) * heaviside(-t)` | ``1 / (a - iω)`` | ``a > 0`` |
+| `exp(-a * abs(t))` | ``2a / (a^2 + ω^2)`` | ``a > 0`` |
+| `t^n * exp(-a * t) * heaviside(t)` | ``n! / (a + iω)^{n+1}`` | ``a > 0``, literal integer ``n ≥ 1`` |
+| `1 / (a^2 + t^2)` | ``(π / a)\, e^{-a \lvert ω \rvert}`` | ``a > 0`` |
+
+A pair is used only when its condition is proven: the parameter is a positive number, or the
+`assume` keyword states it (`assume = [a > 0]`), or it is a product, quotient, power or square
+root of proven positive factors. Otherwise the transform stays unevaluated; there is no
+assumptions engine.
+
+```julia
+using Symbolics: heaviside
+@variables t ω a
+fourier(exp(-a * t) * heaviside(t), t => ω; assume = [a > 0])  # a/(a² + ω²) - iω/(a² + ω²)
+fourier(exp(-a * t) * heaviside(t), t => ω)                    # stays unevaluated
+```
+
 ```@docs
 FourierTransform
 Symbolics.InverseFourierTransform
