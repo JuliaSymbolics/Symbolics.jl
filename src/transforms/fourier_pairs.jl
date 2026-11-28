@@ -51,13 +51,17 @@ function _split_factor(e, x)
     return Num(1), e
 end
 
-# K / z^m = K conj(z)^m / |z|^2m for an integer `K`, a positive integer `m` and `z = a + iw`,
-# by the binomial theorem, with each integer coefficient computed exactly.
+# K / (a + iw)^m = K e^{-imθ} / hypot(a, w)^m with θ = atan(w, a), for `a > 0` and an integer
+# `m >= 1`. Nothing squares `w`, which could overflow. Where |w| > a, θ is written as
+# sign(w) (π/2 - φ) with φ = atan(a, |w|) and the quarter turns are expanded exactly: θ itself
+# would be rounded near ±π/2 by more than the small component of the result.
 function _invpow(K, a, w, m)
-    re = sum(K * binomial(big(m), k) * (-1)^(k ÷ 2) * a^(m - k) * w^k for k in 0:2:m)
-    im_ = sum((K * binomial(big(m), k) * (-1)^(k ÷ 2) * a^(m - k) * w^k for k in 1:2:m); init = Num(0))
-    den = (a^2 + w^2)^m
-    return Complex{Num}(re / den, -im_ / den)
+    θ, φ = m * atan(w, a), m * atan(a, abs(w))
+    c, s = (1, 0, -1, 0)[mod(m, 4) + 1], (0, 1, 0, -1)[mod(m, 4) + 1]  # cos and sin of mπ/2
+    small = abs(w) <= a
+    re = ifelse(small, cos(θ), c * cos(φ) + s * sin(φ))
+    im_ = ifelse(small, sin(θ), sign(w) * (s * cos(φ) - c * sin(φ)))
+    return Complex{Num}(K * re / hypot(a, w)^m, -K * im_ / hypot(a, w)^m)
 end
 
 # `t^n exp(p t + q) heaviside(±t + d)`, which is `K h(u)` for `h(s) = s^n exp(-a s) heaviside(s)`.
@@ -102,8 +106,8 @@ function _match_pair(g, x, facts)
         ms === nothing && return nothing
         a, s = -ms[1], ms[2]
         _positive(a, facts) || return nothing
-        _iscall(s, ^) && _isconstval(arguments(s)[2], 2) && return arguments(s)[1], (w, ν) -> sqrt(Num(π) / a) * exp(-w^2 / (4a))
-        _iscall(s, abs) && return only(arguments(s)), (w, ν) -> 2a / (a^2 + w^2)
+        _iscall(s, ^) && _isconstval(arguments(s)[2], 2) && return arguments(s)[1], (w, ν) -> sqrt(Num(π) / a) * exp(-(w / (2 * sqrt(a)))^2)
+        _iscall(s, abs) && return only(arguments(s)), (w, ν) -> 2 * real(_invpow(1, a, w, 1))
     elseif f === (/) && !_depends_on(args[1], x) && isadd(args[2])
         terms = arguments(args[2])
         i = findall(a -> _depends_on(a, x), terms)
@@ -135,12 +139,7 @@ function _transform_pair(op::FourierOperator, g::SymbolicT, facts)
     if matched !== nothing
         u, F = matched
         base = function (op′)
-            z = reim(_pair_transform(op′, F))
-            # integers stay big if machine arithmetic on them could overflow when evaluated
-            mass = Ref(big(0))
-            foreach(p -> _mapconsts(v -> (v isa Union{Integer, Rational} && (mass[] += abs(numerator(v)) + denominator(v)); v), p), z)
-            keepints = mass[] > typemax(Int)
-            z = map(p -> _mapconsts(v -> keepints && v isa Union{BigInt, Rational{BigInt}} ? v : _narrow(v, keepbig), p), z)
+            z = map(p -> _mapconsts(v -> _narrow(v, keepbig), p), reim(_pair_transform(op′, F)))
             return any(_nonfinite, z) ? nothing : Complex{Num}(Num(z[1]), Num(z[2]))
         end
         transformed = _transform_affine(op, g, u, base, facts)

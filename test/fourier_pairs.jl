@@ -109,12 +109,21 @@ end
     @test isequal(fourier(rect(t), t => w; convention = :ordinary), Complex{Num}(sinc(w)))
 end
 
-@testset "t^n coefficients are exact" begin
-    for n in (1, 5, 19, 20, 30)
-        F = numeric(fourier(t^n * exp(-t) * heaviside(t), t => w), w, Dict())
-        exact = factorial(big(n)) / (1 + im)^(n + 1)  # at w = 1
-        for v in (Int64(1), big(1), 1.0)
-            @test F(v) ≈ exact rtol = (v isa BigInt ? 1.0e-60 : 1.0e-12)
+@testset "evaluation is accurate for integer, float and large frequencies" begin
+    # BigFloat references at a = 1, compared componentwise with Float64 evaluation: each part
+    # to 1e-12 relative, or below floatmin. At |w| = a, part of a result is an exact zero of
+    # cos(mπ/4), which is met only to rounding of the magnitude.
+    ws = (Int64(1), Int64(-7), Int64(1000), Int64(3_037_000_500), 0.25, -2.5, 1.0e6, 1.0e160, -1.0e160)
+    close(x, y, r, v) = abs(x - y) <= 1.0e-12 * abs(y) + floatmin(Float64) + (abs(v) == 1 ? 1.0e-14 * abs(r) : 0)
+    cases = Any[(n, t^n * exp(-t) * heaviside(t), v -> factorial(big(n)) / (1 + im * big(v))^(n + 1)) for n in (1, 5, 19, 30)]
+    push!(cases, (0, exp(-t) * heaviside(t), v -> 1 / (1 + im * big(v))))
+    push!(cases, (0, exp(-abs(t)), v -> 2 / (1 + big(v)^2)))
+    push!(cases, (0, exp(-t^2), v -> sqrt(big(π)) * exp(-big(v)^2 / 4)))
+    for (n, ex, ref) in cases
+        F = numeric(fourier(ex, t => w), w, Dict())
+        for v in ws
+            z, r = F(v), ref(v)
+            @test close(real(z), real(r), r, v) && close(imag(z), imag(r), r, v)
         end
     end
 end
