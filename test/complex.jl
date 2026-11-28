@@ -74,7 +74,8 @@ end
 
     for p in (wrapped, unwrapped, from_equation)
         @test p == Equation[real(original.lhs) ~ x, imag(original.lhs) ~ y]
-        @test p.original == original
+        @test p.original == wrapped.original
+        @test isequal(Symbolics.wrap(p.original.rhs), x + im * y)
     end
     for eq in (original, wrapped..., unwrapped..., from_equation...)
         @test unwrap_const(substitute(eq.lhs, values; fold = Val(true))) ==
@@ -150,8 +151,10 @@ end
     @test isequal(p_sym, Equation[0 ~ x, 1 ~ y])
     @test isequal(p_dep, Equation[Dx(ψ(t, 1)) ~ 0, 0 ~ ψ(t, 1)])
     @test isequal(p_z, Equation[real(z) ~ real(w), imag(z) ~ imag(w)])
-    @test p_dep.original == Equation(Dx(ψ(t, 1)), im * ψ(t, 1))
-    @test p_num.original == Equation(x + im * y, 1 + 2im)
+    @test isequal(Symbolics.wrap(p_dep.original.lhs), Dx(ψ(t, 1)))
+    @test isequal(Symbolics.wrap(p_dep.original.rhs), im * ψ(t, 1))
+    @test isequal(Symbolics.wrap(p_num.original.lhs), x + im * y)
+    @test unwrap_const(p_num.original.rhs) == 1 + 2im
 
     # the marked pair holds the same equations as ~
     for (a, b) in ((x + im * y, 1 + 2im), (im, x + y * im), (Dx(ψ(t, 1)), im * ψ(t, 1)), (z, w))
@@ -231,21 +234,20 @@ Base.promote_rule(::Type{HalfIntegerComponent}, ::Type{Float64}) = Float64
     rhs = complex(x, Num(0.5))
     eq = Equation(lhs, rhs)
     p = split_complex_equation(lhs, rhs)
-    @test p.original == eq
-    @test hash(p.original) == hash(eq)
-    @test Dict(eq => :input)[p.original] == Dict(p.original => :input)[eq] == :input
+    @test !isequal(p.original, eq)
     typed = Equation(Symbolics.term(complex, unwrap(x), unwrap(y); type = ComplexF64), 0)
     typed_original = split_complex_equation(typed).original
-    @test Dict(typed => :typed)[typed_original] == :typed
+    replaced = Equation(2 + 3im, 0)
+    @test substitute(typed_original, Dict(typed.lhs => 2 + 3im)) == replaced
     for fold in (Val(false), Val(true))
         sub = Dict(unwrap(x) => Float32(2.5))
         partial = substitute(typed_original, sub; fold)
         @test partial != typed
-        @test Dict(substitute(typed, sub; fold) => :partial)[partial] == :partial
+        @test substitute(partial, Dict(substitute(typed, sub; fold).lhs => 2 + 3im); fold) == replaced
         roundtrip(v) = substitute(substitute(v, Dict(unwrap(x) => unwrap(z)); fold), Dict(unwrap(z) => unwrap(x)); fold)
-        key = Dict(roundtrip(typed) => :renamed)
-        @test key[roundtrip(typed_original)] == :renamed
-        @test key[Equation(roundtrip(typed_original.lhs), 0)] == :renamed
+        rename_rule = Dict(roundtrip(typed).lhs => 2 + 3im)
+        @test substitute(roundtrip(typed_original), rename_rule; fold) == replaced
+        @test substitute(Equation(roundtrip(typed_original.lhs), 0), rename_rule; fold) == replaced
     end
     @test split_complex_equation(eq) == p == Equation[h ~ x, y ~ 0.5]
     @test split_complex_equation(p.original) == p
@@ -284,6 +286,73 @@ Base.promote_rule(::Type{HalfIntegerComponent}, ::Type{Float64}) = Float64
     end
 end
 
+@testset "wrapped Cartesian complex outputs and equation cache keys" begin
+    @variables x y
+    h = Int64(2)^53 + 1
+    source = Equation(complex(Num(h), y), complex(x, Num(0.5)))
+    stored = split_complex_equation(source).original
+    compile(side) = build_function(side, x, y; expression = Val{false})
+    entries = [eq => (compile(eq.lhs), compile(eq.rhs)) for eq in (source, stored)]
+    for order in (entries, reverse(entries))
+        cache = Dict(order)
+        @test length(cache) == 2
+        for xv in (h - 1, h)
+            @test real(cache[source][1](xv, 0.5)) == Float64(h)
+            @test real(cache[source][2](xv, 0.5)) == Float64(xv)
+            @test real(cache[stored][1](xv, 0.5)) == h
+            @test real(cache[stored][2](xv, 0.5)) == xv
+        end
+    end
+
+    sides = [Symbolics.wrap(stored.lhs), Symbolics.wrap(stored.rhs)]
+    rules = Dict{Any, Real}(unwrap(x) => h - 1, unwrap(y) => 0.5)
+    values = [Symbolics.value(substitute(s, rules; fold = Val(true))) for s in sides]
+    @test real.(values) == [h, h - 1]
+    @test imag.(values) == [0.5, 0.5]
+    @test [compile(side)(h - 1, 0.5) for side in sides] == values
+    oop, iip = build_function(sides, x, y; expression = Val{false})
+    @test oop(h - 1, 0.5) == values
+    dest = Vector{Complex{Real}}(undef, 2)
+    iip(dest, h - 1, 0.5)
+    @test dest == values
+    narrow = Vector{ComplexF64}(undef, 2)
+    iip(narrow, h - 1, 0.5)
+    @test narrow == ComplexF64.(values)
+    for parallel in (Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2))
+        make, _ = build_function(sides, x, y; expression = Val{false}, parallel)
+        @test real(make(h - 1, 0)[1]) == h
+        nested, _ = build_function([[s] for s in sides], x, y; expression = Val{false}, parallel, iip_config = (true, false))
+        @test real(nested(h - 1, 0)[1][1]) == h
+        homogeneous, _ = build_function([complex(x, y), complex(y, x)], x, y; expression = Val{false}, parallel)
+        @test homogeneous(1.0, 2.0) isa Vector{ComplexF64}
+    end
+    named = build_function((sides = sides,), x, y; expression = Val{false})
+    @test real(named(h - 1, 0).sides[1]) == h
+
+    constants = [complex(Num(h), Num(0)), complex(Num(0.5), Num(0.5))]
+    const_output, _ = build_function(constants; expression = Val{false})
+    @test real(first(const_output())) == h
+    native_output, _ = build_function([Equation(1 + 2im, x).lhs, unwrap(x)], x; expression = Val{false})
+    @test native_output(1.0) isa Vector{ComplexF64}
+
+    u = complex(x, y)
+    payload = Complex{Real}(h, 0.5)
+    @test build_function(u, u; expression = Val{false})(payload) === payload
+    ref_output, _ = build_function([u], [u, x]; expression = Val{false})
+    @test only(ref_output(Any[payload, 1])) === payload
+
+    typed(T) = Equation(Symbolics.term(complex, unwrap(x), unwrap(y); type = T), 0)
+    a, b = typed(ComplexF64), typed(ComplexF32)
+    ma, mb = split_complex_equation(a).original, split_complex_equation(b).original
+    replacement = Equation(2 + 3im, 0)
+    rule = Dict(a.lhs => 2 + 3im)
+    results = Dict(key => substitute(key, rule) for key in (ma, mb))
+    @test length(results) == 2
+    @test results[ma] == replacement
+    @test results[mb] == mb
+    @test results[split_complex_equation(a).original] == replacement
+end
+
 @testset "split_complex_equation checks mixed numeric component types" begin
     @variables y
     h = Int64(2)^53
@@ -312,7 +381,8 @@ end
         @test isequal((real(stored), imag(stored)), (r, i))
         for p in (split_complex_equation(a, rhs), split_complex_equation(eq))
             @test p == Equation[r ~ x, i ~ y]
-            @test p.original == eq
+            @test isequal(p.original.lhs, eq.lhs)
+            @test isequal(Symbolics.wrap(p.original.rhs), rhs)
             @test split_complex_equation(p.original) == p
         end
     end

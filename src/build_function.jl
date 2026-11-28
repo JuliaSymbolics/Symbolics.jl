@@ -143,6 +143,23 @@ end
 # Scalar output
 
 unwrap_nometa(x) = unwrap(x)
+
+function prepare_codegen_output(output, args)
+    bound = Set{SymbolicT}()
+    for arg in args, elem in (arg isa DestructuredArgs ? arg.elems : (arg,))
+        is_cartesian_call(elem) && push!(bound, elem)
+    end
+    function unwrap_leaf(x)
+        side = unwrap(x)
+        x isa Complex{Num} || return side
+        if is_cartesian_call(side) && !(side in bound)
+            return exact_complex_side(side)
+        end
+        return term(cartesian_output_value, side; type = symtype(side), shape = shape(side))
+    end
+    return _recursive_unwrap(output, unwrap_leaf)
+end
+
 function destructure_arg(arg::Union{AbstractArray, Tuple,NamedTuple}, inbounds, name)
     if !(arg isa Arr)
         DestructuredArgs(map(unwrap_nometa, arg), name, inbounds=inbounds, create_bindings=false)
@@ -160,7 +177,7 @@ const DEFAULT_OUTSYM = Symbol("ˍ₋out")
 
 _tuple_codegen(x::Tuple) = Code.MakeTuple(map(_tuple_codegen, x))
 _tuple_codegen(x::NamedTuple{names}) where {names} = term(NamedTuple{names}, _tuple_codegen(Tuple(x)))
-_tuple_codegen(x::AbstractArray) = _has_tuple(x) ? _make_array(x, typeof(x)) : x
+_tuple_codegen(x::AbstractArray) = _has_tuple(x) || is_cartesian_output(x) ? _make_array(x, typeof(x)) : x
 _tuple_codegen(x) = x
 _has_tuple(x) = x isa Union{Tuple, NamedTuple} || (x isa AbstractArray && any(_has_tuple, x))
 
@@ -184,7 +201,8 @@ function _build_function(target::JuliaTarget, op, args...;
                          cse = false,
                          nanmath = true,
                          kwargs...)
-    op = _recursive_unwrap(op)
+    dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
+    op = prepare_codegen_output(op, dargs)
     op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     if symtype(op) <: AbstractArray
         if wrap_code === nothing
@@ -193,7 +211,6 @@ function _build_function(target::JuliaTarget, op, args...;
         return _build_function(target, wrap(op), args...; conv, expression, expression_module, checkbounds, states, linenumbers, cse, nanmath, wrap_code, kwargs...)
     end
     states.rewrites[:nanmath] = nanmath
-    dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
     fun = Func(dargs, [], op)
     if wrap_code !== nothing
         fun = wrap_code(fun)
@@ -231,8 +248,8 @@ function _build_function(target::JuliaTarget, op::Arr, args...;
                          wrap_code = (identity, identity),
                          iip_config = (true, true),
                          kwargs...)
-    op = _recursive_unwrap(op)
     dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
+    op = prepare_codegen_output(op, dargs)
     states.rewrites[:nanmath] = nanmath
     if iip_config[1]
         oop_expr = wrap_code[1](Func(dargs, [], op))
@@ -407,12 +424,12 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
     if rhss isa SubArray
         rhss = copy(rhss)
     end
-    rhss = _recursive_unwrap(rhss)
     states.rewrites[:nanmath] = nanmath
     # We cannot switch to ShardedForm because it deadlocks with
     # RuntimeGeneratedFunctions
     dargs = map((x) -> destructure_arg(x[2], !checkbounds,
                                   Symbol("ˍ₋arg$(x[1])")), enumerate([args...]))
+    rhss = prepare_codegen_output(rhss, dargs)
     i = findfirst(x->x isa DestructuredArgs, dargs)
     if similarto === nothing
         similarto = force_SA ? SArray : i === nothing ? Array : dargs[i].name
@@ -496,7 +513,7 @@ function make_array(s::ShardedForm, closed_args, arr, similarto)
     end
     return SpawnFetch{typeof(s)}(
         first.(arrays), last.(arrays),
-        VcatReshape(size(arr))
+        VcatReshape(size(arr), any(is_cartesian_output, arr))
     )
 end
 
@@ -509,9 +526,14 @@ end
 
 struct VcatReshape{Dims}
     dims::Dims
+    preserve_components::Bool
 end
 
-(c::VcatReshape)(xs...) = reshape(vcat(xs...), c.dims)
+function (c::VcatReshape)(xs...)
+    c.preserve_components || return reshape(vcat(xs...), c.dims)
+    T = typejoin(map(eltype, xs)...)
+    return reshape(T[v for chunk in xs for v in chunk], c.dims)
+end
 
 function toexpr(p::SpawnFetch{MultithreadedForm}, st)
     args = isnothing(p.args) ?
@@ -607,10 +629,21 @@ function _make_array(rhs::LowerTriangular, similarto)
     return term(LowerTriangular, _make_array(parent(rhs), similarto))
 end
 
+cartesian_output_value(x) = x
+is_cartesian_output(x) = is_exact_complex(x) || (x isa BasicSymbolic && iscall(x) && operation(x) === cartesian_output_value)
+is_cartesian_output(x::Union{AbstractArray, Tuple, NamedTuple}) = any(is_cartesian_output, x)
+
+function create_cartesian_array(template, nd, dims, elems...)
+    A = template isa Type ? template : typeof(template)
+    return Code.create_array(A, eltype(elems), nd, dims, elems...)
+end
+
 function _make_array(rhss::AbstractArray, similarto, output_eltype = nothing)
     arr = nzmap(x->_make_array(x, similarto), rhss)
     if _issparse(arr)
         _make_sparse_array(arr, similarto)
+    elseif output_eltype === nothing && is_cartesian_output(rhss)
+        term(create_cartesian_array, similarto, Val(ndims(arr)), Val(size(arr)), arr...; type = Any, shape = shape(arr))
     else
         MakeArray(arr, similarto, output_eltype)
     end

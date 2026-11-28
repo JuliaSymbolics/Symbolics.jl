@@ -15,8 +15,9 @@ function pack_complex_source(source, meta; type = Number)
     return SymbolicUtils.setmetadata(packed, typeof(exact_complex), source)
 end
 
+is_cartesian_call(side) = side isa BasicSymbolic && iscall(side) && operation(side) === complex && length(arguments(side)) == 2
 function exact_complex_side(side)
-    if side isa BasicSymbolic && iscall(side) && operation(side) === complex && length(arguments(side)) == 2
+    if is_cartesian_call(side)
         return pack_complex_source(side, metadata(side))
     end
     return side
@@ -55,9 +56,10 @@ function source_side(side::SymbolicT)
     end
     return maketerm(typeof(side), complex, args, metadata(source === nothing ? side : source))::SymbolicT
 end
-Base.:(==)(a::Equation, b::Equation) =
-    isequal(source_side(a.lhs), source_side(b.lhs)) && isequal(source_side(a.rhs), source_side(b.rhs))
-Base.hash(a::Equation, salt::UInt) = hash(source_side(a.lhs), hash(source_side(a.rhs), salt))
+equal_equation_side(a, b) = isequal(a, b) && (!is_exact_complex(a) || isequal(source_side(a), source_side(b)))
+hash_equation_side(a, salt) = is_exact_complex(a) ? hash(source_side(a), hash(a, salt)) : hash(a, salt)
+Base.:(==)(a::Equation, b::Equation) = equal_equation_side(a.lhs, b.lhs) && equal_equation_side(a.rhs, b.rhs)
+Base.hash(a::Equation, salt::UInt) = hash_equation_side(a.lhs, hash_equation_side(a.rhs, salt))
 
 function Base.show(io::IO, eq::Equation)
     warn_load_latexify()
@@ -96,8 +98,10 @@ Unlike the plain `Vector{Equation}` returned by a complex [`~`](@ref), a
 complex equation, so it can be told apart from a user-written pair of real
 equations with `x isa SplitComplexEquation`. `eqs.original` recovers the
 unsplit complex equation. Its Cartesian components retain their values when
-substituted or compiled. Equality and hashing of the stored equation use its
-source expressions, so it can be looked up using the input `Equation` as a key.
+substituted or compiled. The stored equation and an equation using Julia's
+promoting `complex` operation form distinct dictionary keys when their
+operations differ. For packed sides, the source expression used for substitution
+also participates in equation equality and hashing.
 Substitution into the stored equation accepts whole source sides as keys. For
 substitution into a single raw stored side, use that side as the key.
 
