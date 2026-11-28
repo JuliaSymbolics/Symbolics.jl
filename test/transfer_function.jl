@@ -253,7 +253,7 @@ end
     a = s + (1 + 1 / t)^(2 // 1) - 1 - 2 / t - 1 / t^2
     @test_throws ArgumentError transfer_function(fill(a, 1, 1), [1], [1], 0, s)
     # `1 - 2^-60` rounds to `1.0`, so only the exact evaluation sees the difference
-    g = s^(2 // 1) + (1 - 1 // 2^60)
+    g = s^(2 // 1) + (1 - 1 // Int64(2)^60)
     @test frequency_response(fill(g, 1, 1), s, [1.0])[1] == -(2.0^-60)
 end
 
