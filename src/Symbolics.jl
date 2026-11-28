@@ -647,6 +647,9 @@ export rootfunction, left_continuous_function, right_continuous_function, @regis
 include("discontinuities.jl")
 include("transforms/signal_functions.jl")
 include("transforms/fourier_pairs.jl")
+include("transforms/convolution.jl")
+export convolve
+@public Convolution
 
 include("despecialize.jl")
 

@@ -172,6 +172,8 @@ function _transform(op::FourierOperator, g::SymbolicT, facts)::Complex{Num}
         num, den = arguments(g)
         _depends_on(den, x) && return _transform_pair(op, g, facts)
         return _transform(op, num, facts) / Num(den)
+    elseif is_convolution_term(g) && isequal(operation(g).var, x)
+        return _convolution_factor(op) * prod(a -> _transform(op, a, facts), arguments(g))
     elseif iscall(g) && operation(g) isa SymbolicT
         args = arguments(g)
         i = findall(a -> _depends_on(a, x), args)
@@ -249,6 +251,7 @@ function _expand_transforms(ex::SymbolicT, facts)::SymbolicT
         return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z)), facts), facts)))
     end
     newargs = map(a -> _expand_transforms(a, facts), args)
+    f isa Convolution && return _convolve_exact(f, newargs...)
     all(i -> newargs[i] === args[i], eachindex(args)) && return ex
     return maketerm(SymbolicT, f, newargs, metadata(ex))
 end
@@ -265,7 +268,9 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
     nonzero real number, or a symbol whose sign is proven as described below, and `d` real
     and free of `t`: ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention;
   - the table of transform pairs of decaying signals listed in the manual, such as
-    `rect(t / T)` and `exp(-a * t) * heaviside(t)`, and their shifts and scalings.
+    `rect(t / T)` and `exp(-a * t) * heaviside(t)`, and their shifts and scalings;
+  - the convolution theorem, for a [`Symbolics.Convolution`](@ref) term in the integration
+    variable, whose own closed forms (see [`convolve`](@ref)) are applied first.
 
 A pair is used only when its condition, such as `a > 0`, is proven: `a` is a positive
 number or `π`, or `assume` contains `a > 0` (or `a > c` for a number `c >= 0`), or `a` is a

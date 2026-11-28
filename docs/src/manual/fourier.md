@@ -62,6 +62,47 @@ inverse_fourier
 expand_transforms
 ```
 
+## Convolution
+
+[`convolve`](@ref) computes ``(f ∗ g)(t) = ∫ f(τ) g(t - τ) dτ``. As with the transforms, the
+convolution is an unevaluated operator, [`Symbolics.Convolution`](@ref), and
+[`expand_transforms`](@ref) evaluates its closed forms. The rules are bilinearity over sums
+and factors free of `t`, and four pairs:
+
+| `f(t)` | `g(t)` | `(f ∗ g)(t)` | condition |
+|:-------|:-------|:-------------|:----------|
+| `rect(t)` | `rect(t)` | `tri(t)` | |
+| `heaviside(t)` | `heaviside(t)` | `t * heaviside(t)` | |
+| `exp(-a t^2)` | `exp(-b t^2)` | `sqrt(π/(a + b)) exp(-a b t^2/(a + b))` | `a`, `b` positive numbers |
+| `dirac(t - t₀)` | `g(t)` | `g(t - t₀)` | `t₀` free of `t`, `g` free of operator terms |
+
+Any other convolution stays an unevaluated term. The Fourier transform of a convolution in
+the transform variable is the product of the transforms: ``F G`` in the `:angular` and
+`:ordinary` conventions and ``\sqrt{2π} F G`` in the `:unitary` one; the inverse transform of
+a convolution in `:angular` is ``2π f g``.
+
+```@example convolution
+using Symbolics
+using Symbolics: rect, heaviside
+@variables t ω
+@syms f(t) g(t)
+
+convolve(rect(t), rect(t), t)
+```
+
+```@example convolution
+convolve(exp(-t^2), 2exp(-t^2), t)
+```
+
+```@example convolution
+fourier(Symbolics.Convolution(t)(f(t), g(t)), t => ω)
+```
+
+```@docs
+convolve
+Symbolics.Convolution
+```
+
 ## Signal Functions
 
 Symbolics provides the elementary signals used in Fourier analysis. Apart from `sinc` and
