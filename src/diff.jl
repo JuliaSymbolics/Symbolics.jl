@@ -681,8 +681,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 a, b = unwrap.(IntervalSets.endpoints(domain))
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
                 inner_function = arguments(arg)[1]
-                # substitution does not enter a transform term, so it cannot set the integration variable there
-                SymbolicUtils.query(z -> is_fourier_term(z) && !isequal(operation(z).var, domainvars) && occursin_info(domainvars, z), inner_function) && return D(arg)
+                # substitution does not enter a transform or convolution term, so it cannot set the integration variable there
+                SymbolicUtils.query(z -> (is_convolution_term(z) || is_fourier_term(z) && !isequal(operation(z).var, domainvars)) && occursin_info(domainvars, z), inner_function) && return D(arg)
                 if iscall(a) || isequal(a, D.x)
                     t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
                     t2 = executediff(D, a; simplify, throw_no_derivative)
@@ -700,7 +700,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 base, exp = args
                 prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
                 return SymbolicUtils.mul_worker(VartypeT, prod_args)
-            elseif f isa Union{NormalDerivative, FourierOperator} # not constant in D.x, so stay unevaluated rather than 0
+            elseif f isa Union{NormalDerivative, FourierOperator, Convolution} # not constant in D.x, so stay unevaluated rather than 0
                 return D(arg)
             elseif (f === real || f === imag) && is_fourier_term(args[1]) # the chain rule through `real` would be wrong
                 return D(arg)

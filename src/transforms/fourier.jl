@@ -172,6 +172,8 @@ function _transform(op::FourierOperator, g::SymbolicT)::Complex{Num}
         num, den = arguments(g)
         _depends_on(den, x) && return _transform_term(op, g)
         return _transform(op, num) / Num(den)
+    elseif is_convolution_term(g) && isequal(operation(g).var, x)
+        return _convolution_factor(op) * prod(a -> _transform(op, a), arguments(g))
     elseif iscall(g) && operation(g) isa SymbolicT
         return _transform_affine(op, g)
     end
@@ -236,6 +238,7 @@ function _expand_transforms(ex::SymbolicT)::SymbolicT
         return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z))))))
     end
     newargs = map(_expand_transforms, args)
+    f isa Convolution && return _convolve(f, newargs...)
     all(i -> newargs[i] === args[i], eachindex(args)) && return ex
     return maketerm(SymbolicT, f, newargs, metadata(ex))
 end
@@ -251,6 +254,8 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
   - shift, scaling and reversal of a symbolic function, ``f(ct + d)``, with `c` a finite
     nonzero real number (not a symbol) and `d` real and free of `t`:
     ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention.
+  - the convolution theorem, for a [`Symbolics.Convolution`](@ref) term in the integration
+    variable, whose own closed forms (see [`convolve`](@ref)) are applied first.
 
 A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
 `Complex{Num}` or an array of them.
