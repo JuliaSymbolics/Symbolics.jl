@@ -238,7 +238,7 @@ function _expand_transforms(ex::SymbolicT)::SymbolicT
         return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z))))))
     end
     newargs = map(_expand_transforms, args)
-    f isa Convolution && return _convolve(f, newargs...)
+    f isa Convolution && return _convolve_exact(f, newargs...)
     all(i -> newargs[i] === args[i], eachindex(args)) && return ex
     return maketerm(SymbolicT, f, newargs, metadata(ex))
 end

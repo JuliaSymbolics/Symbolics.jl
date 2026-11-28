@@ -37,6 +37,16 @@ midpoint(g, lo, hi; n = 200_000) = (du = (hi - lo) / n; du * sum(g(lo + (i - 0.5
     # exact arithmetic: integers do not wrap around
     m = typemax(Int)
     @test isequal(convolve(exp(-m * t^2), exp(-m * t^2), t), sqrt(Num(π) / (2 * big(m))) * exp(-(m // 2) * t^2))
+    n = -big(typemin(Int))
+    @test isequal(convolve(exp(typemin(Int) * t^2), exp(-t^2), t), sqrt(Num(π) / (n + 1)) * exp(-(n // (n + 1)) * t^2))
+    @test isequal(convolve(m * rect(t), 2rect(t), t), 2big(m) * tri(t))
+    @test isequal(convolve(rect(t) / m, rect(t) / m, t), (1 // big(m)^2) * tri(t))
+    # a sum exposed by taking out a coefficient is split as well
+    @test isequal(convolve(2 * (rect(t) + exp(-t^2)), rect(t), t), 2 * (tri(t) + C(exp(-t^2), rect(t))))
+    # and sums of the pieces are exact too
+    @test isequal(convolve(m * tri(t) + m * rect(t), dirac(t) + rect(t), t), 2big(m) * tri(t) + m * rect(t) + m * C(tri(t), rect(t)))
+    @test isequal(convolve(0, 1, t), Num(0))
+    @test isequal(convolve(1, 2, t), C(Num(1), 2))
 end
 
 @testset "everything else stays an exact unevaluated term" begin
@@ -46,7 +56,7 @@ end
             (exp(-a * t^2), exp(-t^2)), (exp(t^2), exp(-t^2)), (exp(-t^2 - t), exp(-t^2)),
             (exp(-1.0e308 * t^2), exp(-1.0e308 * t^2)), (exp(-1.0e-310 * t^2), exp(-t^2 / 1.0e10)),
             (dirac(2t), f(t)), (dirac(t, 1), f(t)), (dirac(t - 1), D(f(t))), (dirac(t - t^2), f(t)),
-            (dirac(t - 1), real(FourierTransform(w => t)(f(w)))),
+            (dirac(t - 1), real(FourierTransform(w => t)(f(w)))), (1.0e300rect(t), 1.0e300rect(t)),
         )
         @test isequal(convolve(fs, gs, t), C(fs, gs))
     end
@@ -114,6 +124,8 @@ end
     @test_throws ArgumentError C(Complex{Num}(t, a), f(t))
     @syms zc::Complex{Real}
     @test_throws ArgumentError C(zc, f(t))
+    @variables A[1:2]
+    @test_throws ArgumentError convolve(unwrap(A), f(t), t)
 end
 
 @testset "safety of unevaluated terms" begin
@@ -138,6 +150,8 @@ end
     # substitution replaces a whole term, and does not enter one
     @test isequal(substitute(T + a, Dict(a => 1)), T + 1)
     @test isequal(substitute(T + 1, Dict(T => 2)), Num(3))
+    # a rewriter rebuilds the term with its type
+    @test isequal(simplify(C(f(t) + f(t), f(t))), C(2f(t), f(t)))
     # generated code cannot evaluate a term
     @test_throws ArgumentError build_function(C(exp(-t^2), rect(t)), t; expression = Val(false))(1.0)
 end
