@@ -649,6 +649,8 @@ include("transforms/signal_functions.jl")
 include("transforms/fourier_pairs.jl")
 include("transforms/convolution.jl")
 export convolve
+include("transforms/fourier_simplify.jl")
+export fourier_simplify
 @public Convolution
 
 include("despecialize.jl")

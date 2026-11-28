@@ -103,6 +103,43 @@ convolve
 Symbolics.Convolution
 ```
 
+## Recognising signal functions
+
+[`fourier_simplify`](@ref) rewrites elementary forms that equal a signal function into that
+function, so that the transform table applies to them. Each rewrite holds at every real
+point, the jumps and kinks included:
+
+| Form | Becomes | Condition |
+|:-----|:--------|:----------|
+| `(1 + sign(u))/2`, `(1 - sign(u))/2` | `heaviside(u)`, `heaviside(-u)` | both are `1/2` at `u = 0` |
+| `max(1 - abs(u), 0)`, `ifelse(abs(u) < 1, 1 - abs(u), 0)` | `tri(u)` | `<` or `<=`; both are `0` at `abs(u) = 1` |
+| `c * sin(x) / d` with `x = k d` | `c * k * sinc(x / π)` | `x` and `d` affine in `t` with proven nonzero slopes |
+| a `Convolution` term | its closed form | every convolution in it closes |
+
+`u` is any real expression in `t`. The `sinc` rule fills the removable singularity at
+`x = 0`, where `sin(x)/d` is `NaN`, with its limit `c k`. A symbolic slope needs a proven
+sign, given as for [`fourier`](@ref) with `assume`. A form that differs from a signal
+function at a single point is left alone. For example, `ifelse(t > 0, 1, 0)` is `0` at
+`t = 0` while `heaviside(0) = 1/2`, and `ifelse(abs(t) < 1/2, 1, 0)` is `0` at the edges of
+`rect`. Derivative, integral and transform terms are not entered, and an expression with no
+match is returned unchanged. The pass makes a single bottom-up sweep, and applying it again
+changes nothing. A search for simpler forms through a transform and its inverse is not
+attempted.
+
+```@example simplify
+using Symbolics
+@variables t a
+fourier_simplify(sin(π * t) / (π * t) + (1 + sign(t - 1)) / 2, t)
+```
+
+```@example simplify
+fourier_simplify(sin(a * t) / t, t; assume = [a > 0])
+```
+
+```@docs
+fourier_simplify
+```
+
 ## Signal Functions
 
 Symbolics provides the elementary signals used in Fourier analysis. Apart from `sinc` and
