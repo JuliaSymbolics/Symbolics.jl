@@ -31,6 +31,22 @@ function exact_complex(r::BuiltinComplexComponent, i::BuiltinComplexComponent)
     return isequal(real(z), r) && isequal(imag(z), i) ? z : Complex{Real}(r, i)
 end
 
+SymbolicUtils.promote_symtype(::typeof(exact_complex), ::Type, ::Type) = Number
+SymbolicUtils.promote_shape(::typeof(exact_complex), ::SymbolicUtils.ShapeT, ::SymbolicUtils.ShapeT) =
+    SymbolicUtils.ShapeVecT()
+SymbolicUtils.show_call(io::IO, ::typeof(exact_complex), x::BasicSymbolic) =
+    SymbolicUtils.show_call(io, complex, x)
+
+is_exact_complex(x) = x isa BasicSymbolic && iscall(x) && operation(x) === exact_complex
+
+function complex_parts(x)
+    if is_exact_complex(x)
+        r, i = arguments(x)
+        return r, i
+    end
+    return real(x), imag(x)
+end
+
 function SymbolicUtils.unwrap(a::Complex{<:Num})
     re, img = real(unwrap(real(a))), real(unwrap(imag(a)))
     if SymbolicUtils.isconst(re) && SymbolicUtils.isconst(img)
@@ -46,7 +62,8 @@ end
 SymbolicUtils.infer_vartype(::Type{Complex{Num}}) = VartypeT
 
 function Base.Complex{Num}(x::BasicSymbolic{VartypeT})
-    Complex{Num}(wrap(real(x)), wrap(imag(x)))
+    r, i = complex_parts(x)
+    return Complex{Num}(wrap(r), wrap(i))
 end
 
 const IM = Sym{VartypeT}(:im; type = Number)

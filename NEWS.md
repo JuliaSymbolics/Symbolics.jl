@@ -8,7 +8,9 @@
   that also records the original unsplit equation. Consumers can tell it apart
   from a user-written pair of real equations with `isa SplitComplexEquation`.
   An unequal pair of numeric real or imaginary parts raises an `ArgumentError` when
-  the other component contains symbols.
+  the other component contains symbols. Numeric parts of different types may be
+  compared when both are built-in integers, rationals of built-in integers, or
+  built-in floating-point numbers. Other mixed numeric types raise an `ArgumentError`.
   Components of `Complex{Num}` operands with symbolic types broader than `Real`
   are projected with `real` in the stored original and component equations.
   `lhs ~ rhs` itself still returns a `Vector{Equation}` for a complex split.

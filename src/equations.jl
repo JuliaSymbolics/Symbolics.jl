@@ -10,6 +10,24 @@ const NAMESPACE_SEPARATOR = '₊'
 
 hide_lhs(_) = false
 
+function pack_complex_source(source, meta; type = Number)
+    packed = Term{VartypeT}(exact_complex, arguments(source); type, shape = SymbolicUtils.ShapeVecT(), metadata = meta)
+    return SymbolicUtils.setmetadata(packed, typeof(exact_complex), source)
+end
+
+function exact_complex_side(side)
+    if side isa BasicSymbolic && iscall(side) && operation(side) === complex && length(arguments(side)) == 2
+        return pack_complex_source(side, metadata(side))
+    end
+    return side
+end
+
+function maketerm(::Type{BasicSymbolic{VartypeT}}, ::typeof(exact_complex), args, meta; type = Number)
+    prior = meta === nothing ? nothing : get(meta, typeof(exact_complex), nothing)
+    source = maketerm(BasicSymbolic{VartypeT}, complex, args, prior === nothing ? meta : metadata(prior))
+    return pack_complex_source(source, meta; type)
+end
+
 """
 $(TYPEDEF)
 
@@ -27,8 +45,19 @@ struct Equation
         new(unwrap(lhs), unwrap(rhs))
     end
 end
-Base.:(==)(a::Equation, b::Equation) = isequal(a.lhs, b.lhs) && isequal(a.rhs, b.rhs)
-Base.hash(a::Equation, salt::UInt) = hash(a.lhs, hash(a.rhs, salt))
+function source_side(side)
+    is_exact_complex(side) || return side
+    args = arguments(side)
+    source = SymbolicUtils.getmetadata(side, typeof(exact_complex), nothing)
+    if source !== nothing
+        r, i = arguments(source)
+        args[1] === r && args[2] === i && return source
+    end
+    return maketerm(typeof(side), complex, args, metadata(source === nothing ? side : source))
+end
+Base.:(==)(a::Equation, b::Equation) =
+    isequal(source_side(a.lhs), source_side(b.lhs)) && isequal(source_side(a.rhs), source_side(b.rhs))
+Base.hash(a::Equation, salt::UInt) = hash(source_side(a.lhs), hash(source_side(a.rhs), salt))
 
 function Base.show(io::IO, eq::Equation)
     warn_load_latexify()
@@ -42,7 +71,15 @@ end
 SymbolicUtils.scalarize(eq::Equation, args...) = scalarize(eq.lhs, args...) .~ scalarize(eq.rhs, args...)
 SymbolicUtils.simplify(x::Equation; kw...) = simplify(x.lhs; kw...) ~ simplify(x.rhs; kw...)
 function (s::SymbolicUtils.Substituter)(eq::Equation)
-    s(eq.lhs) ~ s(eq.rhs)
+    function replace_side(side)
+        source = source_side(side)
+        if source !== side
+            d = SymbolicUtils.get_substitution_dict(s)
+            !haskey(d, side) && haskey(d, source) && return s(source)
+        end
+        return s(side)
+    end
+    return replace_side(eq.lhs) ~ replace_side(eq.rhs)
 end
 
 lhss(xs) = map(x->x.lhs, xs)
@@ -58,7 +95,11 @@ Unlike the plain `Vector{Equation}` returned by a complex [`~`](@ref), a
 `SplitComplexEquation` records that its two equations came from splitting one
 complex equation, so it can be told apart from a user-written pair of real
 equations with `x isa SplitComplexEquation`. `eqs.original` recovers the
-unsplit complex equation.
+unsplit complex equation. Its Cartesian components retain their values when
+substituted or compiled. Equality and hashing of the stored equation use its
+source expressions, so it can be looked up using the input `Equation` as a key.
+Substitution into the stored equation accepts whole source sides as keys. For
+substitution into a single raw stored side, use that side as the key.
 
 It is a read-only two-element `AbstractVector{Equation}` with `eqs[1] ==
 eqs.real_eq` and `eqs[2] == eqs.imag_eq`. The pair supports iteration and
@@ -99,13 +140,19 @@ Base.iterate(eqs::SplitComplexEquation, state::Int = 1) =
 
 Base.copy(eqs::SplitComplexEquation) = eqs
 
-# Two NaNs are equal numeric parts, and Bool parts display as numbers.
-numeric_parts_equal(x, y) = x == y || (isnan(x) && isnan(y))
+function numeric_parts_equal(x, y)
+    if typeof(x) !== typeof(y) && !(x isa BuiltinComplexComponent && y isa BuiltinComplexComponent)
+        throw(ArgumentError("Cannot verify equality of numeric components of types $(typeof(x)) and $(typeof(y))"))
+    end
+    return x == y || (isnan(x) && isnan(y))
+end
 part_to_show(x) = x isa Bool ? Int(x) : x
 
 function complex_equation_components(a, b; check_constants)
-    ar, br = value(real(a)), value(real(b))
-    ai, bi = value(imag(a)), value(imag(b))
+    ar, ai = complex_parts(a)
+    br, bi = complex_parts(b)
+    ar, br = value(ar), value(br)
+    ai, bi = value(ai), value(bi)
     real_numeric = ar isa Number && br isa Number
     imag_numeric = ai isa Number && bi isa Number
     return if real_numeric && imag_numeric
@@ -132,8 +179,11 @@ stores the original equation.
 
 When one component equation is purely numeric, return the symbolic
 [`Equation`](@ref) if the numeric parts are equal, counting two `NaN`s as
-equal. Unequal numeric parts raise an `ArgumentError`. Throws an error when
-neither side contains symbols.
+equal. Numeric parts can be compared when they have the same concrete type, or
+when both are built-in integers, rationals of built-in integers, or built-in
+floating-point numbers (`Float16`, `Float32`, `Float64`, or `BigFloat`).
+Unequal parts and other mixed numeric types raise an `ArgumentError`.
+Throws an error when neither side contains symbols.
 
 Pass numbers, wrapped symbolic expressions such as `Num` and `Complex{Num}`,
 or the unwrapped symbolic expressions that an [`Equation`](@ref) stores.
@@ -171,7 +221,9 @@ function split_complex_equation(a::Union{Number, BasicSymbolic, AbstractArray}, 
         throw(ArgumentError("split_complex_equation requires scalar operands"))
     end
     parts = complex_equation_components(a, b; check_constants = true)
-    return parts isa Tuple ? SplitComplexEquation(parts..., Equation(a, b)) : parts
+    parts isa Tuple || return parts
+    original = Equation(exact_complex_side(a), exact_complex_side(b))
+    return SplitComplexEquation(parts..., original)
 end
 
 split_complex_equation(eq::Equation) = split_complex_equation(eq.lhs, eq.rhs)

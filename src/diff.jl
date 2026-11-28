@@ -653,6 +653,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     end
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
+            elseif (f === real || f === imag) && is_exact_complex(args[1])
+                r, i = arguments(args[1])
+                return executediff(D, f === real ? r : i; simplify, throw_no_derivative)
             elseif f === ifelse || f === ifelse_eager || f === ifelse_branching
                 inner_args = arguments(arg)
                 dtrue = executediff(D, inner_args[2]; throw_no_derivative)

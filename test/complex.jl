@@ -1,5 +1,5 @@
 using Symbolics, Test
-using SymbolicUtils: metadata, unwrap_const
+using SymbolicUtils: metadata, symtype, unwrap_const
 using Symbolics: unwrap
 using SymbolicIndexingInterface: getname, hasname
 
@@ -223,6 +223,79 @@ Base.signbit(a::HalfIntegerComponent) = signbit(a.twice)
 Base.hash(a::HalfIntegerComponent, h::UInt) = hash(a.twice // 2, h)
 Base.convert(::Type{Float64}, a::HalfIntegerComponent) = a.twice / 2
 Base.promote_rule(::Type{HalfIntegerComponent}, ::Type{Float64}) = Float64
+
+@testset "split_complex_equation keeps symbolic components exact when evaluated" begin
+    @variables x y z
+    h = Int64(2)^53 + 1
+    lhs = complex(Num(h), y)
+    rhs = complex(x, Num(0.5))
+    eq = Equation(lhs, rhs)
+    p = split_complex_equation(lhs, rhs)
+    @test p.original == eq
+    @test hash(p.original) == hash(eq)
+    @test Dict(eq => :input)[p.original] == Dict(p.original => :input)[eq] == :input
+    typed = Equation(Symbolics.term(complex, unwrap(x), unwrap(y); type = ComplexF64), 0)
+    typed_original = split_complex_equation(typed).original
+    @test Dict(typed => :typed)[typed_original] == :typed
+    for fold in (Val(false), Val(true))
+        sub = Dict(unwrap(x) => Float32(2.5))
+        partial = substitute(typed_original, sub; fold)
+        @test partial != typed
+        @test Dict(substitute(typed, sub; fold) => :partial)[partial] == :partial
+        roundtrip(v) = substitute(substitute(v, Dict(unwrap(x) => unwrap(z)); fold), Dict(unwrap(z) => unwrap(x)); fold)
+        key = Dict(roundtrip(typed) => :renamed)
+        @test key[roundtrip(typed_original)] == :renamed
+        @test key[Equation(roundtrip(typed_original.lhs), 0)] == :renamed
+    end
+    @test split_complex_equation(eq) == p == Equation[h ~ x, y ~ 0.5]
+    @test split_complex_equation(p.original) == p
+    @test repr(p.original.lhs) == repr(eq.lhs)
+    @test isequal(real(Symbolics.wrap(p.original.lhs)), Num(h))
+    @test isequal(imag(Symbolics.wrap(p.original.lhs)), y)
+    @test unwrap_const(unwrap(Symbolics.derivative(p.original.rhs, x))) == 1
+    @test unwrap_const(unwrap(Symbolics.derivative(p.original.lhs, y))) == im
+
+    u = complex(x, y)
+    source = Equation(u, 0)
+    marked = split_complex_equation(source).original
+    @test isequal(real(source.lhs), unwrap(x))
+    @test isequal(imag(source.lhs), unwrap(y))
+    @test unwrap_const(unwrap(Symbolics.derivative(real(source.lhs), x))) == 1
+    @test unwrap_const(unwrap(Symbolics.derivative(real(marked.lhs), x))) == 1
+    @test unwrap_const(unwrap(Symbolics.derivative(imag(marked.lhs), x))) == 0
+    @test unwrap_const(unwrap(Symbolics.derivative(imag(marked.lhs), y))) == 1
+    for input in (source, marked)
+        @test substitute(input, Dict(unwrap(u) => 2 + 3im); fold = Val(true)) == Equation(2 + 3im, 0)
+    end
+
+    vals = Dict{Any, Real}(unwrap(x) => h - 1, unwrap(y) => 0.5)
+    evaluate(expr) = unwrap_const(substitute(expr, vals; fold = Val(true)))
+    generate(expr) = build_function(expr, x, y; expression = Val{false})(h - 1, 0.5)
+    for evaluate_side in (evaluate, generate)
+        a, b = evaluate_side(p.original.lhs), evaluate_side(p.original.rhs)
+        @test real(a) == h
+        @test real(b) == h - 1
+        @test imag(a) == imag(b) == 0.5
+        @test a != b
+        @test (real(a), real(b)) == (evaluate_side(p.real_eq.lhs), evaluate_side(p.real_eq.rhs))
+        @test (imag(a), imag(b)) == (evaluate_side(p.imag_eq.lhs), evaluate_side(p.imag_eq.rhs))
+        @test a isa symtype(p.original.lhs)
+        @test b isa symtype(p.original.rhs)
+    end
+end
+
+@testset "split_complex_equation checks mixed numeric component types" begin
+    @variables y
+    h = Int64(2)^53
+    a = HalfIntegerComponent(2h + 1)
+    b = Float64(h)
+    for (r, s) in ((a, b), (b, a), (HalfIntegerComponent(2h), b), (b, HalfIntegerComponent(2h)))
+        @test_throws ArgumentError split_complex_equation(complex(Num(r), Num(0.5)), complex(Num(s), y))
+    end
+    for (r, s) in ((a, a), (h, b), (b, h))
+        @test split_complex_equation(complex(Num(r), Num(0.5)), complex(Num(s), y)) == (0.5 ~ y)
+    end
+end
 
 @testset "split_complex_equation preserves exact numeric components" begin
     @variables x y
