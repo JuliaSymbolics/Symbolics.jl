@@ -361,6 +361,14 @@ end
     @test isequal(substitute(x[1], unwrap(x) => collect(unwrap(x))), x[1])
 end
 
+@testset "substitution in an empty equation vector" begin
+    @variables x y
+    rules = Dict(unwrap(x) => unwrap(y))
+    for fold in (Val(false), Val(true))
+        @test substitute(Equation[], rules; fold) isa Vector{Equation}
+    end
+end
+
 @testset "`fixpoint_sub` and `substitute` on sparse arrays" begin
     @variables x y z
     mat = Num[x 0 0; 0 y 0; 0 0 z]

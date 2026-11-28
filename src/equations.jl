@@ -45,15 +45,15 @@ struct Equation
         new(unwrap(lhs), unwrap(rhs))
     end
 end
-function source_side(side)
+function source_side(side::SymbolicT)
     is_exact_complex(side) || return side
     args = arguments(side)
-    source = SymbolicUtils.getmetadata(side, typeof(exact_complex), nothing)
+    source = SymbolicUtils.getmetadata(side, typeof(exact_complex), nothing)::Union{Nothing, SymbolicT}
     if source !== nothing
         r, i = arguments(source)
         args[1] === r && args[2] === i && return source
     end
-    return maketerm(typeof(side), complex, args, metadata(source === nothing ? side : source))
+    return maketerm(typeof(side), complex, args, metadata(source === nothing ? side : source))::SymbolicT
 end
 Base.:(==)(a::Equation, b::Equation) =
     isequal(source_side(a.lhs), source_side(b.lhs)) && isequal(source_side(a.rhs), source_side(b.rhs))
