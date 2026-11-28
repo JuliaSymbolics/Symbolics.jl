@@ -6,6 +6,8 @@ import Symbolics: symbolic_to_float, var_from_nested_derivative, unwrap, value,
 using Symbolics: gather_factor
 import SymbolicUtils
 using SymbolicUtils: symtype
+import DynamicQuantities
+import ForwardDiff
 using SparseArrays
 using Test
 
@@ -407,6 +409,8 @@ end
 Base.isless(a::OrderOnlyFloat, b::OrderOnlyFloat) = isless(a.v, b.v)
 Base.isequal(a::OrderOnlyFloat, b::OrderOnlyFloat) = isequal(a.v, b.v)
 Base.hash(a::OrderOnlyFloat, h::UInt) = hash(a.v, hash(:OrderOnlyFloat, h))
+Base.promote_rule(::Type{OrderOnlyFloat}, ::Type{Float64}) = Float64
+Base.convert(::Type{Float64}, a::OrderOnlyFloat) = Float64(a.v)
 
 @testset "evaluate" begin
     @variables x y
@@ -440,11 +444,39 @@ Base.hash(a::OrderOnlyFloat, h::UInt) = hash(a.v, hash(:OrderOnlyFloat, h))
     @test Symbolics.evaluate(ltr, subs)
     @test Symbolics.evaluate(gtr, subs)
 
-    for (a, b) in ((NaN, 1.0), (1.0, NaN), (NaN, NaN), (NaN, lo), (lo, NaN))
-        subs = Dict{Num, Real}(x => a, y => b)
+    dnan = ForwardDiff.Dual(NaN, 1.0)
+    meter = DynamicQuantities.u"m"
+    qnan = NaN * meter
+    function test_unordered(a, b)
+        subs = Dict{Num, Number}(x => a, y => b)
         @test !Symbolics.evaluate(ltr, subs)
         @test !Symbolics.evaluate(gtr, subs)
     end
+    reals = (1.0, lo, OrderOnlyFloat(1, true))
+    for (nan, others) in ((NaN, reals), (dnan, reals), (qnan, (meter,)))
+        test_unordered(nan, nan)
+        for other in others
+            test_unordered(nan, other)
+            test_unordered(other, nan)
+        end
+    end
+
+    seconds = NaN * DynamicQuantities.u"s"
+    qm, qs = DynamicQuantities.RealQuantity.((meter, seconds))
+    dm, ds = ForwardDiff.Dual(qm, qm), ForwardDiff.Dual(qs, qs)
+    for (a, b) in ((meter, seconds), (qm, qs), (dm, ds), (1.0, ds))
+        subs = Dict{Num, Number}(x => a, y => b)
+        @test_throws DynamicQuantities.DimensionError Symbolics.evaluate(ltr, subs)
+        @test_throws DynamicQuantities.DimensionError Symbolics.evaluate(gtr, subs)
+    end
+    tagged_nan = ForwardDiff.Dual{:a}(NaN, 1.0)
+    subs = Dict{Num, Number}(x => tagged_nan, y => ForwardDiff.Dual{:b}(1.0, 1.0))
+    @test_throws "Dual tags" Symbolics.evaluate(ltr, subs)
+    @test_throws "Dual tags" Symbolics.evaluate(gtr, subs)
+    subs = Dict{Num, Number}(x => 1 + im, y => dnan)
+    @test_throws MethodError Symbolics.evaluate(ltr, subs)
+    @test_throws MethodError Symbolics.evaluate(gtr, subs)
+
     for (a, b) in ((-0.0, 0.0), (0.0, -0.0), (-0.0, 0), (0, -0.0))
         subs = Dict{Num, Real}(x => a, y => b)
         @test Symbolics.evaluate(ltr, subs)

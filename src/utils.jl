@@ -700,7 +700,7 @@ If both sides of the equation or inequality are numeric, then the result is a bo
 
 Both inequalities include equality and use `isless` and `isequal` for ordered values.
 Positive and negative zero compare equal for Julia's built-in floating-point types.
-An unordered operand such as `NaN` makes either inequality false.
+Either inequality returns false when comparable operands include an unordered value such as `NaN`.
 
 # Examples
 ```julia-repl
@@ -726,12 +726,20 @@ function evaluate(eq::Equation, subs)
     return isequal(lhs, rhs)
 end
 
+_unordered_before_promotion(x, other) = false
+
 function _evaluate_leq(a, b)
     (isunordered(a) || isunordered(b)) && return false
+    # An applicable scalar comparison can require promotion of a wrapped NaN.
+    if _unordered_before_promotion(a, b) || _unordered_before_promotion(b, a)
+        applicable(isless, a, b) && return false
+    end
     normalize_zero(x) = x
     normalize_zero(x::Union{Float16, Float32, Float64, BigFloat}) = iszero(x) ? zero(x) : x
     lhs, rhs = normalize_zero(a), normalize_zero(b)
-    return isless(lhs, rhs) || isequal(lhs, rhs)
+    ordered = isless(lhs, rhs) || isequal(lhs, rhs)
+    numeric_nan(x) = x isa Number && isnan(x)
+    return ordered && !numeric_nan(a) && !numeric_nan(b)
 end
 
 function evaluate(ineq::Inequality, subs)
