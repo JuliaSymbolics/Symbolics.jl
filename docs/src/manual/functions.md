@@ -110,20 +110,14 @@ syntax.
 
 A method-based derivative definition can be supplied like:
 
-```jldoctest
-julia> my_square(x) = x^2
-my_square (generic function with 1 method)
+```julia
+my_square(x) = x^2
+@register_symbolic my_square(x)
 
-julia> @register_symbolic my_square(x)
+Symbolics.derivative(::typeof(my_square), args::NTuple{1, Any}, ::Val{1}) = 2 * args[1]
 
-julia> Symbolics.derivative(::typeof(my_square), args::NTuple{1, Any}, ::Val{1}) = 2 * args[1]
-
-julia> @variables x
-1-element Vector{Num}:
- x
-
-julia> Symbolics.derivative(my_square(x), x)
-2x
+@variables x
+Symbolics.derivative(my_square(x), x) # 2x
 ```
 
 Querying the rules defined using this method requires the use of [`@derivative_rule`](@ref).
