@@ -6,15 +6,21 @@ using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
 @testset "mixed complex build_function outputs" begin
     @variables x y z
     complex_vector(::AbstractVector{<:Complex}) = true
-    for parallel in (Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2))
+    for parallel in (Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2),
+        Symbolics.MultithreadedForm(1, 2))
         zeros_output = Any[complex(Num(0), Num(0)), complex(x, y)]
-        for skipzeros in (true, false)
+        for (options, first_value) in (
+            ((; skipzeros = true), 5 + 6im),
+            ((; skipzeros = true, fillzeros = false), 5 + 6im),
+            ((; skipzeros = true, fillzeros = true), 0),
+            ((; skipzeros = false), 0)
+        )
             _, write! = build_function(
-                zeros_output, x, y; parallel, skipzeros, fillzeros = false, expression = Val{false}
+                zeros_output, x, y; parallel, options..., expression = Val{false}
             )
             dest = ComplexF64[5 + 6im, 7 + 8im]
             write!(dest, 1.0, 2.0)
-            @test dest == ComplexF64[skipzeros ? 5 + 6im : 0, 1 + 2im]
+            @test dest == ComplexF64[first_value, 1 + 2im]
         end
 
         evaluate, _ = build_function(
@@ -30,6 +36,16 @@ using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
         large = Int64(2)^53 + 1
         @test evaluate(1.0, 0.5, large)[3] === large
     end
+
+    nested_output = Any[Any[complex(Num(0), Num(0)), complex(x, y)], x]
+    _, write_nested! = build_function(
+        nested_output, x, y; skipzeros = true, fillzeros = true, expression = Val{false}
+    )
+    inner = ComplexF64[5 + 6im, 7 + 8im]
+    dest = Any[inner, 9.0]
+    write_nested!(dest, 1.0, 2.0)
+    @test dest[1] === inner
+    @test dest == Any[ComplexF64[0, 1 + 2im], 1.0]
 end
 
 @variables a b c1 c2 c3 d e g

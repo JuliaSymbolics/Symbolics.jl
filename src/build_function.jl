@@ -316,6 +316,15 @@ toexpr(n::Num, st) = toexpr(value(n), st)
 function fill_array_with_zero!(x::AbstractArray)
     if eltype(x) <: AbstractArray
         foreach(fill_array_with_zero!, x)
+    elseif typeintersect(eltype(x), AbstractArray) !== Union{}
+        for i in eachindex(x)
+            element = isassigned(x, i) ? x[i] : false
+            if element isa AbstractArray
+                fill_array_with_zero!(element)
+            else
+                x[i] = false
+            end
+        end
     else
         fill!(x, false)
     end
@@ -334,7 +343,7 @@ end
                        skipzeros = false,
                        force_SA = false,
                        wrap_code = (nothing, nothing),
-                       fillzeros = skipzeros && !(rhss isa SparseMatrixCSC),
+                       fillzeros = false,
                        states = LazyState(),
                        iip_config = (true, true),
                        parallel=nothing, cse = false, kwargs...)
@@ -350,7 +359,7 @@ _build_function(target::JuliaTarget, rhss, args...;
                 headerfun = addheader, outputidxs=nothing,
                 convert_oop = true, force_SA = false,
                 skipzeros = outputidxs===nothing,
-                fillzeros = skipzeros && !(typeof(rhss)<:SparseMatrixCSC),
+                fillzeros = false,
                 parallel=SerialForm(), kwargs...)
 ```
 
@@ -394,8 +403,8 @@ Special Keyword Arguments:
   returned array for the OOP version. If provided, it ignores the value of `force_SA`.
 - `skipzeros`: Whether to skip filling zeros in the in-place version if the
   filling function is 0.
-- `fillzeros`: Whether to perform `fill(out,0)` before the calculations to ensure
-  safety with `skipzeros`.
+- `fillzeros`: Whether to zero the in-place output before evaluating the assignments.
+  Defaults to `false`. Set it to `true` to clear entries skipped by `skipzeros`.
 - `iip_config`: A 2-tuple of `Bool`s `(oop, iip)` selecting whether the out-of-place
   and in-place functions are generated. Defaults to `(true, true)`. A variant that
   is turned off is still returned as a stub so that the 2-tuple shape is kept, and
@@ -414,7 +423,7 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
                        force_SA = false,
                        similarto = nothing,
                        wrap_code = (nothing, nothing),
-                       fillzeros = skipzeros && !(rhss isa SparseMatrixCSC),
+                       fillzeros = false,
                        states = LazyState(),
                        iip_config = (true, true),
                        nanmath = true,
@@ -448,13 +457,13 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
 
     if iip
         out = Sym{VartypeT}(DEFAULT_OUTSYM; type = Any, shape = SymbolicUtils.Unknown(-1))
-        iip_expr = Func(vcat(out, dargs), [], postprocess_fbody(set_array(parallel,
-                                    dargs,
-                                    out,
-                                    outputidxs,
-                                    rhss,
-                                    checkbounds,
-                                    skipzeros)))
+        body = set_array(parallel, dargs, out, outputidxs, rhss, checkbounds, skipzeros)
+        body = postprocess_fbody(body)
+        if fillzeros
+            clear = Assignment(out, term(fill_array_with_zero!, out; type = Any, shape = shape(out)))
+            body = Let([clear], body, false)
+        end
+        iip_expr = Func(vcat(out, dargs), [], body)
         if wrap_code[2] !== nothing
             iip_expr = wrap_code[2](iip_expr)
         end
