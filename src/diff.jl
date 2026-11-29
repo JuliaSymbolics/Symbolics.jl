@@ -245,6 +245,7 @@ end
 @inline _is_literal_index(idx::BasicSymbolic{VartypeT}) =
     SymbolicUtils.isconst(idx) && _is_literal_index(unwrap_const(idx))
 @inline _is_literal_index(idx) = false
+@inline _is_scalar_literal(idx) = _is_literal_index(idx)
 
 function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)
     shexpr = shape(expr)
@@ -988,7 +989,7 @@ function _augment_with_call_args!(vs)
     function _walk_indexed_producer!(indexed_expr, bvars)
         if is_scalar_indexed(indexed_expr)
             args = SymbolicUtils.arguments(indexed_expr)
-            if all(_is_scalar_literal, @view args[2:end])
+            if all(_is_literal_index, @view args[2:end])
                 _walk_indexed_producer!(args[1], bvars)
             else
                 for arg in args
@@ -1031,7 +1032,7 @@ function _augment_with_call_args!(vs)
         elseif is_scalar_indexed(ex)
             args = SymbolicUtils.arguments(ex)
             push!(vs, ex)
-            if all(_is_scalar_literal, @view args[2:end])
+            if all(_is_literal_index, @view args[2:end])
                 _walk_indexed_producer!(args[1], bvars)
             else
                 for arg in args
