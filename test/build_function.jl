@@ -46,6 +46,42 @@ using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
     write_nested!(dest, 1.0, 2.0)
     @test dest[1] === inner
     @test dest == Any[ComplexF64[0, 1 + 2im], 1.0]
+
+    @testset "zeroing a scalar slot with an array sentinel" begin
+        _, write! = build_function(
+            Any[complex(Num(0), Num(0)), complex(x, y)], x, y;
+            skipzeros = true, fillzeros = true, expression = Val{false}
+        )
+        old = [7.0]
+        dest = Any[old, 9.0]
+        write!(dest, 1.0, 2.0)
+        @test dest[1] === 0 + 0im
+        @test dest[2] == 1 + 2im
+        @test old == [7.0]
+    end
+
+    @testset "zeroing tuple-valued outputs" for (output, expected) in (
+        ([(x, y), (y, x)], [(1.0, 2.0), (2.0, 1.0)]),
+        ([(a = x, b = y), (a = y, b = x)], [(a = 1.0, b = 2.0), (a = 2.0, b = 1.0)])
+    )
+        _, write! = build_function(output, x, y; fillzeros = true, expression = Val{false})
+        dest = similar(expected)
+        write!(dest, 1.0, 2.0)
+        @test dest == expected
+    end
+
+    @testset "zeroing a nested destination in a later shard" begin
+        nested_output = Any[x, Any[complex(Num(0), Num(0)), complex(x, y)]]
+        _, write! = build_function(
+            nested_output, x, y; parallel = Symbolics.ShardedForm(1, 2),
+            skipzeros = true, fillzeros = true, expression = Val{false}
+        )
+        inner = ComplexF64[5 + 6im, 7 + 8im]
+        dest = Any[9.0, inner]
+        write!(dest, 1.0, 2.0)
+        @test dest[2] === inner
+        @test dest == Any[1.0, ComplexF64[0, 1 + 2im]]
+    end
 end
 
 @variables a b c1 c2 c3 d e g

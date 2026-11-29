@@ -260,7 +260,7 @@ function codegen_function(
                     outputidxs,
                     expr,
                     checkbounds,
-                    skipzeros
+                    output_filter(skipzeros)
                 )
             )
         )
