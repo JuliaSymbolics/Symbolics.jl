@@ -2,6 +2,36 @@ using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using Symbolics: value
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
+
+@testset "mixed complex build_function outputs" begin
+    @variables x y z
+    complex_vector(::AbstractVector{<:Complex}) = true
+    for parallel in (Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2))
+        zeros_output = Any[complex(Num(0), Num(0)), complex(x, y)]
+        for skipzeros in (true, false)
+            _, write! = build_function(
+                zeros_output, x, y; parallel, skipzeros, fillzeros = false, expression = Val{false}
+            )
+            dest = ComplexF64[5 + 6im, 7 + 8im]
+            write!(dest, 1.0, 2.0)
+            @test dest == ComplexF64[skipzeros ? 5 + 6im : 0, 1 + 2im]
+        end
+
+        evaluate, _ = build_function(
+            Any[complex(x, y), x], x, y; parallel, expression = Val{false})
+        result = evaluate(1.0, 2.0)
+        @test result isa Vector{ComplexF64}
+        @test applicable(complex_vector, result)
+        @test result == ComplexF64[1 + 2im, 1]
+        @test isequal(evaluate(-0.0, -0.0), [complex(-0.0, -0.0), complex(-0.0, 0.0)])
+
+        evaluate, _ = build_function(
+            Any[complex(x, y), x, z, y], x, y, z; parallel, expression = Val{false})
+        large = Int64(2)^53 + 1
+        @test evaluate(1.0, 0.5, large)[3] === large
+    end
+end
+
 @variables a b c1 c2 c3 d e g
 oop, iip = Symbolics.build_function([sqrt(a), sin(b)], [a, b], nanmath = true)
 oop = eval(oop)

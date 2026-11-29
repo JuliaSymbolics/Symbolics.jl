@@ -508,12 +508,19 @@ function make_array(s::ShardedForm, closed_args, arr, similarto)
     end
     per_task = ceil(Int, length(arr) / s.ncalls)
     slices = collect(Iterators.partition(arr, per_task))
+    preserve_components = any(is_cartesian_output, arr)
     arrays = map(slices) do slice
-        Func(closed_args, [], _make_array(slice, similarto)), closed_args
+        # Keep the evaluated elements intact until the result type is selected across all shards.
+        body = if preserve_components
+            Code.MakeTuple(map(x -> _make_array(x, similarto), Tuple(slice)))
+        else
+            _make_array(slice, similarto)
+        end
+        Func(closed_args, [], body), closed_args
     end
     return SpawnFetch{typeof(s)}(
         first.(arrays), last.(arrays),
-        VcatReshape(size(arr), any(is_cartesian_output, arr))
+        VcatReshape(size(arr), preserve_components)
     )
 end
 
@@ -531,8 +538,9 @@ end
 
 function (c::VcatReshape)(xs...)
     c.preserve_components || return reshape(vcat(xs...), c.dims)
-    T = typejoin(map(eltype, xs)...)
-    return reshape(T[v for chunk in xs for v in chunk], c.dims)
+    values = Iterators.flatten(xs)
+    T = cartesian_array_eltype(values, typejoin(map(eltype, xs)...))
+    return reshape(T[v for v in values], c.dims)
 end
 
 function toexpr(p::SpawnFetch{MultithreadedForm}, st)
@@ -630,12 +638,40 @@ function _make_array(rhs::LowerTriangular, similarto)
 end
 
 cartesian_output_value(x) = x
-is_cartesian_output(x) = is_exact_complex(x) || (x isa BasicSymbolic && iscall(x) && operation(x) === cartesian_output_value)
+function is_cartesian_output_marker(x)
+    return x isa BasicSymbolic && iscall(x) && operation(x) === cartesian_output_value
+end
+is_cartesian_output(x) = is_exact_complex(x) || is_cartesian_output_marker(x)
 is_cartesian_output(x::Union{AbstractArray, Tuple, NamedTuple}) = any(is_cartesian_output, x)
+is_codegen_zero(x) = _iszero(is_cartesian_output_marker(x) ? only(arguments(x)) : x)
+
+const BuiltinCartesianValue = Union{
+    BuiltinComplexComponent, Complex{<:BuiltinComplexComponent}
+}
+
+function preserves_cartesian_components(::Type{T}, x) where {T}
+    converted = try
+        convert(T, x)
+    catch err
+        err isa Union{InexactError, OverflowError} || rethrow()
+        return false
+    end
+    return isequal(real(converted), real(x)) && isequal(imag(converted), imag(x))
+end
+
+function cartesian_array_eltype(values, joined)
+    isconcretetype(joined) && return joined
+    # A custom numeric type may compare values by promoting both operands.
+    all(x -> x isa BuiltinCartesianValue, values) || return joined
+    promoted = mapfoldl(typeof, promote_type, values)
+    isconcretetype(promoted) || return joined
+    return all(x -> preserves_cartesian_components(promoted, x), values) ? promoted : joined
+end
 
 function create_cartesian_array(template, nd, dims, elems...)
     A = template isa Type ? template : typeof(template)
-    return Code.create_array(A, eltype(elems), nd, dims, elems...)
+    T = cartesian_array_eltype(elems, eltype(elems))
+    return Code.create_array(A, T, nd, dims, elems...)
 end
 
 function _make_array(rhss::AbstractArray, similarto, output_eltype = nothing)
@@ -731,7 +767,7 @@ function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros
     end
     indexes = AtIndex[]
     for (i, outi) in enumerate(outputidxs)
-        if !(rhss[i] isa AbstractArray) && !(skipzeros && _iszero(rhss[i]))
+        if !(rhss[i] isa AbstractArray) && !(skipzeros && is_codegen_zero(rhss[i]))
             push!(indexes, AtIndex(outi, _tuple_codegen(rhss[i])))
         elseif rhss[i] isa AbstractArray
             push!(indexes, AtIndex(outi, _set_array(LiteralExpr(:($out[$outi])), nothing, rhss[outi], checkbounds, skipzeros)))
