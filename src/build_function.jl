@@ -450,7 +450,7 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
         body = set_array(parallel, dargs, out, outputidxs, rhss, checkbounds, should_write)
         if fillzeros
             clear = Assignment(out, term(fill_array_with_zero!, out; type = Any, shape = shape(out)))
-            zeros = Assignment(out, _set_array(out, outputidxs, rhss, checkbounds, is_codegen_zero))
+            zeros = Assignment(out, _set_array(out, outputidxs, rhss, checkbounds, is_codegen_zero, lower_array_zero))
             body = Let([clear, zeros], body, false)
         end
         iip_expr = Func(vcat(out, dargs), [], postprocess_fbody(body))
@@ -645,6 +645,10 @@ is_cartesian_output(x::Union{AbstractArray, Tuple, NamedTuple}) = any(is_cartesi
 is_codegen_zero(x) = _iszero(is_cartesian_output_marker(x) ? only(arguments(x)) : x)
 output_filter(skipzeros) = skipzeros ? !is_codegen_zero : Returns(true)
 
+array_zero(::AbstractArray{T}, literal) where {T} = T <: Number ? zero(T) : literal
+lower_array_zero(out, rhs) = LiteralExpr(:($array_zero($out, $rhs)))
+lower_array_value(_, rhs) = _tuple_codegen(rhs)
+
 const BuiltinCartesianValue = Union{
     BuiltinComplexComponent, Complex{<:BuiltinComplexComponent}
 }
@@ -749,16 +753,17 @@ function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkboun
     end)
 end
 
-function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, should_write)
-    Let([Assignment(Symbol("%$out"), _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, should_write))], out, false)
+function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, should_write, lower_value = lower_array_value)
+    values = _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, should_write, lower_value)
+    return Let([Assignment(Symbol("%$out"), values)], out, false)
 end
 
-function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, should_write)
+function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, should_write, lower_value = lower_array_value)
     if parent(rhss) !== rhss
         # Sparse parents are written through `out.nzval`. Any other wrapper (e.g.
         # `Transpose`) may index differently from its parent, so densify it.
         if _issparse(rhss)
-            return _set_array(out, outputidxs, parent(rhss), checkbounds, should_write)
+            return _set_array(out, outputidxs, parent(rhss), checkbounds, should_write, lower_value)
         end
         rhss = collect(rhss)
     end
@@ -769,16 +774,16 @@ function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, should_wr
     for (i, outi) in enumerate(outputidxs)
         rhs = rhss[i]
         if rhs isa AbstractArray
-            nested = _set_array(LiteralExpr(:($out[$outi])), nothing, rhs, checkbounds, should_write)
+            nested = _set_array(LiteralExpr(:($out[$outi])), nothing, rhs, checkbounds, should_write, lower_value)
             push!(indexes, AtIndex(outi, nested))
         elseif should_write(rhs)
-            push!(indexes, AtIndex(outi, _tuple_codegen(rhs)))
+            push!(indexes, AtIndex(outi, lower_value(out, rhs)))
         end
     end
     return SetArray(!checkbounds, out, indexes, true)
 end
 
-_set_array(out, outputidxs, rhs, checkbounds, should_write) = rhs
+_set_array(out, outputidxs, rhs, checkbounds, should_write, lower_value = lower_array_value) = rhs
 
 
 function vars_to_pairs(name,vs::Union{Tuple, AbstractArray}, symsdict=Dict())

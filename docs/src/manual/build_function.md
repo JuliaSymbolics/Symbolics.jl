@@ -34,6 +34,12 @@ Symbolics.CodegenFunctionOptions
 Symbolics.codegen_function
 ```
 
+For mixed arrays that contain symbolic complex outputs such as `complex(x, y)`,
+these generators promote built-in numeric values when conversion preserves each
+real and imaginary component. Otherwise the array keeps the original values in
+a common supertype. The result's element type can depend on input values. For
+example, `ComplexF64` cannot store the real integer `2^53 + 1` exactly.
+
 ## Target-Specific Definitions
 
 ### MATLAB

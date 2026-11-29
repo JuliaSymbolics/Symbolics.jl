@@ -99,6 +99,17 @@ Base.zero(::Type{FillZeroTestNumber}) = FillZeroTestNumber(0.0)
         @test map(number -> number.value, dest) == [0.0, 2.0, 0.0]
     end
 
+    @testset "writing structural zeros in custom numeric destinations" for nested in (false, true)
+        output = Any[0, x]
+        dest = FillZeroTestNumber.([7.0, 8.0])
+        _, write! = build_function(
+            nested ? Any[output] : output, x;
+            skipzeros = true, fillzeros = true, expression = Val{false}
+        )
+        write!(nested ? Any[dest] : dest, FillZeroTestNumber(2.0))
+        @test map(number -> number.value, dest) == [0.0, 2.0]
+    end
+
     @testset "postprocessing guards the complete in-place body" begin
         guard = body -> LiteralExpr(:(false && $body))
         _, write! = build_function(
