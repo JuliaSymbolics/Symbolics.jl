@@ -134,6 +134,46 @@ end
     @test isequal(unwrap_const(unwrap(fma(Num.(args)...))), fma(args...))
 end
 
+@testset "fma substitution" begin
+    @variables a b c
+    expr = fma(a, b, c)
+    values = Dict(a => 5.0, b => 2.0, c => 3.0)
+    for kwargs in ((;), (; fold = Val(false)), (; fold = Val(true)))
+        partial = substitute(expr, Dict(a => 5.0); kwargs...)
+        full = substitute(expr, values; kwargs...)
+        for result in (partial, full)
+            @test result isa Num
+            @test Symbolics.symtype(unwrap(result)) <: Real
+            @test isempty(Symbolics.shape(unwrap(result)))
+            @test isequal(substitute(result, values; fold = Val(true)), 13.0)
+        end
+    end
+end
+
+@testset "fma with active and symbolic operands" begin
+    @variables a b c
+    vars = (a, b, c)
+    values = Dict(a => 5.0, b => 2.0, c => 3.0)
+    for i in 1:3
+        f(t) = fma(ntuple(j -> j == i ? t : vars[j], 3)...)
+        expected = (b, a, 1)[i]
+        @test isequal(ForwardDiff.derivative(f, 5.0), expected)
+        @test isequal(only(ForwardDiff.gradient(v -> f(only(v)), [5.0])), expected)
+        for k in 1:3
+            k == i && continue
+            g(t) = fma(ntuple(j -> j == i ? t : j == k ? vars[j] : 3.0, 3)...)
+            derivative = ForwardDiff.derivative(g, 5.0)
+            @test isequal(derivative, Symbolics.derivative(g(vars[i]), vars[i]))
+        end
+    end
+    two_active(t) = fma(t, t, c)
+    @test isequal(ForwardDiff.derivative(two_active, a), 2a)
+    gradient = ForwardDiff.gradient(v -> fma(v[1], v[2], c), [a, b])
+    @test isequal(gradient, [b, a])
+    @test isequal(substitute(sum(gradient), values; fold = Val(true)), 7.0)
+    @test isequal(substitute(ForwardDiff.derivative(two_active, a), values; fold = Val(true)), 10.0)
+end
+
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/1246
 @testset "isequal type ambiguity" begin
     @variables z

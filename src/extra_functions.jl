@@ -26,15 +26,20 @@ end
 @register_symbolic Base.rand(x)
 @register_symbolic Base.randn(x)
 
-for (T1, T2, T3) in Iterators.product(Iterators.repeated((Num, Real), 3)...)
-    T1 == T2 == T3 == Real && continue
-    @eval function Base.fma(a::$T1, b::$T2, c::$T3)
-        args = map(x -> unwrap_const(unwrap(x)), (a, b, c))
-        if any(x -> x isa BasicSymbolic, args)
-            return Num(SymbolicUtils.term(fma, args...; type = Real, shape = SymbolicUtils.ShapeVecT()))
-        end
-        return Num(fma(args...))
+function SymbolicUtils.promote_symtype(::typeof(fma), ::Type{<:Real}, ::Type{<:Real}, ::Type{<:Real})
+    Real
+end
+function SymbolicUtils.promote_shape(::typeof(fma), ::SymbolicUtils.ShapeT,
+        ::SymbolicUtils.ShapeT, ::SymbolicUtils.ShapeT)
+    SymbolicUtils.ShapeVecT()
+end
+
+function Base.fma(a::Num, b::Num, c::Num)
+    args = map(x -> unwrap_const(unwrap(x)), (a, b, c))
+    if any(x -> x isa BasicSymbolic, args)
+        return Num(SymbolicUtils.term(fma, args...; vartype = VartypeT))
     end
+    return Num(fma(args...))
 end
 
 @register_derivative fma(x, y, z) 1 y
