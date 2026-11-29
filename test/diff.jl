@@ -5,6 +5,32 @@ using LinearAlgebra, SparseArrays
 using Symbolics: value, unwrap, scalarize, Arr
 using SymbolicUtils: unwrap_const
 
+const differentiation_probe_visits = IdDict{Any, Int}()
+differentiation_probe(x) = x
+@register_symbolic differentiation_probe(x)
+function differentiation_probe_derivative(x)
+    visits = differentiation_probe_visits
+    visits[x] = get(visits, x, 0) + 1
+    return Symbolics.SConst(1)
+end
+@register_derivative differentiation_probe(x) 1 differentiation_probe_derivative(x)
+
+@testset "Differentiation visits shared DAG nodes once per query" begin
+    @variables dag_x
+    e = dag_x
+    for _ in 1:12
+        p = differentiation_probe(e)
+        e = sin(p) * cos(p)
+    end
+    empty!(differentiation_probe_visits)
+    first_result = Symbolics.derivative(e, dag_x)
+    @test length(differentiation_probe_visits) == 12
+    @test all(==(1), values(differentiation_probe_visits))
+    @test isequal(Symbolics.derivative(e, dag_x), first_result)
+    @test all(==(2), values(differentiation_probe_visits))
+    empty!(differentiation_probe_visits)
+end
+
 # Derivatives
 @variables t σ ρ β
 @variables x y z
