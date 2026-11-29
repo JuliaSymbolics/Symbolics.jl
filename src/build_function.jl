@@ -314,7 +314,8 @@ end
 toexpr(n::Num, st) = toexpr(value(n), st)
 
 function fill_array_with_zero!(x::AbstractArray)
-    eltype(x) <: Number && fill!(x, false)
+    T = eltype(x)
+    T <: Number && fill!(x, zero(T))
     return x
 end
 
@@ -447,13 +448,12 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
         out = Sym{VartypeT}(DEFAULT_OUTSYM; type = Any, shape = SymbolicUtils.Unknown(-1))
         should_write = output_filter(skipzeros)
         body = set_array(parallel, dargs, out, outputidxs, rhss, checkbounds, should_write)
-        body = postprocess_fbody(body)
         if fillzeros
             clear = Assignment(out, term(fill_array_with_zero!, out; type = Any, shape = shape(out)))
             zeros = Assignment(out, _set_array(out, outputidxs, rhss, checkbounds, is_codegen_zero))
             body = Let([clear, zeros], body, false)
         end
-        iip_expr = Func(vcat(out, dargs), [], body)
+        iip_expr = Func(vcat(out, dargs), [], postprocess_fbody(body))
         if wrap_code[2] !== nothing
             iip_expr = wrap_code[2](iip_expr)
         end

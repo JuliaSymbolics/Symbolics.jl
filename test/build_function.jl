@@ -1,7 +1,14 @@
 using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using Symbolics: value
-using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
+using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, LiteralExpr, cse
+
+struct FillZeroTestNumber <: Number
+    value::Float64
+    FillZeroTestNumber(value::Float64) = new(value)
+end
+
+Base.zero(::Type{FillZeroTestNumber}) = FillZeroTestNumber(0.0)
 
 @testset "mixed complex build_function outputs" begin
     @variables x y z
@@ -81,6 +88,27 @@ using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
         write!(dest, 1.0, 2.0)
         @test dest[2] === inner
         @test dest == Any[1.0, ComplexF64[0, 1 + 2im]]
+    end
+
+    @testset "zeroing a custom numeric destination" begin
+        _, write! = build_function(
+            [x], x; fillzeros = true, outputidxs = [2], expression = Val{false}
+        )
+        dest = FillZeroTestNumber.([7.0, 8.0, 9.0])
+        write!(dest, FillZeroTestNumber(2.0))
+        @test map(number -> number.value, dest) == [0.0, 2.0, 0.0]
+    end
+
+    @testset "postprocessing guards the complete in-place body" begin
+        guard = body -> LiteralExpr(:(false && $body))
+        _, write! = build_function(
+            Any[complex(Num(0), Num(0)), complex(x, y)], x, y;
+            postprocess_fbody = guard, fillzeros = true, skipzeros = true,
+            iip_config = (false, true), expression = Val{false}
+        )
+        dest = ComplexF64[5 + 6im, 7 + 8im]
+        write!(dest, 1.0, 2.0)
+        @test dest == ComplexF64[5 + 6im, 7 + 8im]
     end
 end
 
