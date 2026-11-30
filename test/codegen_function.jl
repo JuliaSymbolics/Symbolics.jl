@@ -12,6 +12,31 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 
 ir = IRStructure{SymReal}()
 
+@testset "mixed complex codegen_function outputs" begin
+    @variables x y z
+    complex_vector(::AbstractVector{<:Complex}) = true
+    zeros_output = Any[complex(Num(0), Num(0)), complex(x, y)]
+    for skipzeros in (true, false)
+        _, write_expr = Symbolics.codegen_function(ir, zeros_output, [x, y]; skipzeros)
+        dest = ComplexF64[5 + 6im, 7 + 8im]
+        @invokelatest eval(write_expr)(dest, 1.0, 2.0)
+        @test dest == ComplexF64[skipzeros ? 5 + 6im : 0, 1 + 2im]
+    end
+
+    expr, _ = Symbolics.codegen_function(ir, Any[complex(x, y), x], [x, y])
+    evaluate = eval(expr)
+    result = @invokelatest evaluate(1.0, 2.0)
+    @test result isa Vector{ComplexF64}
+    @test applicable(complex_vector, result)
+    @test result == ComplexF64[1 + 2im, 1]
+    signed_zeros = [complex(-0.0, -0.0), complex(-0.0, 0.0)]
+    @test isequal(@invokelatest(evaluate(-0.0, -0.0)), signed_zeros)
+
+    expr, _ = Symbolics.codegen_function(ir, Any[complex(x, y), z], [x, y, z])
+    large = Int64(2)^53 + 1
+    @test (@invokelatest eval(expr)(1.0, 0.5, large))[2] === large
+end
+
 @testset "wrapped complex outputs" begin
     @variables x y
     h = Int64(2)^53 + 1
