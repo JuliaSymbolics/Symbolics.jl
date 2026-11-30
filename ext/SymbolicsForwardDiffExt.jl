@@ -275,6 +275,20 @@ end
     )
 end
 
+# signal primitives #
+#-------------------#
+
+# ForwardDiff >= 1 breaks ties between equal values with the partials, which would move the
+# point values at jumps, kinks and impulses.
+Symbolics._primal(x::Dual) = Symbolics._primal(value(x))
+for f in (:heaviside, :rect, :dtri)  # piecewise constant
+    @eval Symbolics.$f(x::Dual) = oftype(float(x), Symbolics.$f(value(x)))
+end
+function Symbolics.tri(x::Dual{T}) where {T}
+    v = value(x)
+    return Dual{T}(Symbolics.tri(v), Symbolics.dtri(v) * partials(x))
+end
+
 # promotion #
 #-----------#
 

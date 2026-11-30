@@ -29,8 +29,8 @@ f.([-0.5, 0.0, 0.5])
 
 At its kinks the derivative of `tri` takes the mean of the two sides.
 
-`sinc` is Julia's normalized `sinc`. Its second derivative evaluates to `-π^2/3` at `t = 0`;
-the third and higher derivatives are left unevaluated.
+`sinc` is Julia's normalized `sinc`. Its derivatives of every order can be evaluated,
+including at `t = 0`, where the second is `-π^2/3`. Rounding error grows with the order.
 
 `heaviside`, `rect` and `tri` are registered with
 [`@register_discontinuity`](@ref Symbolics.@register_discontinuity). `dirac` and `diraccomb`
