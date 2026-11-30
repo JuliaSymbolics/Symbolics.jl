@@ -688,9 +688,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 inner_args = arguments(arg)
                 dtrue = executediff(D, inner_args[2]; throw_no_derivative)
                 dfalse = executediff(D, inner_args[3]; throw_no_derivative)
+                args = SymbolicUtils.ArgsT{VartypeT}((inner_args[1], dtrue, dfalse))
                 # Preserve the conditional variant so the derivative keeps the same
                 # eager/branching lowering behaviour as the primal.
-                return f(inner_args[1], dtrue, dfalse)
+                return BSImpl.Term{VartypeT}(f, args; type = symtype(arg), shape = shape(arg))
             elseif f isa Differential
                 # The recursive expand_derivatives was not able to remove
                 # a nested Differential. We can attempt to differentiate the

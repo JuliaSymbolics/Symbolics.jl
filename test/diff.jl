@@ -643,14 +643,17 @@ end
     @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
     @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
 
-    @variables x[1:2] y[1:2]
+    @variables x[1:2] y[1:2] xl::Float64 yl::Float64
     for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
         for (idx, expected) in ((1, 1), (2, 0))
             der = Symbolics.derivative(op(c, x, y)[idx], x[1])
             @test isequal(substitute(der, Dict(c => true); fold = Val(true)), expected)
             @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
         end
-
+        der = Symbolics.derivative(op(c, xl, yl), xl)
+        @test SymbolicUtils.symtype(unwrap(der)) === Float64
+        @test isequal(substitute(der, Dict(c => true); fold = Val(true)), 1)
+        @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
     end
     der = Symbolics.derivative(Arr([x[1]^2, x[2]])[i], x[1])
     @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
