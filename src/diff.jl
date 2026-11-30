@@ -662,7 +662,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     der = map(SymbolicUtils.scalarize(arr)) do a
                         executediff(D, a; simplify, throw_no_derivative)
                     end
-                    all(_iszero_derivative, der) && return COMMON_ZERO
+                    all(_iszero_derivative, der) && return differential_zero(arg)
                     return SConst(der)[idxs...]
                 end
                 inner_args = arguments(arguments(arg)[1])

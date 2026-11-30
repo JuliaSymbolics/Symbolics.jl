@@ -664,6 +664,19 @@ end
     @test iszero(substitute(der, Dict(c => false, i => 1, x[1] => 3); fold = Val(true)))
 end
 
+struct IndexedDerivativeRecord
+    value::Real
+end
+@symstruct IndexedDerivativeRecord
+
+@testset "Typed zero for indexed record literals" begin
+    @variables r::IndexedDerivativeRecord s::IndexedDerivativeRecord i::Int
+    arr = SymbolicUtils.Const{SymbolicUtils.SymReal}([unwrap(r), unwrap(s)])
+    der = expand_derivatives(Differential(i)(arr[unwrap(i)]))
+    @test SymbolicUtils.symtype(unwrap(der)) === IndexedDerivativeRecord
+    @test iszero(Symbolics.wrap(der).value)
+end
+
 @testset "`throw_no_derivative`" begin
     @variables t x(t) y::Bool z(..)
     D = Differential(t)
