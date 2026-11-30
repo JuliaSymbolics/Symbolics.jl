@@ -198,17 +198,21 @@ _hasbigfloat(ex) = _anyconst(v -> v isa BigFloat, ex)
 _nonfinite(ex) = _anyconst(v -> v isa Number && !isfinite(v), ex)
 # a finite float as the binary rational it represents
 _exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen(v)
-_ispow2(v) = v isa Union{Integer, Rational} && !iszero(v) && ispow2(abs(numerator(v))) && ispow2(denominator(v))
+# 2^m with m <= 0, by which a float is multiplied exactly and without overflow
+_ispow2_atmost1(v) = v isa Union{Integer, Rational} && isone(abs(numerator(v))) && ispow2(denominator(v))
 
 # The `:ordinary` phase `θ` of `h(u)`, in units of π, recomputed from the exact values of the
-# constants. A numeric phase is reduced exactly by the period 2 of `cospi` and `sinpi`. A
-# symbolic one is kept only as 2^m times a single factor, a product that floating-point
-# arithmetic forms exactly; any other product could be rounded to the wrong parity in
-# generated code, so the phase becomes `NaN` and the term stays unevaluated.
+# constants. A numeric phase is reduced exactly by the period 2 of `cospi` and `sinpi`, and
+# must be rational (an irrational constant such as `π` would be rounded first). A symbolic one
+# is kept only as 2^m times a single factor, with m <= 0, a product that floating-point
+# arithmetic forms exactly and cannot overflow; any other product could be rounded to the
+# wrong parity in generated code. Otherwise the phase becomes `NaN` and the term stays
+# unevaluated.
 function _ordinary_phase(op::FourierOperator, u, θ, narrow)
     c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
     θx = unwrap(-_kernel_beta(op) * Num(_mapconsts(_exact, op.point)) * (1 // unwrap_const(c)) * Num(d))
     if SymbolicUtils.isconst(θx)
+        unwrap_const(θx) isa Union{Integer, Rational} || return Num(NaN)
         # to [-1, 1], so that a phase just short of a full turn stays a small nonzero one
         r = rem(unwrap_const(θx), 2, RoundNearest)
         n = _narrow(r)
@@ -216,7 +220,7 @@ function _ordinary_phase(op::FourierOperator, u, θ, narrow)
     end
     factors = ismul(θx) ? arguments(θx) : [θx]
     coeff = prod(unwrap_const, filter(SymbolicUtils.isconst, factors); init = 1)
-    exact = !isadd(θx) && !isdiv(θx) && count(!SymbolicUtils.isconst, factors) == 1 && _ispow2(coeff)
+    exact = !isadd(θx) && !isdiv(θx) && count(!SymbolicUtils.isconst, factors) == 1 && _ispow2_atmost1(coeff)
     exact || return Num(NaN)
     # the factor as `θ` has it, without the exact binary rationals of its float constants
     θ = unwrap(θ)
@@ -288,8 +292,9 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
   - shift, scaling and reversal of a symbolic function, ``f(ct + d)``, with `c` a finite
     nonzero real number (not a symbol) and `d` real and free of `t`:
     ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention. In the `:ordinary` convention
-    the phase ``2νd/c`` (in units of π) must be exact: a number, or a power of two times a single
-    symbolic factor such as `ν`, so that generated code cannot round it to the wrong parity.
+    the phase ``2νd/c`` (in units of π) must be exact: a rational number, or a single symbolic
+    factor such as `ν` times ``2^{-m}``, ``m ≥ 0``, so that generated code can neither round it to
+    the wrong parity nor overflow.
 
 A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
 `Complex{Num}` or an array of them.

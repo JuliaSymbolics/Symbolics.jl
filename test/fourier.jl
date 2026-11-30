@@ -120,13 +120,16 @@ end
         transform = T === FourierTransform ? fourier : inverse_fourier
         ordinary(s, p) = transform(f(x + s), x => p; convention = :ordinary)
         # :ordinary: e^{∓2πiks} is exactly 1 for an integer ks and -1 for an odd half-integer one
-        # a phase 2^m k is formed exactly in generated code, so an odd one stays odd
+        # a phase 2^-m k is formed exactly in generated code, without overflow, so an odd one
+        # stays odd
         F = T(x => k; convention = :ordinary)(f(x))
-        for (s, z) in ((Int64(2)^20, 1), (1 // 2, -1), (Int64(2)^60, 1))
+        for (s, z) in ((1 // 2, -1), (1 // 4, T === FourierTransform ? im : -im))
             @test multiplier(ordinary(s, k), F, k, v) == z
         end
-        # any other product could be rounded to the wrong parity, so the term stays unevaluated
-        for s in (3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
+        @test multiplier(ordinary(1 // 2, k), F, k, floatmax(Float64)) == 1
+        # any other product could be rounded to the wrong parity or overflow, so the term
+        # stays unevaluated
+        for s in (1, Int64(2)^20, Int64(2)^60, 3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
             @test isequal(ordinary(s, k), T(x => k; convention = :ordinary)(f(x + s)))
         end
         # a numeric phase is computed exactly, floats included, and reduced by the period
@@ -136,6 +139,8 @@ end
             )
             @test multiplier(ordinary(s, p), T(x => p; convention = :ordinary)(f(x)), k, 0.0) == z
         end
+        # an irrational frequency would be rounded before the reduction
+        @test isequal(ordinary(Int64(2)^60, π), T(x => π; convention = :ordinary)(f(x + Int64(2)^60)))
         # and keeps its sign, so a small negative phase is not rounded to zero
         Fk = T(x => 1; convention = :ordinary)(f(x))
         z = multiplier(ordinary(-1.0e-20, 1), Fk, k, 1.0)
@@ -223,6 +228,10 @@ end
     # and stays unevaluated for an element of that array
     TG = real(FourierTransform(t => w)(g(A)))
     @test isequal(expand_derivatives(Differential(a)(TG)), 0)
+    @test isequal(expand_derivatives(Differential(a)(real(FourierTransform(t => g(A))(f(t))))), 0)
+    # a variable in an integral's bounds inside a transform term counts as occurring there
+    TI = real(FourierTransform(t => w)(Integral(s in Symbolics.DomainSets.ClosedInterval(0, a))(s) * f(t)))
+    @test all(Symbolics.hessian_sparsity(TI, [a, w]))
     @test isequal(expand_derivatives(Differential(A[1])(TG)), Differential(A[1])(TG))
     # an element of an array that occurs whole still cannot be tracked
     @test_throws ErrorException Symbolics.hessian_sparsity(TA, [w, A[1]])

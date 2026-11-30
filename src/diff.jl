@@ -295,13 +295,7 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         # check if x is shadowed by integration variable in integrand
         isequal(domain.variables, x) && return false
     end
-    # a transform depends on its evaluation point, which is not among its arguments; its
-    # integrand is checked structurally, since it may hold symbolic arrays
-    if op isa FourierOperator
-        integrand = only(arguments(expr))
-        return occursin_info(x, op.point) || _depends_on(integrand, x) ||
-            isix && _occurs_unindexed(arguments(x)[1], integrand)
-    end
+    op isa FourierOperator && return _transform_depends_on(expr, x)
 
     predicate = let cond = op !== getindex &&
             op !== LinearAlgebra.dot &&
@@ -1307,6 +1301,14 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
+# Whether the transform term `z` may depend on `x` through its evaluation point (which is not
+# among its arguments) or its integrand. The check is structural, since either may hold
+# symbolic arrays, and conservative: any operator term inside counts as depending on `x`.
+function _transform_depends_on(z::SymbolicT, x::SymbolicT)
+    deps = ex -> _depends_on(ex, x) || is_scalar_indexed(x) && _occurs_unindexed(arguments(x)[1], ex)
+    return deps(operation(z).point) || deps(only(arguments(z)))
+end
+
 # Whether the array `arr` occurs in `ex` other than as `arr[i]` with a literal index, where
 # the linearity analysis does not see its elements.
 function _occurs_unindexed(arr::SymbolicT, ex)
@@ -1358,10 +1360,9 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     S = _sparse(lp, length(u))
     # transform terms are opaque to the linearity analysis: a variable in one may pair with any other
     if expr isa SymbolicT && SymbolicUtils.query(is_fourier_term, expr)
-        # row 1 is `expr`, the others its transform terms
-        P = jacobian_sparsity(SymbolicT[expr; filterchildren(is_fourier_term, expr)], u)
-        fourier_vars = findall(j -> any(P[2:end, j]), axes(P, 2))
-        occurring = findall(P[1, :])
+        transforms = filterchildren(is_fourier_term, expr)
+        fourier_vars = findall(ui -> any(z -> _transform_depends_on(z, ui), transforms), u)
+        occurring = union(findall(jacobian_sparsity([expr], u)[1, :]), fourier_vars)
         I, J = vec([i for i in fourier_vars, j in occurring]), vec([j for i in fourier_vars, j in occurring])
         S = S .| sparse([I; J], [J; I], true, length(u), length(u))
     end
