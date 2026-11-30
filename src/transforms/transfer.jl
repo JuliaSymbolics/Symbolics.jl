@@ -28,7 +28,8 @@ Arithmetic on constants is exact, with floating-point constants taken as the rat
 represent, so `0.1` becomes `3602879701896397//36028797018963968`. Coefficients are never
 rounded, because rounding the expanded polynomials can move or create poles and zeros.
 They are returned as `Int` or `Rational{Int}` if they fit, and as `BigInt` or
-`Rational{BigInt}` otherwise. An `ArgumentError` is thrown for `Inf` and `NaN` constants.
+`Rational{BigInt}` otherwise. An `ArgumentError` is thrown for infinite and `NaN`
+constants, including rational ones such as `1//0`.
 Constants inside other functions, such as `sin`, are left as given.
 
 Only the explicit form above is supported, not the descriptor form `Ex' = Ax + Bu`. If the
@@ -111,7 +112,7 @@ const _Factors = Dict{DP.Polynomial, Int}
 function _fraction!(atoms, x::SymbolicT)
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
-        v isa AbstractFloat && !isfinite(v) &&
+        v isa Union{AbstractFloat, Rational} && !isfinite(v) &&
             throw(ArgumentError("the constant $v is not finite"))
         c = v isa Integer ? BigInt(v) :
             v isa Union{Rational, AbstractFloat} ? Rational{BigInt}(v) : nothing
@@ -133,6 +134,18 @@ function _fraction!(atoms, x::SymbolicT)
     end
     var = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), x)
     return MP.polynomial(big(1) * var), _Factors()
+end
+
+# Whether `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that
+# is whether `_fraction!` gives a fraction of polynomials in `s`, without computing it
+function _is_rational(x::SymbolicT, s::SymbolicT)
+    isequal(x, s) && return true
+    SymbolicUtils.isconst(x) &&
+        return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat}
+    iscall(x) || return false
+    op, args = operation(x), arguments(x)
+    op === (^) && return _integer_exponent(args[2]) !== nothing && _is_rational(args[1], s)
+    return (op === (+) || op === (*) || op === (/)) && all(a -> _is_rational(a, s), args)
 end
 
 # `1 / x` as in `_fraction!`, keeping the factors of a product apart so that they can be
@@ -222,22 +235,29 @@ Evaluate the transfer function matrix `G` (see [`transfer_function`](@ref)) at `
 for every angular frequency `ω` in `ωs`. Returns an `Array{ComplexF64, 3}` of size
 `(ny, nu, length(ωs))`.
 
-If every entry of `G` is a fraction of polynomials in `s`, as the result of
-`transfer_function` is, it is evaluated in exact rational arithmetic, with `ω` and the
-constants in `G` taken as the rationals they represent, and rounded to `ComplexF64` once.
-The expanded polynomials can cancel to far fewer digits than `Float64` holds, for example
-near a lightly damped resonance. This takes tens of microseconds per entry and frequency
-for a system with six states. With `exact = false`, or if `G` has other entries, for
-example a delay `exp(-s)`, `G` is evaluated in `ComplexF64` arithmetic, with a function
-generated once by [`build_function`](@ref). This is tens of times faster, but the
-cancellation can leave no correct digits, or give `NaN`, close to a resonance.
+Each entry of `G` which is a fraction of polynomials in `s`, as those of the result of
+`transfer_function` are for numeric parameters, is evaluated in exact rational arithmetic,
+with `ω` and the constants in the entry taken as the rationals they represent, and rounded
+to `ComplexF64` once. Such an entry is built from `s` and integer, rational and
+floating-point constants by `+`, `*`, `/` and integer powers. The expanded polynomials can
+cancel to far fewer digits than `Float64` holds, for example near a lightly damped
+resonance. This takes tens of microseconds per entry and frequency for a system with six
+states.
+
+The other entries, for example a delay `exp(-s)`, are evaluated in `ComplexF64` arithmetic,
+with a function generated once by [`build_function`](@ref). With `exact = false` all
+entries are evaluated this way, as written, without expanding them. This is tens of times
+faster than the exact evaluation, but the cancellation can leave no correct digits, or give
+`NaN`, close to a resonance. With `exact = false`, expanded coefficients can also overflow
+or underflow Float64 away from resonance.
 
 `s` must be the only variable in `G`: substitute numeric values for all parameters first,
 otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
 of the values, so machine integers can wrap around and floating-point numbers round. To
 keep the exact evaluation, substitute `Rational{BigInt}` values, such as
 `Rational{BigInt}(0.1)`. With `exact = true`, an `ArgumentError` is thrown for an infinite
-frequency. At a pole on the grid the entry is not finite (it contains `Inf`
+or `NaN` frequency, and for an infinite or `NaN` constant in an entry which is evaluated
+exactly. At a pole on the grid the entry is not finite (it contains `Inf`
 or `NaN`). A common factor of numerator and denominator which vanishes on the grid also
 gives `NaN`.
 
@@ -273,33 +293,43 @@ function frequency_response(
             `substitute` their values first."
         )
     )
+    exact && !all(isfinite, ωs) &&
+        throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
+    # `vec` numbers the entries from 1, whatever the axes of `G`
+    entries = collect(Num, vec(G))
+    rational = map(g -> _is_rational(unwrap(g), unwrap(s)), entries)
     response = Array{ComplexF64}(undef, size(G)..., length(ωs))
-    atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
-    x = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), unwrap(s))
-    fractions = map(G) do g
-        num, den = _fraction!(atoms, unwrap(g))
-        num, _expand(den)
-    end
-    polynomial = length(atoms) == 1
-    if exact && polynomial
-        all(isfinite, ωs) ||
-            throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
-        # Fractions of polynomials in `s` are evaluated exactly. Cancellation in the
-        # expanded polynomials can leave far fewer correct digits than `ComplexF64` has.
-        coefficients = map(f -> map(p -> _coefficients(p, x), f), fractions)
-        for (k, ω) in enumerate(ωs), I in CartesianIndices(G)
-            num, den = map(c -> _horner(c, Rational{BigInt}(ω)), coefficients[I])
-            response[I, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
+    columns = reshape(response, length(entries), length(ωs))
+
+    exactly = findall(r -> exact && r, rational)
+    if !isempty(exactly)
+        # Cancellation in the expanded polynomials can leave far fewer correct digits than
+        # `ComplexF64` has.
+        atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
+        x = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), unwrap(s))
+        coefficients = map(entries[exactly]) do g
+            num, den = _fraction!(atoms, unwrap(g))
+            map(p -> _coefficients(p, x), (num, _expand(den)))
         end
-        return response
+        for (k, ω) in enumerate(ωs), (i, fraction) in zip(exactly, coefficients)
+            num, den = map(c -> _horner(c, Rational{BigInt}(ω)), fraction)
+            columns[i, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
+        end
     end
-    # `BigInt` and rational constants would make the generated function compute in
-    # `BigFloat`. In other functions, converting them could change the method called.
-    Gf = polynomial ? map(g -> Num(SymbolicUtils.Postwalk(_float_constant)(unwrap(g))), G) : G
-    # NaNMath functions do not accept complex arguments
-    _, evaluate! = build_function(Gf, s; expression = Val{false}, nanmath = false)
-    for (k, ω) in enumerate(ωs)
-        evaluate!(view(response, :, :, k), complex(0.0, ω))
+
+    generated = findall(r -> !(exact && r), rational)
+    if !isempty(generated)
+        # `BigInt` and rational constants would make the generated function compute in
+        # `BigFloat`. In other functions, converting them could change the method called.
+        fs = map(generated) do i
+            g = entries[i]
+            rational[i] ? Num(SymbolicUtils.Postwalk(_float_constant)(unwrap(g))) : g
+        end
+        # NaNMath functions do not accept complex arguments
+        _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
+        for (k, ω) in enumerate(ωs)
+            evaluate!(view(columns, generated, k), complex(0.0, ω))
+        end
     end
     return response
 end

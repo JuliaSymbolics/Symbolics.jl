@@ -257,6 +257,40 @@ end
     @test frequency_response(fill(g, 1, 1), s, [1.0])[1] == -(2.0^-60)
 end
 
+@testset "a non-rational entry does not change how rational entries are evaluated" begin
+    ω, δ = 0.1, 1.0e-9
+    q = Rational{BigInt}(ω)
+    A = Num[0 1 0 0; -q^2 -δ 0 0; 0 0 0 1; 1 0 -q^2 -δ]
+    G = transfer_function(A, [0, 1, 0, 0], [0 0 1 0], 0, s)
+    resonance = -1 / (δ * ω)^2
+    H = frequency_response([G[1] exp(-s)], s, [ω])
+    @test H[1] ≈ resonance rtol = 4 * eps()
+    @test H[2] ≈ exp(-im * ω)
+    # results go back to the places of their entries
+    M = [exp(-s) G[1]; G[1] exp(-2s)]
+    H = frequency_response(M, s, [ω, ω])
+    for k in 1:2
+        @test H[:, :, k] ≈ [exp(-im * ω) resonance; resonance exp(-2im * ω)] rtol = 4 * eps()
+    end
+    # also if the axes of `G` do not start at 1
+    inds = Base.IdentityUnitRange(2:3)
+    padded = Matrix{Num}(undef, 3, 3)
+    padded[2:3, 2:3] = M
+    for exact in (true, false)
+        offset = frequency_response(view(padded, inds, inds), s, [ω]; exact)
+        @test offset == frequency_response(M, s, [ω]; exact)
+    end
+end
+
+@testset "`exact = false` evaluates entries as written" begin
+    @test frequency_response(fill(Num(Inf), 1, 1), s, [0.0]; exact = false)[1] === Inf + 0.0im
+    power(n) = frequency_response(fill((1 + s)^n, 1, 1), s, [0.0]; exact = false)
+    @test power(256)[1] == 1
+    # expanding the power would allocate megabytes
+    power(2)
+    @test @allocated(power(256)) < 2 * @allocated(power(2))
+end
+
 # `_integer_power` takes an integer, which must not become a float before evaluation
 _integer_power(x, n::Integer) = x^n
 @register_symbolic _integer_power(x, n::Integer)
@@ -272,6 +306,8 @@ end
     G = fill(Num(3), 1, 1)
     @test_throws ArgumentError frequency_response(G, s, [Inf])
     @test frequency_response(G, s, [Inf]; exact = false)[1] == 3
+    @test_throws ArgumentError frequency_response(fill(exp(-s), 1, 1), s, [Inf])
+    @test_throws ArgumentError frequency_response(fill(exp(-s), 1, 1), s, [NaN])
 end
 
 @testset "free parameters" begin
@@ -331,10 +367,13 @@ end
     @test frequency_response(G, s, [1.0])[1] ≈ 1.0e-100im
 
     @variables q
-    for x in (Inf, -Inf, NaN, x -> Inf * x)
+    for x in (Inf, -Inf, NaN, 1 // 0, -1 // 0, x -> Inf * x)
         v = x isa Function ? x(q) : x
         @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [v], [1], 0, s)
         @test_throws ArgumentError transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), v, s)
+    end
+    for g in (Num(1 // 0), s + 1 // 0, s * (-1 // 0), Num(Inf))
+        @test_throws ArgumentError frequency_response(fill(g, 1, 1), s, [1.0])
     end
 end
 

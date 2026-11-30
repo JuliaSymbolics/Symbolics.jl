@@ -22,12 +22,15 @@ H = frequency_response(substitute(G, Dict(R => 1.0, L => 0.5, C => 0.2)), s, [0.
 Magnitude and phase of the first input-output pair are `abs.(H[1, 1, :])` and
 `angle.(H[1, 1, :])`.
 
-The coefficients of `G` are kept exact, and `frequency_response` evaluates them in exact
-rational arithmetic before rounding to `ComplexF64`, because the expanded polynomials can
-cancel to far fewer digits than `Float64` holds near a lightly damped resonance.
-`frequency_response(G, s, ωs; exact = false)` evaluates in `ComplexF64` arithmetic
-instead, which is tens of times faster, but can give `NaN` or
-inaccurate values close to such a resonance.
+The coefficients of `G` are kept exact, and `frequency_response` evaluates each entry which
+is a fraction of polynomials in `s` in exact rational arithmetic before rounding to
+`ComplexF64`, because the expanded polynomials can cancel to far fewer digits than `Float64`
+holds near a lightly damped resonance. Other entries of the same matrix, for example a delay
+`exp(-s)`, are evaluated in `ComplexF64` arithmetic and do not change how the rational
+entries are evaluated. `frequency_response(G, s, ωs; exact = false)` evaluates all entries in
+`ComplexF64` arithmetic, as written, which is tens of times faster for a rational entry, but
+can give `NaN` or inaccurate values close to such a resonance. With `exact = false`, expanded
+coefficients can also overflow or underflow Float64 away from resonance.
 `substitute` folds constants in the arithmetic of the values it is given, so floating-point
 values round there. Substitute rational values to keep the evaluation exact:
 
