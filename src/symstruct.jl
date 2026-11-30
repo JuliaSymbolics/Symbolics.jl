@@ -37,6 +37,10 @@ is_wrapper_type(::Type{S}) where {T, S <: SymStruct{<:T}} = true
 wraps_type(::Type{S}) where {T, S <: SymStruct{T}} = T
 iswrapped(::SymStruct{T}) where {T} = true
 
+# A record symbolic is one value, not a collection, even though `SymStruct` iterates its
+# leaves. `SymbolicIndexingInterface` uses this to pick the scalar getter path.
+SymbolicIndexingInterface.symbolic_type(::Type{<:SymStruct}) = ScalarSymbolic()
+
 """
     $TYPEDSIGNATURES
 
