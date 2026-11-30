@@ -113,6 +113,12 @@ end
     @test_throws DomainError diraccomb(Int64(2)^53 + 2, 2.0)
     @test_throws DomainError diraccomb(typemin(Int), UInt(2))
     @test_throws DomainError diraccomb(1.5, 1 // 2)
+    for s in (1.0, -1.0)
+        T = ForwardDiff.Dual(2.0, s)
+        @test diraccomb(Int64(2)^53 + 1, T) === ForwardDiff.Dual(0.0, 0.0)
+        @test diraccomb(ForwardDiff.Dual(2.0^53, s), 3) === ForwardDiff.Dual(0.0, 0.0)
+        @test_throws DomainError diraccomb(Int64(2)^53 + 2, T)
+    end
     @test isnan(diraccomb(1 // 0, 1))
     @test diraccomb(3, Inf) == 0
 end
@@ -250,6 +256,20 @@ end
         ex = d(ex)
     end
     @test_throws OverflowError d(Symbolics.dsinc(t, typemax(Int)))
+
+    # high orders and narrow types, whose intermediates do not fit the argument's type
+    dsinc = Symbolics.dsinc
+    for n in (21, 40, 100), x in (0.0, 0.4, 2.5, 12.5, -30.0)
+        @test dsinc(x, n) isa Float64
+        @test dsinc(x, n) ≈ reference(x, n) rtol = 1.0e-13
+    end
+    for T in (Float16, Float32)
+        @test dsinc(T(0), 10) isa T
+        @test dsinc(T(0), 10) ≈ T(-big(π)^10 / 11)
+        @test dsinc(T(0), 11) === zero(T)
+        @test dsinc(T(90), 800) isa T
+    end
+    @test dsinc(0.0, 801) === 0.0
 end
 
 @testset "symbolic application" begin

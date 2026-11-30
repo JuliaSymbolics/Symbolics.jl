@@ -65,10 +65,13 @@ end
 function dsinc(x::Number, n::Integer)
     y = float(x)
     y isa Real && isinf(y) && return zero(y)
-    # `sinpi` and `cospi` of a complex argument overflow before the quotient does.
-    if y isa Complex && real(y) isa Base.IEEEFloat && isfinite(y) &&
-            abs(imag(y)) > log(floatmax(real(typeof(y)))) / 2π
-        return oftype(y, dsinc(Complex{BigFloat}(y), n))
+    # narrow floats cannot hold the intermediates
+    if real(y) isa Union{Float16, Float32}
+        return oftype(y, dsinc(convert(promote_type(typeof(y), Float64), y), n))
+    end
+    # nor can `Float64` for high orders, where the series also cancels, or large imaginary parts
+    if real(y) isa Float64 && (n > 20 || abs(imag(y)) > log(floatmax(Float64)) / 2π)
+        return oftype(y, setprecision(() -> dsinc(big(x), n), BigFloat, 128 + n))
     end
     # `-π` or `π^2` alone would be a `Float64`, whatever the type of `y`
     πy = oftype(real(y), π)
@@ -82,7 +85,7 @@ function dsinc(x::Number, n::Integer)
             power *= -u^2 / ((m + 1) * (m + 2))
             m += 2
             next = total + power / (n + m + 1)
-            next == total && return πy^n * total
+            isequal(next, total) && return πy^n * total  # also stops on NaN
             total = next
         end
     end
@@ -144,7 +147,9 @@ multiple of `T` can evaluate to `0`.
 """
 function diraccomb(t::Real, T::Real)
     _primal(T) > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
-    return _impulse(_comb_remainder(t, T), t)
+    # an exact remainder needs the plain values, not duals
+    value = _impulse(_comb_remainder(_primal(t), _primal(T)), t)
+    return convert(float(promote_type(typeof(t), typeof(T))), value)
 end
 
 # Zero exactly when `t` is a multiple of `T`.
