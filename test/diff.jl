@@ -642,6 +642,26 @@ end
     @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2a)
     @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
     @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
+
+    @variables x[1:2] y[1:2]
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        for (idx, expected) in ((1, 1), (2, 0))
+            der = Symbolics.derivative(op(c, x, y)[idx], x[1])
+            @test isequal(substitute(der, Dict(c => true); fold = Val(true)), expected)
+            @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+        end
+
+    end
+    der = Symbolics.derivative(Arr([x[1]^2, x[2]])[i], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test iszero(substitute(der, Dict(i => 2); fold = Val(true)))
+    # The same occurrence check applies to matrix literals and nested conditionals.
+    der = Symbolics.derivative(Arr([x[1]^2 x[2]; x[1] a])[i, 1], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+    der = Symbolics.derivative(ifelse(c, Arr([x[1]^2, x[2]]), y)[i], x[1])
+    @test isequal(substitute(der, Dict(c => true, i => 1, x[1] => 3); fold = Val(true)), 6)
+    @test iszero(substitute(der, Dict(c => false, i => 1, x[1] => 3); fold = Val(true)))
 end
 
 @testset "`throw_no_derivative`" begin

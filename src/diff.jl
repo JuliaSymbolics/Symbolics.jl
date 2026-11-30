@@ -280,7 +280,20 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         _ => nothing
     end
     if isie
-        isix && return false
+        if isix
+            arr = arguments(expr)[1]
+            if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+                operation(arr) === ifelse_branching)
+                # These composite arrays have elementwise derivative rules. Check
+                # their scalar branches without treating an array variable as a leaf.
+                _, iftrue, iffalse = arguments(arr)
+                idxs = map(unwrap_const, @view arguments(expr)[2:end])
+                return occursin_info(x, iftrue[idxs...]) || occursin_info(x, iffalse[idxs...])
+            elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+                return any(a -> occursin_info(x, a), SymbolicUtils.scalarize(arr))
+            end
+            return false
+        end
         return SymbolicUtils.query(isequal(x), expr)
     end
 
