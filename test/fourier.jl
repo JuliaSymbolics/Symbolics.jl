@@ -202,14 +202,29 @@ end
     # rows and columns of `w` and `a` (in the transform term) are marked against every variable
     # that occurs; `d` does not occur, and `x`, `y` pair only as the rest of the expression says
     @test Matrix(H) == Bool[1 1 1 1 0; 1 0 0 1 0; 1 0 1 1 0; 1 1 1 1 0; 0 0 0 0 0]
-    # next to a function of a symbolic array, the variables count as occurring
-    @variables A[1:3]
+    # a function of a symbolic array, next to or inside a transform term, adds no dependencies
+    @variables A[1:3] B[1:2]
     @syms g(B::AbstractVector)::Real
     H = Symbolics.hessian_sparsity(real(FourierTransform(t => w)(f(t))) + g(A) + x^2 + y, [w, x, y, d])
-    @test Matrix(H) == Bool[1 1 1 1; 1 1 0 0; 1 0 0 0; 1 0 0 0]
-    # and so do those of a transform term that holds one
-    H = Symbolics.hessian_sparsity(real(FourierTransform(t => w)(f(t) + g(A))), [w, a])
-    @test Matrix(H) == Bool[1 1; 1 1]
+    @test Matrix(H) == Bool[1 1 1 0; 1 1 0 0; 1 0 0 0; 0 0 0 0]
+    TA = real(FourierTransform(t => w)(f(t) + g(A)))
+    H = Symbolics.hessian_sparsity(TA, [w, a])
+    @test Matrix(H) == Bool[1 0; 0 0]
+    @syms ys(i::Int)::Real
+    for vars in ([w, x, y], [w; [Num(ys(i)) for i in 1:128]], [w, B[1], B[2]]), full in (true, false)
+        H = Symbolics.hessian_sparsity(TA, vars; full)
+        @test findall(!iszero, H) == [CartesianIndex(1, 1)]
+    end
+    # an element of an array that occurs whole still cannot be tracked
+    @test_throws ErrorException Symbolics.hessian_sparsity(TA, [w, A[1]])
+    # with fixed bounds the transform guard does not run, and a symbolic array does not trip it
+    @syms k
+    for Ik in (Integral(k in Symbolics.DomainSets.ClosedInterval(0, 1)), Integral(k in Symbolics.DomainSets.ClosedInterval(0, d^2)))
+        @test isequal(expand_derivatives(Differential(w)(Ik(TA))), Ik(Differential(w)(TA)))
+    end
+    # with a moving bound, a transform term in the integration variable stays unevaluated
+    G = Integral(k in Symbolics.DomainSets.ClosedInterval(0, a))(real(FourierTransform(t => w)(k * f(t) + g(A))))
+    @test isequal(expand_derivatives(Differential(a)(G)), Differential(a)(G))
     @test !Symbolics.isaffine(real(T), [w])
 
     # generated code cannot evaluate a transform term

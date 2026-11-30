@@ -682,11 +682,11 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
                 inner_function = arguments(arg)[1]
                 # substitution does not enter a transform term, so it cannot set the integration variable there
-                opaque = SymbolicUtils.query(z -> is_fourier_term(z) && !isequal(operation(z).var, domainvars) && occursin_info(domainvars, z), inner_function)
+                opaque = () -> SymbolicUtils.query(z -> is_fourier_term(z) && !isequal(operation(z).var, domainvars) && (_depends_on(only(arguments(z)), domainvars) || _depends_on(operation(z).point, domainvars)), inner_function)
                 if iscall(a) || isequal(a, D.x)
                     t2 = executediff(D, a; simplify, throw_no_derivative)
                     if !_iszero_derivative(t2)
-                        opaque && return D(arg)
+                        opaque() && return D(arg)
                         t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
                         push!(summed_args, -t1*t2)
                     end
@@ -694,7 +694,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 if iscall(b) || isequal(b, D.x)
                     t2 = executediff(D, b; simplify, throw_no_derivative)
                     if !_iszero_derivative(t2)
-                        opaque && return D(arg)
+                        opaque() && return D(arg)
                         t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => b))
                         push!(summed_args, t1*t2)
                     end
@@ -1302,6 +1302,17 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
+# Whether the array `arr` occurs in `ex` other than as `arr[i]` with a literal index, where
+# the linearity analysis does not see its elements.
+function _occurs_unindexed(arr::SymbolicT, ex)
+    isequal(ex, arr) && return true
+    ex isa SymbolicT && iscall(ex) || return false
+    args = arguments(ex)
+    is_scalar_indexed(ex) && isequal(args[1], arr) && all(_is_literal_index, Iterators.drop(args, 1)) && return false
+    operation(ex) isa FourierOperator && _occurs_unindexed(arr, operation(ex).point) && return true
+    return any(a -> _occurs_unindexed(arr, a), args)
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1331,10 +1342,10 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     expr = value(expr)
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
-    # analysis; `occursin_info` throws for those rather than returning a
-    # silently wrong pattern
+    # analysis; throw for those rather than return a silently wrong pattern
     for ui in u
-        ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+        ui isa SymbolicT && is_scalar_indexed(ui) && _occurs_unindexed(arguments(ui)[1], expr) &&
+            error("Differentiation of `$ui` inside lazy array expressions is not supported; scalarize the expression with `Symbolics.scalarize` first")
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
     f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
@@ -1342,16 +1353,10 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     S = _sparse(lp, length(u))
     # transform terms are opaque to the linearity analysis: a variable in one may pair with any other
     if expr isa SymbolicT && SymbolicUtils.query(is_fourier_term, expr)
-        transforms = filterchildren(is_fourier_term, expr)
-        # an array expression makes `occursin_info` throw; count the variable as occurring
-        occurs = (ui, ex) -> try
-            occursin_info(ui, ex)
-        catch err
-            err isa ErrorException || rethrow()
-            true
-        end
-        fourier_vars = findall(ui -> any(z -> occurs(ui, z), transforms), u)
-        occurring = findall(ui -> occurs(ui, expr), u)
+        # row 1 is `expr`, the others its transform terms
+        P = jacobian_sparsity(SymbolicT[expr; filterchildren(is_fourier_term, expr)], u)
+        fourier_vars = findall(j -> any(P[2:end, j]), axes(P, 2))
+        occurring = findall(P[1, :])
         I, J = vec([i for i in fourier_vars, j in occurring]), vec([j for i in fourier_vars, j in occurring])
         S = S .| sparse([I; J], [J; I], true, length(u), length(u))
     end
