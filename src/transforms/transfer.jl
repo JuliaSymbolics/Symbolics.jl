@@ -144,7 +144,8 @@ function _is_rational(x::SymbolicT, s::SymbolicT)
         return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat}
     iscall(x) || return false
     op, args = operation(x), arguments(x)
-    op === (^) && return _integer_exponent(args[2]) !== nothing && _is_rational(args[1], s)
+    # the exponent is not converted: `exact = false` also takes ones too large for `Int`
+    op === (^) && return _is_integer(unwrap_const(args[2])) && _is_rational(args[1], s)
     return (op === (+) || op === (*) || op === (/)) && all(a -> _is_rational(a, s), args)
 end
 
@@ -167,10 +168,12 @@ function _inverse!(atoms, x::SymbolicT)
     return _expand(den), _Factors(num => 1)
 end
 
+_is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
+
 # An integer-valued constant exponent, such as `2//1`, as an `Integer`
 function _integer_exponent(x)
     n = unwrap_const(x)
-    return n isa Real && isfinite(n) && isinteger(n) ? Integer(n) : nothing
+    return _is_integer(n) ? Integer(n) : nothing
 end
 
 _product(fractions) = prod(first, fractions), mergewith(+, _Factors(), map(last, fractions)...)
@@ -323,7 +326,7 @@ function frequency_response(
         # `BigFloat`. In other functions, converting them could change the method called.
         fs = map(generated) do i
             g = entries[i]
-            rational[i] ? Num(SymbolicUtils.Postwalk(_float_constant)(unwrap(g))) : g
+            rational[i] ? Num(_float_constants(unwrap(g))) : g
         end
         # NaNMath functions do not accept complex arguments
         _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
@@ -334,9 +337,21 @@ function frequency_response(
     return response
 end
 
-function _float_constant(x)
-    SymbolicUtils.isconst(x) && unwrap_const(x) isa Union{BigInt, Rational} || return x
-    return SymbolicUtils.Const{SymbolicUtils.SymReal}(Float64(unwrap_const(x)))
+# The rational entry `x` with `BigInt` and rational constants as `Float64`, except in
+# exponents, where the type selects the power operation and rounding changes the value
+function _float_constants(x::SymbolicT)
+    if SymbolicUtils.isconst(x)
+        v = unwrap_const(x)
+        v isa Union{BigInt, Rational} || return x
+        return SymbolicUtils.Const{SymbolicUtils.SymReal}(Float64(v))
+    end
+    iscall(x) || return x
+    op, args = operation(x), arguments(x)
+    converted = SymbolicT[
+        op === (^) && i == 2 ? a : _float_constants(a) for (i, a) in enumerate(args)
+    ]
+    all(i -> args[i] === converted[i], eachindex(converted)) && return x
+    return maketerm(SymbolicT, op, converted, metadata(x))
 end
 
 # The coefficients of `p`, a polynomial in `x` alone, in increasing degree

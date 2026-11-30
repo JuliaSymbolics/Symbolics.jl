@@ -291,6 +291,19 @@ end
     @test @allocated(power(256)) < 2 * @allocated(power(2))
 end
 
+@testset "`exact = false` leaves exponents as written" begin
+    approximate(g, ω) = frequency_response(fill(g, 1, 1), s, [ω]; exact = false)[1]
+    # `2^53 + 1` is not a `Float64`
+    n = big(2)^53 + 1
+    @test approximate(s^n, 1.0) == im
+    # also next to coefficients which are converted
+    @test approximate((1 // 2) * s^n + 1 // 2, 1.0) == 0.5 + 0.5im
+    @test approximate(1 / (s^n + big(1)), 1.0) == 1 / (1 + im)
+    # no `Int` holds this exponent
+    @test approximate((1 + s)^1.0e30, 0.0) == 1
+    @test approximate(s^(2 // 1), 3.0) ≈ -9
+end
+
 # `_integer_power` takes an integer, which must not become a float before evaluation
 _integer_power(x, n::Integer) = x^n
 @register_symbolic _integer_power(x, n::Integer)
