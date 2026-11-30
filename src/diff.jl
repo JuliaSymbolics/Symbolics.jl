@@ -662,7 +662,14 @@ end
 # Whether a hooked call inside `arg` declares a derivative with respect to `D.x`.
 # Only subtrees containing hooked calls are visited.
 function has_declared_dependence(hooks::TotalDerivativeHooks, D::Differential, arg::SymbolicT)
+    return has_declared_dependence(hooks, D, arg, Base.IdSet{SymbolicT}())
+end
+
+function has_declared_dependence(hooks::TotalDerivativeHooks, D::Differential, arg::SymbolicT,
+        visited::Base.IdSet{SymbolicT})
     contains_hooked_call(arg, hooks) || return false
+    arg in visited && return false
+    push!(visited, arg)
     @match arg begin
         BSImpl.Term(; f, args) && if has_hook(hooks, f) end => begin
             total_derivative(f, args, D) === nothing || return true
@@ -670,7 +677,7 @@ function has_declared_dependence(hooks::TotalDerivativeHooks, D::Differential, a
         _ => nothing
     end
     for a in arguments(arg)
-        a isa SymbolicT && has_declared_dependence(hooks, D, a) && return true
+        a isa SymbolicT && has_declared_dependence(hooks, D, a, visited) && return true
     end
     return false
 end

@@ -57,6 +57,26 @@ delayed_hook(x) = x
     @test isequal(latest_result, cos(delayed_hook(x)) * x)
 end
 
+const total_derivative_probe_calls = Ref(0)
+total_derivative_probe(x) = x
+@register_symbolic total_derivative_probe(x)
+function Symbolics.total_derivative(::typeof(total_derivative_probe), args, D)
+    total_derivative_probe_calls[] += 1
+    return nothing
+end
+
+@testset "Total derivative search visits shared nodes once per query" begin
+    @variables dag_x dag_y
+    p = total_derivative_probe(dag_x)
+    e = unwrap(sin(p) * cos(p))
+    D = Differential(dag_y)
+    hooks = Symbolics.total_derivative_hooks()
+    total_derivative_probe_calls[] = 0
+    @test (Symbolics.has_declared_dependence(hooks, D, e),
+        Symbolics.has_declared_dependence(hooks, D, e),
+        total_derivative_probe_calls[]) == (false, false, 2)
+end
+
 # Derivatives
 @variables t σ ρ β
 @variables x y z
