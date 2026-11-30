@@ -1143,7 +1143,13 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
             for (k, y) in enumerate(args)
                 r(y, literal_idx && k == 1)
             end
-            operation(x) isa FourierOperator && r(operation(x).point)
+            if operation(x) isa FourierOperator
+                r(operation(x).point)
+                # conservative, for what the traversal does not see, such as integral bounds
+                for (j, v) in enumerate(u)
+                    v isa SymbolicT && _transform_depends_on(x, v) && (push!(I, i[]); push!(J, j))
+                end
+            end
             if literal_idx && SymbolicUtils.is_array_shape(shape(x))
                 foreach(r ∘ Base.Fix1(getindex, x), SU.stable_eachindex(x)) # if `x` is e.g. `arr[1:2]`, also visit `arr[1]` and `arr[2]` (only the latter are in `vars`)
             end

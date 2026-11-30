@@ -139,7 +139,8 @@ end
             )
             @test multiplier(ordinary(s, p), T(x => p; convention = :ordinary)(f(x)), k, 0.0) == z
         end
-        # an irrational frequency would be rounded before the reduction
+        # an irrational scale or frequency would be rounded before the reduction
+        @test isequal(transform(f(π * x), x => k; convention = :ordinary), T(x => k; convention = :ordinary)(f(π * x)))
         @test isequal(ordinary(Int64(2)^60, π), T(x => π; convention = :ordinary)(f(x + Int64(2)^60)))
         # and keeps its sign, so a small negative phase is not rounded to zero
         Fk = T(x => 1; convention = :ordinary)(f(x))
@@ -232,6 +233,7 @@ end
     # a variable in an integral's bounds inside a transform term counts as occurring there
     TI = real(FourierTransform(t => w)(Integral(s in Symbolics.DomainSets.ClosedInterval(0, a))(s) * f(t)))
     @test all(Symbolics.hessian_sparsity(TI, [a, w]))
+    @test all(Symbolics.jacobian_sparsity([TI], [a, w]))
     @test isequal(expand_derivatives(Differential(A[1])(TG)), Differential(A[1])(TG))
     # an element of an array that occurs whole still cannot be tracked
     @test_throws ErrorException Symbolics.hessian_sparsity(TA, [w, A[1]])

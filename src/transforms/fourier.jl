@@ -210,6 +210,7 @@ _ispow2_atmost1(v) = v isa Union{Integer, Rational} && isone(abs(numerator(v))) 
 # unevaluated.
 function _ordinary_phase(op::FourierOperator, u, θ, narrow)
     c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
+    unwrap_const(c) isa Union{Integer, Rational} || return Num(NaN)
     θx = unwrap(-_kernel_beta(op) * Num(_mapconsts(_exact, op.point)) * (1 // unwrap_const(c)) * Num(d))
     if SymbolicUtils.isconst(θx)
         unwrap_const(θx) isa Union{Integer, Rational} || return Num(NaN)
