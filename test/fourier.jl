@@ -32,9 +32,11 @@ function evalnum(ex, vals)
     op, args = operation(ex), arguments(ex)
     if (op === real || op === imag) && Symbolics.is_fourier_term(args[1])
         F = operation(args[1])
-        @assert isequal(only(arguments(args[1])), unwrap(f(F.var)))
-        return op(transform_num(typeof(F), F.convention, h, evalnum(F.point, vals)))
+        integrand = only(arguments(args[1]))
+        g = isequal(integrand, unwrap(f(F.var))) ? h : u -> evalnum(integrand, merge(vals, Dict(F.var => u)))
+        return op(transform_num(typeof(F), F.convention, g, evalnum(F.point, vals)))
     end
+    isequal(op, operation(unwrap(f(t)))) && return h(evalnum(only(args), vals))
     return op(map(x -> evalnum(x, vals), args)...)
 end
 evalnum(z::Complex{Num}, vals) = evalnum(real(z), vals) + im * evalnum(imag(z), vals)
@@ -113,24 +115,33 @@ end
         return build_function(real(ex), k; expression = Val(false))(kv) +
             im * build_function(imag(ex), k; expression = Val(false))(kv)
     end
+    v = Float64(Int64(2)^52 + 1)
     for (T, x, k) in ((FourierTransform, t, w), (InverseFourierTransform, w, t))
         transform = T === FourierTransform ? fourier : inverse_fourier
-        F = T(x => k; convention = :ordinary)(f(x))
+        ordinary(s, p) = transform(f(x + s), x => p; convention = :ordinary)
         # :ordinary: e^{∓2πiks} is exactly 1 for an integer ks and -1 for an odd half-integer one
-        for (s, z) in ((Int64(2)^20, 1), (Int64(2)^20 + 1 // 2, -1), (Int64(3) // 2, -1))
-            result = transform(f(x + s), x => k; convention = :ordinary)
-            @test multiplier(result, F, k, 5.0) == z
+        # a phase 2^m k is formed exactly in generated code, so an odd one stays odd
+        F = T(x => k; convention = :ordinary)(f(x))
+        for (s, z) in ((Int64(2)^20, 1), (1 // 2, -1), (Int64(2)^60, 1))
+            @test multiplier(ordinary(s, k), F, k, v) == z
         end
-        # an exact numeric phase is reduced exactly, however large
-        Fk = T(x => 1; convention = :ordinary)(f(x))
-        for (s, z) in ((big(2)^1000 + 12345, 1), (big(2)^1000 + 1 // 2, -1))
-            @test multiplier(transform(f(x + s), x => 1; convention = :ordinary), Fk, k, 1.0) == z
+        # any other product could be rounded to the wrong parity, so the term stays unevaluated
+        for s in (3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
+            @test isequal(ordinary(s, k), T(x => k; convention = :ordinary)(f(x + s)))
+        end
+        # a numeric phase is computed exactly, floats included, and reduced by the period
+        for (p, s, z) in (
+                (v, 3 // 2, -1), (0.5, big(2)^1000 + 1, -1), (1 // 2, big(2)^1000 + 1, -1), (1, big(2)^1000 + 12345, 1),
+                (1, big(2)^1000 + 1 // 2, -1), (1.0, big(2)^1000 + 1 // 2, -1), (5.0, Float64(Int64(2)^50) + 0.5, -1),
+            )
+            @test multiplier(ordinary(s, p), T(x => p; convention = :ordinary)(f(x)), k, 0.0) == z
         end
         # and keeps its sign, so a small negative phase is not rounded to zero
-        z = multiplier(transform(f(x - 1.0e-20), x => 1; convention = :ordinary), Fk, k, 1.0)
+        Fk = T(x => 1; convention = :ordinary)(f(x))
+        z = multiplier(ordinary(-1.0e-20, 1), Fk, k, 1.0)
         @test imag(z) ≈ (T === FourierTransform ? -1 : 1) * 2π * 1.0e-20
         # a large exact phase constant, which a float frequency would round, leaves the term unevaluated
-        for convention in (:angular, :unitary, :ordinary),
+        for convention in (:angular, :unitary),
                 s in (Int64(2)^60, (Int64(2)^51 + 1) // 2, Int64(2)^55 + 1, big(2)^1000 + 12345, (Int64(2)^55 + 1) // 2)
             @test isequal(transform(f(x + s), x => k; convention), T(x => k; convention)(f(x + s)))
         end

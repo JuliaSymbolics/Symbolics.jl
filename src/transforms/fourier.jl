@@ -196,6 +196,33 @@ end
 _anyconst(pred, ex) = (found = Ref(false); _mapconsts(v -> (found[] |= pred(v); v), ex); found[])
 _hasbigfloat(ex) = _anyconst(v -> v isa BigFloat, ex)
 _nonfinite(ex) = _anyconst(v -> v isa Number && !isfinite(v), ex)
+# a finite float as the binary rational it represents
+_exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen(v)
+_ispow2(v) = v isa Union{Integer, Rational} && !iszero(v) && ispow2(abs(numerator(v))) && ispow2(denominator(v))
+
+# The `:ordinary` phase `θ` of `h(u)`, in units of π, recomputed from the exact values of the
+# constants. A numeric phase is reduced exactly by the period 2 of `cospi` and `sinpi`. A
+# symbolic one is kept only as 2^m times a single factor, a product that floating-point
+# arithmetic forms exactly; any other product could be rounded to the wrong parity in
+# generated code, so the phase becomes `NaN` and the term stays unevaluated.
+function _ordinary_phase(op::FourierOperator, u, θ, narrow)
+    c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
+    θx = unwrap(-_kernel_beta(op) * Num(_mapconsts(_exact, op.point)) * (1 // unwrap_const(c)) * Num(d))
+    if SymbolicUtils.isconst(θx)
+        r = rem(unwrap_const(θx), 2)
+        n = _narrow(r)
+        return Num(n isa Rational{BigInt} ? narrow(BigFloat(r)) : n)
+    end
+    factors = ismul(θx) ? arguments(θx) : [θx]
+    coeff = prod(unwrap_const, filter(SymbolicUtils.isconst, factors); init = 1)
+    exact = !isadd(θx) && !isdiv(θx) && count(!SymbolicUtils.isconst, factors) == 1 && _ispow2(coeff)
+    exact || return Num(NaN)
+    # the factor as `θ` has it, without the exact binary rationals of its float constants
+    θ = unwrap(θ)
+    factor = filter(!SymbolicUtils.isconst, ismul(θ) ? arguments(θ) : [θ])
+    length(factor) == 1 || return Num(NaN)
+    return _mapconsts(narrow, _narrow(coeff) * Num(only(factor)))
+end
 
 # h(c x + d) ↔ e^{-iβkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument
 # depending on `x`, with `c` a finite nonzero real number and `d` real.
@@ -217,12 +244,14 @@ function _transform_affine(op::FourierOperator, g::SymbolicT)
     point = _mapconsts(narrow, k)
     ordinary = op.convention === :ordinary
     θ = -_kernel_beta(op) * k * Num(d)
-    # cospi and sinpi have period 2, so an exact numeric phase loses nothing by reduction
-    ordinary && SymbolicUtils.isconst(unwrap(θ)) && (θ = Num(rem(unwrap_const(unwrap(θ)), 2)))
-    # a rounded phase constant this large would be off by more than about 1e-8 rad, and an
-    # exact one would be rounded once it meets a float frequency
-    lossy = (v, r) -> v isa BigFloat ? r != v : v isa Union{Integer, Rational}
-    θ = _mapconsts(v -> (r = narrow(v); lossy(v, r) && abs(v) > 2^26 ? NaN : r), θ)
+    if ordinary
+        θ = _ordinary_phase(op, args[only(i)], θ, narrow)
+    else
+        # a rounded phase constant this large would be off by more than about 1e-8 rad, and an
+        # exact one would be rounded once it meets a float frequency
+        lossy = (v, r) -> v isa BigFloat ? r != v : v isa Union{Integer, Rational}
+        θ = _mapconsts(v -> (r = narrow(v); lossy(v, r) && abs(v) > 2^26 ? NaN : r), θ)
+    end
     scale = narrow(abs(ic))
     # a float that cannot represent the phase, point or scale would make the result wrong
     (_nonfinite(point) || _nonfinite(θ) || !isfinite(scale)) && return _transform_term(op, g)
@@ -257,7 +286,9 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
   - linearity: sums, and factors that are provably free of the integration variable;
   - shift, scaling and reversal of a symbolic function, ``f(ct + d)``, with `c` a finite
     nonzero real number (not a symbol) and `d` real and free of `t`:
-    ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention.
+    ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention. In the `:ordinary` convention
+    the phase ``2νd/c`` (in units of π) must be exact: a number, or a power of two times a single
+    symbolic factor such as `ν`, so that generated code cannot round it to the wrong parity.
 
 A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
 `Complex{Num}` or an array of them.
