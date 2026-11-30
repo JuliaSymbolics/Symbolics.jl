@@ -209,7 +209,8 @@ function _ordinary_phase(op::FourierOperator, u, θ, narrow)
     c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
     θx = unwrap(-_kernel_beta(op) * Num(_mapconsts(_exact, op.point)) * (1 // unwrap_const(c)) * Num(d))
     if SymbolicUtils.isconst(θx)
-        r = rem(unwrap_const(θx), 2)
+        # to [-1, 1], so that a phase just short of a full turn stays a small nonzero one
+        r = rem(unwrap_const(θx), 2, RoundNearest)
         n = _narrow(r)
         return Num(n isa Rational{BigInt} ? narrow(BigFloat(r)) : n)
     end

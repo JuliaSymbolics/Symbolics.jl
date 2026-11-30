@@ -295,8 +295,13 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         # check if x is shadowed by integration variable in integrand
         isequal(domain.variables, x) && return false
     end
-    # a transform depends on its evaluation point, which is not among its arguments
-    op isa FourierOperator && occursin_info(x, op.point) && return true
+    # a transform depends on its evaluation point, which is not among its arguments; its
+    # integrand is checked structurally, since it may hold symbolic arrays
+    if op isa FourierOperator
+        integrand = only(arguments(expr))
+        return occursin_info(x, op.point) || _depends_on(integrand, x) ||
+            isix && _occurs_unindexed(arguments(x)[1], integrand)
+    end
 
     predicate = let cond = op !== getindex &&
             op !== LinearAlgebra.dot &&

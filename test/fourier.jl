@@ -140,6 +140,10 @@ end
         Fk = T(x => 1; convention = :ordinary)(f(x))
         z = multiplier(ordinary(-1.0e-20, 1), Fk, k, 1.0)
         @test imag(z) ≈ (T === FourierTransform ? -1 : 1) * 2π * 1.0e-20
+        # nor is a phase just short of a full turn, 2 - 2^-103, rounded to the full turn
+        p = 1.0 + eps()
+        z = multiplier(ordinary(1.0 - eps(), p), T(x => p; convention = :ordinary)(f(x)), k, 0.0)
+        @test imag(z) ≈ (T === FourierTransform ? -1 : 1) * π * 2.0^-103
         # a large exact phase constant, which a float frequency would round, leaves the term unevaluated
         for convention in (:angular, :unitary),
                 s in (Int64(2)^60, (Int64(2)^51 + 1) // 2, Int64(2)^55 + 1, big(2)^1000 + 12345, (Int64(2)^55 + 1) // 2)
@@ -215,6 +219,11 @@ end
         H = Symbolics.hessian_sparsity(TA, vars; full)
         @test findall(!iszero, H) == [CartesianIndex(1, 1)]
     end
+    # a transform term holding a symbolic array does not depend on an unrelated variable,
+    # and stays unevaluated for an element of that array
+    TG = real(FourierTransform(t => w)(g(A)))
+    @test isequal(expand_derivatives(Differential(a)(TG)), 0)
+    @test isequal(expand_derivatives(Differential(A[1])(TG)), Differential(A[1])(TG))
     # an element of an array that occurs whole still cannot be tracked
     @test_throws ErrorException Symbolics.hessian_sparsity(TA, [w, A[1]])
     # with fixed bounds the transform guard does not run, and a symbolic array does not trip it
