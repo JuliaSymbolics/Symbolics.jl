@@ -696,7 +696,11 @@ factors(x) = arguments(x, *)
     evaluate(ineq::Inequality, subs)
 
 Evaluate the equation `eq` or inequality `ineq`. `subs` is a dictionary of variable to numerical value substitutions. 
-If both sides of the equation or inequality are numeric, then the result is a boolean. 
+If both sides of the equation or inequality are numeric, then the result is a boolean.
+
+Both inequalities include equality and use `isless` and `isequal` for ordered values.
+Positive and negative zero compare equal for Julia's built-in floating-point types.
+Either inequality returns false when comparable operands include an unordered value such as `NaN`.
 
 # Examples
 ```julia-repl
@@ -722,18 +726,34 @@ function evaluate(eq::Equation, subs)
     return isequal(lhs, rhs)
 end
 
+_unordered_before_promotion(x, other) = false
+
+function _evaluate_leq(a, b)
+    (isunordered(a) || isunordered(b)) && return false
+    # An applicable scalar comparison can require promotion of a wrapped NaN.
+    if _unordered_before_promotion(a, b) || _unordered_before_promotion(b, a)
+        applicable(isless, a, b) && return false
+    end
+    normalize_zero(x) = x
+    normalize_zero(x::Union{Float16, Float32, Float64, BigFloat}) = iszero(x) ? zero(x) : x
+    lhs, rhs = normalize_zero(a), normalize_zero(b)
+    ordered = isless(lhs, rhs) || isequal(lhs, rhs)
+    numeric_nan(x) = x isa Number && isnan(x)
+    return ordered && !numeric_nan(a) && !numeric_nan(b)
+end
+
 function evaluate(ineq::Inequality, subs)
     lhs = substitute(ineq.lhs, subs)
     rhs = substitute(ineq.rhs, subs)
     if (ineq.relational_op == geq)
         return if SymbolicUtils.isconst(rhs) && SymbolicUtils.isconst(lhs)
-            isless(unwrap_const(rhs), unwrap_const(lhs))::Bool
+            _evaluate_leq(unwrap_const(rhs), unwrap_const(lhs))::Bool
         else
             isless(rhs, lhs)
         end
     elseif (ineq.relational_op == leq)
         return if SymbolicUtils.isconst(lhs) && SymbolicUtils.isconst(rhs)
-            isless(unwrap_const(lhs), unwrap_const(rhs))::Bool
+            _evaluate_leq(unwrap_const(lhs), unwrap_const(rhs))::Bool
         else
             isless(lhs, rhs)
         end
