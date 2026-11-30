@@ -48,6 +48,8 @@ _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 
 # `(sinpi(x), cospi(x))`, without rounding an exact `x` first.
 _exact_sincospi(x) = (sinpi(x), cospi(x))
+# `sinpi` of exact complex parts overflows
+_exact_sincospi(x::Complex) = (sinpi(float(x)), cospi(float(x)))
 function _exact_sincospi(x::Integer)
     unit = one(float(x))
     return (zero(unit), isodd(x) ? -unit : unit)
@@ -61,17 +63,18 @@ function _exact_sincospi(x::Rational)
     return (F(sinpi(b)), F(cospi(b)))
 end
 
-# `n`-th derivative of `sinc`.
+# `n`-th derivative of `sinc`. The Taylor series loses accuracy as `n` grows.
 function dsinc(x::Number, n::Integer)
+    n <= 20 || throw(DomainError(n, "derivatives of sinc are evaluated up to order 20"))
     y = float(x)
     y isa Real && isinf(y) && return zero(y)
     # narrow floats cannot hold the intermediates
     if real(y) isa Union{Float16, Float32}
         return oftype(y, dsinc(convert(promote_type(typeof(y), Float64), y), n))
     end
-    # nor can `Float64` for high orders, where the series also cancels, or large imaginary parts
-    if real(y) isa Float64 && (n > 20 || abs(imag(y)) > log(floatmax(Float64)) / 2π)
-        return oftype(y, setprecision(() -> dsinc(big(x), n), BigFloat, 128 + n))
+    # `sinpi` and `cospi` of a complex argument overflow before the quotient does
+    if y isa ComplexF64 && abs(imag(y)) > log(floatmax(Float64)) / 2π
+        return oftype(y, dsinc(Complex{BigFloat}(y), n))
     end
     # `-π` or `π^2` alone would be a `Float64`, whatever the type of `y`
     πy = oftype(real(y), π)

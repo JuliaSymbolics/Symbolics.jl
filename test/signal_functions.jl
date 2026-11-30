@@ -164,6 +164,9 @@ end
         @test f(z) isa typeof(z)
         @test f(z) ≈ reference(z) rtol = 16 * eps(typeof(real(z)))
     end
+    # exact complex parts
+    @test Symbolics.dsinc(complex(typemax(Int) // 3, 0 // 1), 2) ≈
+        reference(float(typemax(Int) // 3) + 0im)
     @test f(0.0 + 0.0im) ≈ -π^2 / 3
     @test isnan(f(complex(NaN, 0.0)))
 end
@@ -257,19 +260,19 @@ end
     end
     @test_throws OverflowError d(Symbolics.dsinc(t, typemax(Int)))
 
-    # high orders and narrow types, whose intermediates do not fit the argument's type
+    # the highest order, and narrow types whose intermediates do not fit
     dsinc = Symbolics.dsinc
-    for n in (21, 40, 100), x in (0.0, 0.4, 2.5, 12.5, -30.0)
-        @test dsinc(x, n) isa Float64
-        @test dsinc(x, n) ≈ reference(x, n) rtol = 1.0e-13
+    for x in (0.0, 0.4, 2.4999, 2.5, 12.5, -30.0)
+        @test dsinc(x, 20) ≈ reference(x, 20) atol = 1.0e-11 * π^20 / 21
     end
     for T in (Float16, Float32)
         @test dsinc(T(0), 10) isa T
         @test dsinc(T(0), 10) ≈ T(-big(π)^10 / 11)
         @test dsinc(T(0), 11) === zero(T)
-        @test dsinc(T(90), 800) isa T
     end
-    @test dsinc(0.0, 801) === 0.0
+    for x in (0.0, Float16(90), big(0.5), 1.0im)
+        @test_throws DomainError dsinc(x, 21)
+    end
 end
 
 @testset "symbolic application" begin
