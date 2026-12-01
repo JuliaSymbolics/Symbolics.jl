@@ -63,6 +63,15 @@ the limits are explicit rather than silently wrong:
     particular branch, no tracking of branch cuts, and no directional (one-sided)
     expansion. Fractional powers of a *negative or complex* constant are therefore not
     supported.
+  * **Kinks and jumps** are rejected. `abs`, `sign`, `floor`, `ceil`, `trunc`, `round`,
+    `max` and `min` expand only when the leading term of their argument (or of the
+    difference of tied `max`/`min` arguments) shows that the same piece applies on both
+    sides of the point, as in `max(x^2, 0)` or `floor(1 + x^2)`; `abs(x)` or `floor(1 + x)`
+    raise an `ArgumentError`.
+  * **Denominators and negative powers must have a nonzero term below `x^256`.** The
+    leading exponent of a denominator is found by expanding it to increasing orders up to
+    `x^256`; a denominator with no term below that, e.g. `1/(sin(x^86) - x^86)`, raises an
+    `ArgumentError`.
   * **Multivariate (joint) series** are not supported. `expand_series` expands in a single
     variable; other symbols appear only inside the coefficients, not as a second expansion
     variable. There is no simultaneous `O(xⁱyʲ)` truncation.

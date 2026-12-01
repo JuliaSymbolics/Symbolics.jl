@@ -141,6 +141,10 @@ end
         @test nc(1/(x^2*(1+x)), 1, 2) == -1
         @test string(expand_series(1/(1 + x^(999999//1000000)), x, 2)) ==
               "1 - x^(999999//1000000) + x^(999999//500000) + O(x^2)"
+        n = 2 * isqrt(typemax(Int)) + 1                  # sums of these exponents overflow Int
+        ea, eb = (n - 1) // n, (n - 3) // (n - 2)
+        s = expand_series(1/(1 + x^ea + x^eb), x, 1)
+        @test s.coeffs == Dict(0//1 => 1, ea => -1, eb => -1) && s.order == 1
     end
 
     @testset "leading exponent found by probing" begin
@@ -199,6 +203,10 @@ end
         @test nc(atan(x, 1 + x), 2, 3) == -1                    # two-argument term
         @test nc(atan(x, 1 + x), 1, 3//2) == 1                  # fractional cutoff
         @test string(nc(atan(1 + x, 1 + x^2), 0, 1//2)) == "atan(1, 1)"
+        f = sqrt(sin(x^88) - x^88 + 2x^264)              # base leads at (11//6)*x^264
+        s = _nseries(f, x, 132)
+        @test isempty(s) && s.order == 132
+        @test isequal(nc(f, 132, 133), Symbolics.term(sqrt, 11//6))
     end
 
     @testset "non-analytic and non-real expansions are rejected" begin
@@ -211,6 +219,21 @@ end
             @test_throws ArgumentError _nseries(f, x, 2)         # jump, kink, or not real
         end
         @test nc(max(x, 1 + x), 0, 2) == 1
+        # piecewise functions whose piece does not change at the expansion point
+        @test nc(max(sqrt(x), -1), 1//2, 1) == 1 && nc(min(sqrt(x), 1), 1//2, 1) == 1
+        @test nc(max(x^2, 0), 2, 3) == 1 && nc(min(x^2, 2x^2, -x^4), 4, 6) == -1
+        @test nc(max(x, x + x^5), 1, 3) == 1                    # branches differ beyond the cutoff
+        @test nc(floor(1 + x^2), 0, 3) == 1 && nc(ceil(1 - x^2), 0, 3) == 1
+        @test nc(floor(1 + sqrt(x)), 0, 3) == 1                 # real only for x > 0
+        @test nc(abs(-x^2 + x^3), 2, 4) == 1 && nc(abs(-x^2 + x^3), 3, 4) == -1
+        for f in (max(x, x + x^5), floor(1 - x^2), floor(1 + cbrt(x)), abs(x^3), sign(x^2))
+            @test_throws ArgumentError _nseries(f, x, 6)       # piece changes, or jump at x = 0
+        end
+        sqrt2 = Symbolics.term(sqrt, 2)
+        @test_throws ArgumentError expand_series(sqrt(-1 + x), x, 0)
+        @test_throws ArgumentError expand_series(log(-sqrt2 + x), x, 2)
+        @test_throws ArgumentError expand_series(sqrt(-sqrt2 + x), x, 2)
+        @test string(nc(log(sqrt2 + x), 0, 2)) == "log(sqrt(2))"
         @test_throws ArgumentError _nseries(1/(x - x), x, 2)     # not finite
         @test_throws ArgumentError expand_series(sin(x), x + 1, 2)
         @test_throws ArgumentError expand_series(sin(x), x, 2; x0 = x)
@@ -284,6 +307,14 @@ end
         @test string(expand_series(tan(x), x, 4; x0 = P)) == "(x - π) + (1//3)*(x - π)^3 + O((x - π)^4)"
         @test string(expand_series(sec(x), x, 3; x0 = P)) == "-1 + (-1//2)*(x - π)^2 + O((x - π)^3)"
         @test nc(cot(0.5x), -1, 2) == 2.0 && nc(cot(0.5x), 1, 2) ≈ -1/6
+        # exact multiples of π/2: coefficients of (x - x0)^-1, 1, (x - x0) (SymPy)
+        Psym = Num(P)                                          # `2P` and `P/2` stay exact
+        for (f, x0, c) in ((1/sin(x), 2Psym, (1, 0, 1//6)), (tan(x), Psym/2, (-1, 0, 1//3)),
+                           (sec(x), Psym/2, (-1, 0, -1//6)), (cot(x), 3Psym/2, (0, 0, -1)))
+            s = expand_series(f, x, 2; x0)
+            @test Tuple(value(_series_coeff_at(s, e)) for e in -1:1) == c
+        end
+        @test expand_series(sin(x), x, 3; x0 = Psym/2).coeffs == Dict(0//1 => 1, 2//1 => -1//2)
     end
 
     @testset "Float inputs (SymPy / Mathematica values)" begin
@@ -323,6 +354,12 @@ end
         @test string(expand_series(sin(x), x, 0)) == "O(x^0)"
         @test string(expand_series(t, t, 2) + expand_series(t, t, 2)) == "2*t + O(t^2)"
         @test_throws ArgumentError expand_series(x, x, 2) + expand_series(x, x, 2; x0 = 1)
+        u1, u2 = Symbolics.variable(:u; T = Real), Symbolics.variable(:u; T = Int)
+        for op in (+, *)
+            @test_throws ArgumentError op(expand_series(u1, u1, 2), expand_series(u2, u2, 2))
+            s = op(expand_series(x, x, 2; x0 = 1), expand_series(x, x, 2; x0 = 1.0))
+            @test (_series_coeff_at(s, 0), _series_coeff_at(s, 1)) == (op === (+) ? (2, 2) : (1, 2))
+        end
         @test string(Symbolics._series_scale(2, expand_series(sin(t), t, 2))) == "2*t + O(t^2)"
     end
 end
