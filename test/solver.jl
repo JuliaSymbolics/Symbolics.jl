@@ -744,95 +744,132 @@ function has_no_float_literals(expr)
     return true
 end
 
-function check_exact_periodic_solve(f, v, x; atol = 1.0e-10)
-    sols = symbolic_solve(f(x) ~ v, x, warns = false)
-    @test sols !== nothing
-    sols === nothing && return
-    @test length(sols) >= 1
-    xu = Symbolics.unwrap(x)
-    for sol in sols
-        @test has_no_float_literals(sol)
-        params = [v for v in Symbolics.get_variables(sol) if !isequal(v, xu)]
-        sol0 = isempty(params) ? sol : Symbolics.substitute(sol, Dict(first(params) => 0))
-        residual0 = Symbolics.symbolic_to_float(f(sol0) - v)
-        @test isapprox(residual0, 0; atol = atol)
-        if !isempty(params)
-            sol1 = Symbolics.substitute(sol, Dict(first(params) => 1))
-            residual1 = Symbolics.symbolic_to_float(f(sol1) - v)
-            @test isapprox(residual1, 0; atol = atol)
-        end
+# The single solution family of `f(x) ~ v`, evaluated at integer values of its parameter.
+function solution_family(f, v, x)
+    sol = only(symbolic_solve(f(x) ~ v, x, warns = false))
+    n = only(filter(!isequal(Symbolics.unwrap(x)), Symbolics.get_variables(sol)))
+    return sol, k -> Symbolics.symbolic_to_float(Symbolics.substitute(sol, Dict(n => k)))
+end
+
+function inverse_arguments(sol, finv)
+    found = Any[]
+    SymbolicUtils.query(Symbolics.unwrap(sol)) do node
+        SymbolicUtils.iscall(node) && operation(node) === finv &&
+            push!(found, value(only(arguments(node))))
+        false
     end
+    return found
+end
+
+function check_exact_periodic_solve(f, finv, v, principal, period, x)
+    sol, at = solution_family(f, v, x)
+    @test has_no_float_literals(sol)
+    @test isempty(inverse_arguments(sol, finv))
+    @test isapprox(at(0), principal; atol = 4eps(float(pi)))
+    @test isapprox(at(1) - at(0), period; atol = 4eps(period))
+    return
+end
+
+function check_preserved_inverse(f, finv, v, period, x)
+    sol, at = solution_family(f, v, x)
+    @test isequal(inverse_arguments(sol, finv), Any[v])
+    @test at(0) == finv(v)
+    @test isapprox(at(1) - at(0), period; atol = 4eps(period))
     return
 end
 
 @testset "Exact transcendental solve (#1842)" begin
+    r2, r3 = Symbolics.ssqrt(2), Symbolics.ssqrt(3)
+    s2, s3 = Symbolics.term(sqrt, 2), Symbolics.term(sqrt, 3)
+
     @testset "canonical sin values" begin
         @variables x
-        for v in (
-                0, 1 // 2, -1 // 2, 1, -1,
-                Symbolics.ssqrt(2) / 2, -Symbolics.ssqrt(2) / 2,
-                Symbolics.ssqrt(3) / 2, -Symbolics.ssqrt(3) / 2,
+        for (v, angle) in (
+                (0, 0.0), (1 // 2, pi / 6), (-1 // 2, -pi / 6), (0.5, pi / 6),
+                (1, pi / 2), (-1, -pi / 2),
+                (r2 / 2, pi / 4), (-r2 / 2, -pi / 4), (r3 / 2, pi / 3), (-r3 / 2, -pi / 3),
+                (s2 / 2, pi / 4), (-s2 / 2, -pi / 4), (s3 / 2, pi / 3), (1 / s2, pi / 4),
+                (Float32(sqrt(2) / 2), pi / 4),
             )
-            check_exact_periodic_solve(sin, v, x)
+            check_exact_periodic_solve(sin, asin, v, angle, 2pi, x)
         end
     end
 
     @testset "canonical cos values" begin
         @variables x
-        for v in (
-                0, 1 // 2, -1 // 2, 1, -1,
-                Symbolics.ssqrt(2) / 2, -Symbolics.ssqrt(2) / 2,
-                Symbolics.ssqrt(3) / 2, -Symbolics.ssqrt(3) / 2,
+        for (v, angle) in (
+                (0, pi / 2), (1 // 2, pi / 3), (-1 // 2, 2pi / 3), (1, 0.0), (-1, 1pi),
+                (r2 / 2, pi / 4), (-r2 / 2, 3pi / 4), (r3 / 2, pi / 6), (-r3 / 2, 5pi / 6),
+                (s2 / 2, pi / 4), (-s2 / 2, 3pi / 4), (-s3 / 2, 5pi / 6),
             )
-            check_exact_periodic_solve(cos, v, x)
+            check_exact_periodic_solve(cos, acos, v, angle, 2pi, x)
         end
     end
 
     @testset "canonical tan values" begin
         @variables x
-        for v in (
-                0, 1, -1,
-                1 / Symbolics.ssqrt(3), -1 / Symbolics.ssqrt(3),
-                Symbolics.ssqrt(3), -Symbolics.ssqrt(3),
+        for (v, angle) in (
+                (0, 0.0), (1, pi / 4), (-1, -pi / 4),
+                (1 / r3, pi / 6), (-1 / r3, -pi / 6), (r3 / 3, pi / 6),
+                (r3, pi / 3), (-r3, -pi / 3),
+                (1 / s3, pi / 6), (-1 / s3, -pi / 6), (s3 / 3, pi / 6), (s3, pi / 3),
             )
-            check_exact_periodic_solve(tan, v, x)
+            check_exact_periodic_solve(tan, atan, v, angle, 1pi, x)
         end
     end
 
-    @testset "symbolic period coefficient" begin
+    @testset "powers of trig functions give both canonical families" begin
         @variables x
-        xu = Symbolics.unwrap(x)
-        # For f ∈ {sin, cos}, period must be 2π (no float coefficient).
-        for (f, v) in ((sin, 1 // 2), (cos, 1 // 2))
-            sols = symbolic_solve(f(x) ~ v, x, warns = false)
-            @test sols !== nothing && length(sols) >= 1
-            for sol in sols
-                @test has_no_float_literals(sol)
-                params = [v for v in Symbolics.get_variables(sol) if !isequal(v, xu)]
-                @test length(params) == 1
-                # Round-trip at n = 5 (well away from principal) — stresses the period.
-                sol5 = Symbolics.substitute(sol, Dict(first(params) => 5))
-                residual = Symbolics.symbolic_to_float(f(sol5) - v)
-                @test isapprox(residual, 0; atol = 1.0e-8)
+        for (f, v, angles) in (
+                (sin, 1 // 4, (-pi / 6, pi / 6)), (sin, 3 // 4, (-pi / 3, pi / 3)),
+                (cos, 1 // 4, (pi / 3, 2pi / 3)), (tan, 3, (-pi / 3, pi / 3)),
+                (tan, 1 // 3, (-pi / 6, pi / 6)),
+            )
+            sols = symbolic_solve(f(x)^2 - v, x; warns = false)
+            @test all(has_no_float_literals, sols)
+            principal = map(sols) do sol
+                n = only(filter(!isequal(Symbolics.unwrap(x)), Symbolics.get_variables(sol)))
+                Symbolics.symbolic_to_float(Symbolics.substitute(sol, Dict(n => 0)))
             end
+            @test sort(principal) ≈ collect(angles)
         end
-        # For tan, period must be π (not 2π).
-        sols = symbolic_solve(tan(x) ~ 1, x, warns = false)
-        @test sols !== nothing && length(sols) >= 1
-        for sol in sols
-            @test has_no_float_literals(sol)
-            params = [v for v in Symbolics.get_variables(sol) if !isequal(v, xu)]
-            @test length(params) == 1
-            sol5 = Symbolics.substitute(sol, Dict(first(params) => 5))
-            residual = Symbolics.symbolic_to_float(tan(sol5) - 1)
-            @test isapprox(residual, 0; atol = 1.0e-8)
+        @test_throws DomainError symbolic_solve(sin(x) - 2, x; warns = false)
+    end
+
+    @testset "non-canonical and near-canonical values keep the inverse" begin
+        @variables x
+        for (f, finv, v, period) in (
+                (cos, acos, 1 // 3, 2pi), (sin, asin, 1 // 7, 2pi), (tan, atan, 2 // 5, 1pi),
+                (cos, acos, 500000001 // 1000000000, 2pi),
+                (cos, acos, -35355339 // 50000000, 2pi),
+                (cos, acos, -0.707f0, 2pi),
+                (sin, asin, 0.5 + 1.0e-9, 2pi),
+                (cos, acos, prevfloat(1.0), 2pi),
+                (tan, atan, 10^9, 1pi),
+            )
+            check_preserved_inverse(f, finv, v, period, x)
         end
     end
 
-    @testset "non-canonical preservation" begin
+    @testset "fundamental_period is numeric" begin
+        consume(p::Real) = p
+        @test consume(Symbolics.fundamental_period(cos)) === 2.0 * pi
+        @test consume(Symbolics.fundamental_period(tan)) === 1.0 * pi
+    end
+
+    @testset "complex roots keep their imaginary parts" begin
         @variables x
-        for (f, v) in ((cos, 1 // 3), (sin, 1 // 7), (tan, 2 // 5))
-            check_exact_periodic_solve(f, v, x)
+        expected = sort([imag(atan(cispi(2 / 3))), imag(atan(cispi(4 / 3)))])
+        for solve in (ia_solve, symbolic_solve)
+            sols = Symbolics.unwrap.(solve(tan(x)^3 - 1, x; warns = false))
+            complex_sols = filter(s -> SymbolicUtils.symtype(s) <: Complex, sols)
+            @test length(complex_sols) == 2
+            imags = map(complex_sols) do sol
+                n = only(filter(!isequal(Symbolics.unwrap(x)), Symbolics.get_variables(sol)))
+                part = imag(Symbolics.wrap(sol))
+                Symbolics.symbolic_to_float(Symbolics.substitute(part, Dict(n => 0)))
+            end
+            @test sort(imags) ≈ expected
         end
     end
 end

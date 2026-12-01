@@ -2,13 +2,12 @@ using Symbolics
 
 const SAFE_ALTERNATIVES = Dict(log => slog, sqrt => ssqrt, cbrt => scbrt)
 
-# Inverse trig ops that `convert_consts` can rewrite to exact π forms.
-# Custom helpers (e.g. acosbypi → acos(x)/π) must expand into ordinary
-# differentiable expressions instead of being left as opaque terms.
+# Inverse trig ops kept unevaluated for real arguments, so that exact inputs stay exact.
+# Other inverses (e.g. acosbypi → acos(x)/π) expand into differentiable expressions.
 const EXACT_INV_TRIG = (asin, acos, atan, NaNMath.asin, NaNMath.acos)
 
 function apply_isolate_inverse(invop, sol)
-    if any(isequal(invop, o) for o in EXACT_INV_TRIG)
+    if symtype(unwrap(sol)) <: Real && any(isequal(invop, o) for o in EXACT_INV_TRIG)
         return Symbolics.term(invop, sol; type = Real)
     end
     return invop(sol)
@@ -115,7 +114,7 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                     for i in eachindex(rhs)
                         for k in 0:(a2 - 1)
                             r = ^(rhs[i], (1 // power))
-                            c = *(2 * (k), Symbolics.term(*, Base.MathConstants.pi)) * im / power
+                            c = *(2 * (k), pi) * im / power
                             root = r * Base.MathConstants.e^c
                             push!(new_roots, root)
                         end
@@ -146,7 +145,7 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
             if is_periodic(oper) && periodic_roots
                 new_var = gensym()
                 new_var = (@variables $new_var)[1]
-                period = fundamental_period(oper)
+                period = isolation_period(oper)
                 rhs = map(
                     sol -> apply_isolate_inverse(invop, sol) +
                            *(period, new_var),
