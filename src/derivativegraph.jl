@@ -48,7 +48,7 @@ Representation of a derivative as a DAG. Nodes represent the expression tree, an
 
 Used for the D* AD algorithm.
 
-Postorder numbers refer to the indices of nodes in the graph, where the lowest numbers are variables and the highest are roots. 
+Postorder numbers refer to the indices of nodes in the graph, where the lowest numbers are variables and the highest are roots.
 """
 struct DerivativeGraph{T<:Integer}
     symbols::Vector{SymbolicT} # postorder number -> symbolic expression
@@ -250,10 +250,20 @@ function nary_derivative_idx(expr::SymbolicT, arg_idx::Integer)
             end
         end
         BSImpl.Term(; f, args) && if f isa BasicSymbolic{VartypeT} end => begin
-            # called symbolic functions / dependent variables (`x(t)`,
-            # `u(x,y)`): the partial for arg `i` is the symbolic derivative
-            # term `Differential(arg_i)(expr)`, like `chain_diff`
-            return Differential(args[arg_idx])(expr)
+            # called symbolic functions / dependent variables: the partial covers
+            # every position holding this argument, summing registered rules if
+            # all of them have one, else `Differential(arg)(expr)`
+            arg = args[arg_idx]
+            partials = Union{Nothing, SymbolicT}[derivative_idx(expr, i)
+                for i in eachindex(args) if isequal(args[i], arg)]
+            any(isnothing, partials) && return Differential(arg)(expr)
+            return SymbolicUtils.add_worker(VartypeT, SymbolicT[partials...])
+        end
+        BSImpl.Term(; f, args) && if f === ifelse || f === ifelse_eager || f === ifelse_branching end => begin
+            # branch guards, which `_fold_ifelse_guards` turns back into selects
+            branch = args[arg_idx]
+            return arg_idx == 2 ? f(args[1], one(branch), zero(branch)) :
+                f(args[1], zero(branch), one(branch))
         end
         BSImpl.Term(; f, args) && if f === getindex end => begin
             # for `getindex(fcall, idx...)` nodes `populate_dergraph!` made the
@@ -346,6 +356,7 @@ function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::I
     if expanded !== nothing
         post_idx = _populate_dispatch(dg, expanded, root_idx)
         if post_idx !== nothing
+            expr in dg.varset && return _populate_var_alias!(dg, expr, post_idx, root_idx)
             dg.definitions[expr] = post_idx
             return post_idx
         end
@@ -365,6 +376,29 @@ function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::I
     return _populate_node!(dg, expr, root_idx; isleaf)
 end
 
+function _new_node!(dg::DerivativeGraph{T}, expr::SymbolicT) where {T}
+    push!(dg.symbols, expr)
+    post_idx::T = length(dg.symbols)
+    dg.definitions[expr] = post_idx
+    dg.child_edges[post_idx] = Edge{T}[]
+    dg.parent_edges[post_idx] = Edge{T}[]
+    return post_idx
+end
+
+# A requested variable that expands to another node keeps its own node, joined to
+# the expansion by a unit edge: its column stops here, other columns pass through
+function _populate_var_alias!(dg::DerivativeGraph{T}, expr::SymbolicT,
+                              expanded_post::T, root_idx::Integer) where {T}
+    post_idx = _new_node!(dg, expr)
+    _register_var!(dg, expr, post_idx)
+    roots = falses(length(dg.roots))
+    roots[root_idx] = 1
+    edge = Edge{T}(COMMON_ONE, post_idx, expanded_post, reachable_vars(dg, expanded_post), roots)
+    push!(dg.child_edges[post_idx], edge)
+    push!(dg.parent_edges[expanded_post], edge)
+    return post_idx
+end
+
 # `Differential` terms: resolvable ones (e.g. `Differential(y)(x^2 + y)`) are
 # populated as their `expand_derivatives` output's subgraph. Residuals —
 # differentials of opaque subexpressions like `Differential(y)(u(x,y))` or
@@ -377,25 +411,19 @@ end
 # the same-iv wrap and opaque fallbacks match the ordinary differentiator.
 function _populate_differential!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::Integer) where {T}
     is_var = expr in dg.varset
-    # a `Differential` in `vars` is atomic for its own column, so it skips
-    # expansion (the expansion's node is not the var node)
-    if !is_var
-        expanded = expand_derivatives(expr)
-        if !isequal(expanded, expr)
-            expanded_post = _populate_dispatch(dg, expanded, root_idx)
-            if !isnothing(expanded_post)
-                dg.definitions[expr] = expanded_post
-                return expanded_post
-            end
-            # expansion collapsed to a constant/leaf (e.g. `D(y)(x)` with `x`
-            # independent of `y`): the node has no children
-            push!(dg.symbols, expr)
-            leaf_post::T = length(dg.symbols)
-            dg.definitions[expr] = leaf_post
-            dg.child_edges[leaf_post] = Edge{T}[]
-            dg.parent_edges[leaf_post] = Edge{T}[]
-            return leaf_post
+    expanded = expand_derivatives(expr)
+    if !isequal(expanded, expr)
+        expanded_post = _populate_dispatch(dg, expanded, root_idx)
+        if !isnothing(expanded_post)
+            is_var && return _populate_var_alias!(dg, expr, expanded_post, root_idx)
+            dg.definitions[expr] = expanded_post
+            return expanded_post
         end
+        # expansion collapsed to a constant/leaf (e.g. `D(y)(x)` with `x`
+        # independent of `y`): the node has no children
+        leaf_post = _new_node!(dg, expr)
+        is_var && _register_var!(dg, expr, leaf_post)
+        return leaf_post
     end
 
     f = operation(expr)
@@ -516,18 +544,16 @@ function _populate_node!(dg::DerivativeGraph{T}, expr::SymbolicT,
     # single edge (the total derivative w.r.t. that argument)
     partial_ders = Dict{T, SymbolicT}()
     reachable_masks = Dict{T, BitVector}()
-    # for called symbolic functions, `chain_diff` returns a single `D(arg)`
-    # when the diff var is a direct argument — a var at duplicated argument
-    # positions must contribute its `Differential(arg)(expr)` only once
+    # a called function's partial already covers repeated arguments
     called_fn = op isa BasicSymbolic
-    seen_var_args = Set{SymbolicT}()
+    seen_args = Set{SymbolicT}()
     for (arg_idx, arg_post_idx) in enumerate(arg_idx_to_post_idx)
         arg_post_idx == T(-1) && continue
         arg_reachable_vars = get!(() -> reachable_vars(dg, arg_post_idx), reachable_masks, arg_post_idx)
         if any(arg_reachable_vars)
-            if called_fn && (arg = args[arg_idx]) in dg.varset
-                arg in seen_var_args && continue
-                push!(seen_var_args, arg)
+            if called_fn
+                args[arg_idx] in seen_args && continue
+                push!(seen_args, args[arg_idx])
             end
             existing = get(partial_ders, arg_post_idx, nothing)
             partial_ders[arg_post_idx] = isnothing(existing) ? nary_derivative_idx(expr, arg_idx) : existing + nary_derivative_idx(expr, arg_idx)
@@ -836,9 +862,10 @@ outside_edge(sub::FactorableSubgraph{T, PostDominatorSubgraph}, edge::Edge{T}, d
 
 subgraph_edges(sub::FactorableSubgraph) = sub.edges
 
-# all nodes reachable from `start` moving through `sub` along in-subgraph edges
-# only; `forward` chooses the factor-base-to-factor-node direction
-function _subgraph_reachable(dg::DerivativeGraph{T}, sub::FactorableSubgraph, start::T, forward::Bool) where {T}
+# all nodes reachable from `start` along edges accepted by `follow` (in-subgraph
+# edges by default); `forward` chooses the factor-base-to-factor-node direction
+function _subgraph_reachable(dg::DerivativeGraph{T}, sub::FactorableSubgraph, start::T,
+                             forward::Bool, follow::F = test_edge) where {T, F}
     seen = _seen_buf!(dg.scratch.seen[forward ? 1 : 2], length(dg.symbols))
     seen[start] = true
     stack = empty!(dg.scratch.stack)
@@ -846,7 +873,7 @@ function _subgraph_reachable(dg::DerivativeGraph{T}, sub::FactorableSubgraph, st
     while !isempty(stack)
         node = pop!(stack)
         for e in (forward ? forward_edges(dg, sub, node) : backward_edges(dg, sub, node))
-            test_edge(sub, e) || continue
+            follow(sub, e) || continue
             next = forward ? forward_vertex(sub, e) : backward_vertex(sub, e)
             seen[next] && continue
             seen[next] = true
@@ -927,7 +954,7 @@ function get_factorable_subgraphs(dg::DerivativeGraph{T};
             # check dominated node is a factor base (2+ parents)
             isnothing(dominating) && continue
             count(e -> reachable_roots(e)[root], parent_edges(dg, T(dominated))) > 1 || continue
-            
+
             dom_pair = (dominated, dominating)
             if !haskey(dom_pairs, dom_pair)
                 dom_pairs[dom_pair] = falses(length(dg.roots))
@@ -1020,9 +1047,10 @@ end
 # `a ⊆ b` for equal-length BitVectors, without allocating (broadcast `.<=`
 # materializes a temporary BitVector and `test_edge` is called in inner loops)
 @inline function _mask_subset(a::BitVector, b::BitVector)
-    ac, bc = a.chunks, b.chunks
-    @inbounds for i in eachindex(ac)
-        iszero(ac[i] & ~bc[i]) || return false
+    i = findfirst(a)
+    while i !== nothing
+        b[i] || return false
+        i = findnext(a, i + 1)
     end
     return true
 end
@@ -1084,7 +1112,40 @@ function subgraph_exists(dg::DerivativeGraph, sub::FactorableSubgraph)
     fwd = forward_edges(dg, sub, backward_vertex(sub))
     bwd = backward_edges(dg, sub, forward_vertex(sub))
     (has_shared_path(sub, fwd) && count(e -> test_edge(sub, e), bwd) >= 2) || return false
-    return count(e -> isa_connected_path(dg, sub, e), fwd) >= 2
+    return count(e -> isa_connected_path(dg, sub, e), fwd) >= 2 && is_complete_subgraph(dg, sub)
+end
+
+function _masks_overlap(a::BitVector, b::BitVector)
+    i = findfirst(a)
+    while i !== nothing
+        b[i] && return true
+        i = findnext(a, i + 1)
+    end
+    return false
+end
+
+# whether `edge` carries any (dominance, nondominance) pair of `sub`
+_serves_pair(sub::FactorableSubgraph, edge::Edge) =
+    _masks_overlap(dominance_mask(sub, edge), sub.dominance_mask) &&
+    _masks_overlap(nondominance_mask(sub, edge), nondominance_mask(sub))
+
+# Whether every path segment between the subgraph's endpoints that carries one of
+# its pairs consists of in-subgraph edges. Earlier factorings can leave a segment
+# carrying only some of the pairs; the factored edge would drop it.
+function is_complete_subgraph(dg::DerivativeGraph, sub::FactorableSubgraph)
+    # edges go from higher to lower postorder numbers, bounding the walks
+    lo, hi = minmax(backward_vertex(sub), forward_vertex(sub))
+    between(sub, e) = lo <= e.bott_vertex && e.top_vertex <= hi && _serves_pair(sub, e)
+    from_base = _subgraph_reachable(dg, sub, backward_vertex(sub), true, between)
+    to_factor = _subgraph_reachable(dg, sub, forward_vertex(sub), false, between)
+    for node in lo:hi
+        from_base[node] || continue
+        for e in forward_edges(dg, sub, node)
+            between(sub, e) && to_factor[forward_vertex(sub, e)] &&
+                !test_edge(sub, e) && return false
+        end
+    end
+    return true
 end
 
 # factors a subgraph from dg, replacing it with a single edge (keeping original edges when necessary)
@@ -1350,7 +1411,8 @@ Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressi
 """
 function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
     roots isa Arr && (roots = scalarize(unwrap(roots)))
-    roots isa AbstractVector{Num} && (roots = unwrap.(roots))
+    # numeric literals become constants, which differentiate to zero rows
+    roots isa AbstractVector{SymbolicT} || (roots = SymbolicT[SConst(unwrap(r)) for r in roots])
 
     # deduplicate roots; a duplicate root would populate the graph with an
     # identical subgraph and can cause redundant factoring proposals
@@ -1429,5 +1491,5 @@ Wrapper for R1->R1 case of `dstar_jacobian`. See [`dstar_jacobian`](@ref) for mo
 - `simplify::Bool=false`: Whether to simplify the resulting expression using
     [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
 """
-dstar_derivative(root::Union{Num,SymbolicT}, var::Union{Num,SymbolicT}; simplify::Bool = false) =
+dstar_derivative(root::Union{Real,SymbolicT}, var::Union{Num,SymbolicT}; simplify::Bool = false) =
     Num(only(dstar_jacobian(unwrap.([root]), unwrap.([var]); simplify)))
