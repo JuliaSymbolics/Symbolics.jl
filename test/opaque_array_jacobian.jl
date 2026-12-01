@@ -259,3 +259,32 @@ end
     @test Symbolics.jacobian_sparsity([1], [1]) == sparse([1], [1], true, 1, 1)
     @test Symbolics.jacobian_sparsity([u[1]], [u[1], 1]) == sparse([1], [1], true, 1, 2)
 end
+
+@variables v4[1:N]
+
+@testset "an indexed conditional used as a differentiation variable" begin
+    z = ifelse(t > 0, u, v4)[1]
+    ex = [Mp * z]
+    @test_throws ArgumentError Symbolics.jacobian(ex, [z])
+    @test_throws ArgumentError Symbolics.sparsejacobian(ex, [z])
+    @test_throws ArgumentError Symbolics.jacobian_sparsity(ex, [z])
+end
+
+@register_array_symbolic outer_arr(s) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+outer_arr(s) = [s, 2s]
+@register_derivative outer_arr(s) 1 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}([1, 2])
+no_rule(y) = y
+@register_symbolic no_rule(y)
+
+@testset "throw_no_derivative reaches the arguments of an indexed array call" begin
+    @variables y g(..)[1:2]
+    for ex in (outer_arr(no_rule(y))[1], g(no_rule(y))[1])
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(
+            Differential(y)(ex); throw_no_derivative = true
+        )
+    end
+end

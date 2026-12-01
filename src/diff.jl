@@ -753,9 +753,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                         continue
                     elseif der === nothing
                         throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
-                        push!(summed_args, Differential(a)(arg) * executediff(D, a))
+                        push!(summed_args, Differential(a)(arg) * executediff(D, a; throw_no_derivative))
                     else
-                        push!(summed_args, der[idx] * executediff(D, a))
+                        push!(summed_args, der[idx] * executediff(D, a; throw_no_derivative))
                     end
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
@@ -1122,7 +1122,8 @@ function _carries_array_symbol(a::SymbolicT, cache::Dict{SymbolicT, Bool})
 end
 
 function _depends_checking_array_symbols(ex::SymbolicT, varset, arrset, seen, carry)
-    lowered = _index_conditional(ex)
+    # an indexed conditional that is itself a variable is matched as written
+    lowered = ex in varset ? ex : _index_conditional(ex)
     lowered === ex || return _depends_checking_array_symbols(lowered, varset, arrset, seen, carry)
     return get!(seen, ex) do
         depends = ex in varset || ex in arrset
