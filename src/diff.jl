@@ -342,11 +342,21 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
     end
     if isie
         if isix
+            arr = arguments(expr)[1]
+            if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+                operation(arr) === ifelse_branching)
+                # These composite arrays have elementwise derivative rules. Check
+                # their scalar branches without treating an array variable as a leaf.
+                _, iftrue, iffalse = arguments(arr)
+                idxs = map(unwrap_const, @view arguments(expr)[2:end])
+                return occursin_info(x, iftrue[idxs...]) || occursin_info(x, iffalse[idxs...])
+            elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+                return any(a -> occursin_info(x, a), SymbolicUtils.scalarize(arr))
+            end
             # `f(.., arr, ..)[k]` depends on every element of `arr`
-            indexee = arguments(expr)[1]
             # a distinct literal element of the same array does not depend on `x`
-            _literal_access_elements(expr) === () && isequal(indexee, arguments(x)[1]) && return false
-            return iscall(indexee) && _occurs_in(x, indexee)
+            _literal_access_elements(expr) === () && isequal(arr, arguments(x)[1]) && return false
+            return iscall(arr) && _occurs_in(x, arr)
         end
         return SymbolicUtils.query(isequal(x), expr)
     end
@@ -701,6 +711,24 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
                 arr = arguments(arg)[1]
+                if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+                    operation(arr) === ifelse_branching)
+                    # Index each branch before differentiating, so the scalar chain rule
+                    # never attempts to differentiate an entire array-valued branch.
+                    cond, iftrue, iffalse = arguments(arr)
+                    idxs = map(unwrap_const, @view arguments(arg)[2:end])
+                    return executediff(D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
+                        simplify, throw_no_derivative)
+                elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+                    # A symbolic index cannot select a literal element yet. Differentiate
+                    # the elements and retain the index on the resulting literal array.
+                    idxs = map(unwrap_const, @view arguments(arg)[2:end])
+                    der = map(SymbolicUtils.scalarize(arr)) do a
+                        executediff(D, a; simplify, throw_no_derivative)
+                    end
+                    all(_iszero_derivative, der) && return differential_zero(arg)
+                    return SConst(der)[idxs...]
+                end
                 inner_args = arguments(arguments(arg)[1])
                 idx = SymbolicUtils.StableIndex(@views arguments(arg)[2:end])
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
