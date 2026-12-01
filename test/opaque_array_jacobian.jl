@@ -234,3 +234,28 @@ end
     @test Symbolics.exprs_occur_in([u[1], u[2]], unwrap(Mp) * u[1]) == Bool[1, 0]
     @test_throws ArgumentError Symbolics.jacobian_sparsity([unwrap(Mp) * u[1]], [u[1], u[2]])
 end
+
+@testset "indexed array conditionals depend only on the selected elements" begin
+    @variables v[1:N]
+    ex = [Mp * ifelse(t > 0, u, v)[1]]
+    @test all(iszero, Symbolics.jacobian(ex, [u[2]]))
+    @test all(iszero, Symbolics.sparsejacobian(ex, [u[2]]))
+    @test_throws ArgumentError Symbolics.jacobian(ex, [u[1]])
+end
+
+@testset "throw_no_derivative on indexed array calls" begin
+    @variables v[1:2] z(t)[1:2]
+    for ex in (foo(v[1])[1], foo(2v[1])[1], ifelse(t > 0, foo(v[1]), v)[1])
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(
+            Differential(v[1])(ex); throw_no_derivative = true
+        )
+    end
+    # the unknown derivative of a dependent array variable is not an error
+    Dz = Differential(t)(z[1])
+    @test isequal(expand_derivatives(Dz; throw_no_derivative = true), Dz)
+end
+
+@testset "non-symbolic entries in vars" begin
+    @test Symbolics.jacobian_sparsity([1], [1]) == sparse([1], [1], true, 1, 1)
+    @test Symbolics.jacobian_sparsity([u[1]], [u[1], 1]) == sparse([1], [1], true, 1, 2)
+end

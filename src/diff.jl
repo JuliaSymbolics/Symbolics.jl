@@ -738,7 +738,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 for (i, a) in enumerate(inner_args)
                     der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
                     if isequal(a, D.x)
-                        der === nothing && return D(arg)
+                        if der === nothing
+                            throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
+                            return D(arg)
+                        end
                         push!(summed_args, der[idx])
                         continue
                     elseif der === nothing && SymbolicUtils.is_array_shape(shape(a))
@@ -749,6 +752,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     elseif !SymbolicUtils.is_array_shape(shape(a)) && !occursin_info(D.x, a, false)
                         continue
                     elseif der === nothing
+                        throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
                         push!(summed_args, Differential(a)(arg) * executediff(D, a))
                     else
                         push!(summed_args, der[idx] * executediff(D, a))
@@ -1046,7 +1050,8 @@ end
 # treats it as a scalar coefficient is wrong. Throws if such a symbol is an operand of
 # arithmetic that depends on `vars`.
 function _check_no_array_symbol_operands(exprs, vars)
-    varset = Set{SymbolicT}(unwrap(v) for v in vars)
+    # non-symbolic entries of `vars` cannot make an operand depend on them
+    varset = Set{SymbolicT}(v for v in map(unwrap, vec(collect(vars))) if v isa SymbolicT)
     arrset = Set{SymbolicT}()
     for v in varset
         is_scalar_indexed(v) && push!(arrset, arguments(v)[1])
@@ -1068,10 +1073,23 @@ function _is_zero_partial(ex::SymbolicT, k::Int)
     end
 end
 
+# An indexed array conditional is read as the scalar conditional of its indexed branches,
+# as in `executediff` and `occursin_info`.
+function _index_conditional(ex::SymbolicT)
+    iscall(ex) && operation(ex) === getindex || return ex
+    arr = arguments(ex)[1]
+    iscall(arr) && _is_conditional(operation(arr)) || return ex
+    cond, iftrue, iffalse = arguments(arr)
+    idxs = map(unwrap_const, @view arguments(ex)[2:end])
+    return unwrap(operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]))
+end
+
 # Whether `ex` depends on `vars` once call arguments with a zero registered partial are dropped.
 function _depends_pruned(ex::SymbolicT, varset, arrset)
     (ex in varset || ex in arrset) && return true
     iscall(ex) || return false
+    lowered = _index_conditional(ex)
+    lowered === ex || return _depends_pruned(lowered, varset, arrset)
     args = arguments(ex)
     op = operation(ex)
     if op === getindex && args[1] in arrset
@@ -1104,6 +1122,8 @@ function _carries_array_symbol(a::SymbolicT, cache::Dict{SymbolicT, Bool})
 end
 
 function _depends_checking_array_symbols(ex::SymbolicT, varset, arrset, seen, carry)
+    lowered = _index_conditional(ex)
+    lowered === ex || return _depends_checking_array_symbols(lowered, varset, arrset, seen, carry)
     return get!(seen, ex) do
         depends = ex in varset || ex in arrset
         iscall(ex) || return depends
