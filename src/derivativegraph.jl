@@ -5,7 +5,7 @@ abstract type PostDominatorSubgraph <: AbstractFactorableSubgraph end
 # `mutable` so edges have object identity: two edges between the same vertices
 # represent different path sets (e.g. a factored subgraph edge alongside a
 # preexisting edge) and must be distinguishable, like FastDifferentiation's `PathEdge`
-mutable struct Edge{T<:Integer}
+mutable struct Edge{T <: Integer}
     edge_value::SymbolicT
     top_vertex::T
     bott_vertex::T
@@ -23,16 +23,18 @@ vertices(edge::Edge) = (top_vertex(edge), bott_vertex(edge))
 # scratch buffers reused across graph traversals (subgraph reachability walks,
 # factor-base bypass checks, shared-path detection, subgraph edge collection) to
 # avoid allocating per call. Buffers are grown lazily to `length(dg.symbols)`.
-struct DGScratch{T<:Integer}
+struct DGScratch{T <: Integer}
     seen::Vector{BitVector} # two reachability seen-sets (forward and backward walks are live simultaneously)
     stack::Vector{T} # DFS stack
-    pairs::Set{Tuple{Int,Int}} # has_shared_path pair set
-    counts::Dict{T,T} # populate_subgraph_edges! in-degree counts
-    vterms::Dict{T,Vector{SymbolicT}} # populate_subgraph_edges! per-node sum terms
+    pairs::Set{Tuple{Int, Int}} # has_shared_path pair set
+    counts::Dict{T, T} # populate_subgraph_edges! in-degree counts
+    vterms::Dict{T, Vector{SymbolicT}} # populate_subgraph_edges! per-node sum terms
 end
 
-DGScratch{T}() where {T} = DGScratch{T}(BitVector[BitVector(), BitVector(), BitVector()], T[],
-    Set{Tuple{Int,Int}}(), Dict{T,T}(), Dict{T,Vector{SymbolicT}}())
+DGScratch{T}() where {T} = DGScratch{T}(
+    BitVector[BitVector(), BitVector(), BitVector()], T[],
+    Set{Tuple{Int, Int}}(), Dict{T, T}(), Dict{T, Vector{SymbolicT}}()
+)
 
 # grow `buf` to at least `n` bits and reset it to all false
 function _seen_buf!(buf::BitVector, n::Integer)
@@ -50,16 +52,16 @@ Used for the D* AD algorithm.
 
 Postorder numbers refer to the indices of nodes in the graph, where the lowest numbers are variables and the highest are roots.
 """
-struct DerivativeGraph{T<:Integer}
+struct DerivativeGraph{T <: Integer}
     symbols::Vector{SymbolicT} # postorder number -> symbolic expression
     definitions::IdDict{SymbolicT, T} # symbolic expression -> postorder number
     roots::Vector{SymbolicT} # root index -> root symbolic expression
     vars::Vector{SymbolicT} # variable index -> variable symbolic expression
     varset::Set{SymbolicT} # for fast checking if an expression is a variable
-    var_idx_to_postorder::Dict{Int,T}
-    postorder_to_var_idx::Dict{T,T}
-    root_idx_to_postorder::Dict{Int,T}
-    postorder_to_root_idx::Dict{T,T}
+    var_idx_to_postorder::Dict{Int, T}
+    postorder_to_var_idx::Dict{T, T}
+    root_idx_to_postorder::Dict{Int, T}
+    postorder_to_root_idx::Dict{T, T}
     parent_edges::Dict{T, Vector{Edge{T}}} # node -> parent edges
     child_edges::Dict{T, Vector{Edge{T}}} # node -> child edges
     dirty_roots::BitVector # roots touched by factoring a subgraph that need to have doms/pdoms recomputed
@@ -79,7 +81,7 @@ Creates and populates a `DerivativeGraph`.
 - `idx_type::Type`: Integer type used to store indices in the graph
     (**Default**: `Int32`)
 """
-function DerivativeGraph(roots::AbstractVector{SymbolicT}, vars::AbstractVector{SymbolicT}, idx_type::Type=Int32)
+function DerivativeGraph(roots::AbstractVector{SymbolicT}, vars::AbstractVector{SymbolicT}, idx_type::Type = Int32)
     dg = DerivativeGraph{idx_type}(
         SymbolicT[],
         IdDict{SymbolicT, idx_type}(),
@@ -138,6 +140,7 @@ function propagate_var_reachability(dg::DerivativeGraph{T}, node::T) where {T}
             propagate_var_reachability(dg, top_vertex(edge))
         end
     end
+    return
 end
 propagate_var_reachability(dg::DerivativeGraph{T}, edge::Edge{T}) where {T} = propagate_var_reachability(dg, edge.top_vertex)
 
@@ -156,6 +159,7 @@ function propagate_root_reachability(dg::DerivativeGraph{T}, node::T) where {T}
             propagate_root_reachability(dg, bott_vertex(edge))
         end
     end
+    return
 end
 
 propagate_root_reachability(dg::DerivativeGraph{T}, edge::Edge{T}) where {T} = propagate_root_reachability(dg, edge.bott_vertex)
@@ -231,7 +235,7 @@ end
 
 # handles terms with >2 arguments (e.g. multiplication of 3+ things)
 function nary_derivative_idx(expr::SymbolicT, arg_idx::Integer)
-    @match expr begin
+    return @match expr begin
         BSImpl.AddMul(; coeff, dict, variant) => begin
             if variant == SymbolicUtils.AddMulVariant.ADD
                 return COMMON_ONE
@@ -254,8 +258,10 @@ function nary_derivative_idx(expr::SymbolicT, arg_idx::Integer)
             # every position holding this argument, summing registered rules if
             # all of them have one, else `Differential(arg)(expr)`
             arg = args[arg_idx]
-            partials = Union{Nothing, SymbolicT}[derivative_idx(expr, i)
-                for i in eachindex(args) if isequal(args[i], arg)]
+            partials = Union{Nothing, SymbolicT}[
+                derivative_idx(expr, i)
+                    for i in eachindex(args) if isequal(args[i], arg)
+            ]
             any(isnothing, partials) && return Differential(arg)(expr)
             return SymbolicUtils.add_worker(VartypeT, SymbolicT[partials...])
         end
@@ -293,7 +299,7 @@ end
 # `src/diff.jl`: `norm(v)` -> `sqrt(sum(abs2, v))`, `dot(a, b)` and scalar
 # `ArrayOp`s (mapreduce-style) -> their eager scalarization.
 function _expand_array_term(ex)
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f, args) && if f === LinearAlgebra.norm end => begin
             add_buffer = SArgsT()
             arr = args[1]
@@ -304,7 +310,8 @@ function _expand_array_term(ex)
         end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.dot end => begin
             return LinearAlgebra.dot(
-                collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT})
+                collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}
+            )
         end
         BSImpl.ArrayOp(; output_idx) && if isempty(output_idx) end => begin
             return SymbolicUtils.scalarize(ex)::SymbolicT
@@ -321,6 +328,7 @@ function populate_dergraph!(dg::DerivativeGraph)
         dg.root_idx_to_postorder[root_idx] = post_idx
         dg.postorder_to_root_idx[post_idx] = root_idx
     end
+    return
 end
 
 # three-way dispatch: plain vars are leaves; dependent variables — called
@@ -387,8 +395,10 @@ end
 
 # A requested variable that expands to another node keeps its own node, joined to
 # the expansion by a unit edge: its column stops here, other columns pass through
-function _populate_var_alias!(dg::DerivativeGraph{T}, expr::SymbolicT,
-                              expanded_post::T, root_idx::Integer) where {T}
+function _populate_var_alias!(
+        dg::DerivativeGraph{T}, expr::SymbolicT,
+        expanded_post::T, root_idx::Integer
+    ) where {T}
     post_idx = _new_node!(dg, expr)
     _register_var!(dg, expr, post_idx)
     roots = falses(length(dg.roots))
@@ -474,8 +484,10 @@ end
 # double-count the mediated term already included in `executediff`'s result.
 # `executediff` differentiates generic `Operator`s to zero, which simply
 # produces no edges — the same leaf behavior as before.
-function _populate_operator_leaf!(dg::DerivativeGraph{T}, expr::SymbolicT,
-                                  root_idx::Integer) where {T}
+function _populate_operator_leaf!(
+        dg::DerivativeGraph{T}, expr::SymbolicT,
+        root_idx::Integer
+    ) where {T}
     is_var = expr in dg.varset
     push!(dg.symbols, expr)
     post_idx::T = length(dg.symbols)
@@ -502,8 +514,10 @@ function _populate_operator_leaf!(dg::DerivativeGraph{T}, expr::SymbolicT,
     return post_idx
 end
 
-function _populate_node!(dg::DerivativeGraph{T}, expr::SymbolicT,
-                         root_idx::Integer; isleaf::Bool = false) where {T}
+function _populate_node!(
+        dg::DerivativeGraph{T}, expr::SymbolicT,
+        root_idx::Integer; isleaf::Bool = false
+    ) where {T}
     args = parent(arguments(expr))
     op = operation(expr)
     # `getindex(fcall, idx...)` on an array-valued call (e.g. a function
@@ -781,7 +795,7 @@ function get_postdominators(dg::DerivativeGraph{T}, var::Integer) where {T}
 end
 
 # represents a subgraph of a DerivativeGraph, defined by either a dominator or postdominator node. can be factored into a single edge
-mutable struct FactorableSubgraph{T<:Integer, S<:AbstractFactorableSubgraph}
+mutable struct FactorableSubgraph{T <: Integer, S <: AbstractFactorableSubgraph}
     subgraph_value::SymbolicT
     top_vertex::T
     bott_vertex::T
@@ -792,16 +806,16 @@ mutable struct FactorableSubgraph{T<:Integer, S<:AbstractFactorableSubgraph}
     dg::DerivativeGraph{T}
     times_used::Int
 
-    function FactorableSubgraph{T, DominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::BitVector, reachable_roots::BitVector, dominance_mask::BitVector, dg::DerivativeGraph{T}) where {T<:Integer}
-        new{T, DominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, OrderedCollections.OrderedSet{Edge{T}}(), dg, sum(dominance_mask)*sum(reachable_vars))
+    function FactorableSubgraph{T, DominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::BitVector, reachable_roots::BitVector, dominance_mask::BitVector, dg::DerivativeGraph{T}) where {T <: Integer}
+        return new{T, DominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, OrderedCollections.OrderedSet{Edge{T}}(), dg, sum(dominance_mask) * sum(reachable_vars))
     end
 
-    function FactorableSubgraph{T, PostDominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::BitVector, reachable_roots::BitVector, dominance_mask::BitVector, dg::DerivativeGraph{T}) where {T<:Integer}
-        new{T, PostDominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, OrderedCollections.OrderedSet{Edge{T}}(), dg, sum(dominance_mask)*sum(reachable_roots))
+    function FactorableSubgraph{T, PostDominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::BitVector, reachable_roots::BitVector, dominance_mask::BitVector, dg::DerivativeGraph{T}) where {T <: Integer}
+        return new{T, PostDominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, OrderedCollections.OrderedSet{Edge{T}}(), dg, sum(dominance_mask) * sum(reachable_roots))
     end
 end
 
-Base.show(io::IO, sub::FactorableSubgraph{T,S}) where {T,S} = print(io, "$S($(sub.top_vertex), $(sub.bott_vertex))")
+Base.show(io::IO, sub::FactorableSubgraph{T, S}) where {T, S} = print(io, "$S($(sub.top_vertex), $(sub.bott_vertex))")
 
 Base.:(==)(::FactorableSubgraph{T, DominatorSubgraph}, ::FactorableSubgraph{T, PostDominatorSubgraph}) where {T} = false
 Base.:(==)(::FactorableSubgraph{T, PostDominatorSubgraph}, ::FactorableSubgraph{T, DominatorSubgraph}) where {T} = false
@@ -864,8 +878,10 @@ subgraph_edges(sub::FactorableSubgraph) = sub.edges
 
 # all nodes reachable from `start` along edges accepted by `follow` (in-subgraph
 # edges by default); `forward` chooses the factor-base-to-factor-node direction
-function _subgraph_reachable(dg::DerivativeGraph{T}, sub::FactorableSubgraph, start::T,
-                             forward::Bool, follow::F = test_edge) where {T, F}
+function _subgraph_reachable(
+        dg::DerivativeGraph{T}, sub::FactorableSubgraph, start::T,
+        forward::Bool, follow::F = test_edge
+    ) where {T, F}
     seen = _seen_buf!(dg.scratch.seen[forward ? 1 : 2], length(dg.symbols))
     seen[start] = true
     stack = empty!(dg.scratch.stack)
@@ -888,14 +904,15 @@ end
 # FastDifferentiation's `_evaluate_branching_subgraph`). Terms are collected per
 # node and summed once with `add_worker` rather than building an intermediate
 # `Add` per contributing edge.
-function _vertex_sum!(dg::DerivativeGraph{T}, sub::FactorableSubgraph, sum::SymbolicT, node::T, counts::Dict{T,T}, vertex_terms::Dict{T,Vector{SymbolicT}}) where {T}
-    push!(get!(()->SymbolicT[], vertex_terms, node), sum)
+function _vertex_sum!(dg::DerivativeGraph{T}, sub::FactorableSubgraph, sum::SymbolicT, node::T, counts::Dict{T, T}, vertex_terms::Dict{T, Vector{SymbolicT}}) where {T}
+    push!(get!(() -> SymbolicT[], vertex_terms, node), sum)
     (counts[node] -= 1) == 0 || return
     total = SymbolicUtils.add_worker(VartypeT, vertex_terms[node])
     for e in forward_edges(dg, sub, node)
         e in sub.edges || continue
         _vertex_sum!(dg, sub, total * e.edge_value, forward_vertex(sub, e), counts, vertex_terms)
     end
+    return
 end
 
 # NOT called in the constructor of `FactorableSubgraph`. Instead, delayed until right before factoring to account for changes to the `DerivativeGraph` from previous factoring
@@ -940,11 +957,13 @@ root/var. When supplied (and reused across repeated calls, e.g. from `factor_sub
 dominators are only recomputed if `dg.dirty_roots`/`dg.dirty_vars` marks it as changed since it was last
 cached
 """
-function get_factorable_subgraphs(dg::DerivativeGraph{T};
-        dom_cache::Dict{Int, Vector{Union{Nothing,T}}}=Dict{Int, Vector{Union{Nothing,T}}}(),
-        pdom_cache::Dict{Int, Vector{Union{Nothing,T}}}=Dict{Int, Vector{Union{Nothing,T}}}()) where {T}
+function get_factorable_subgraphs(
+        dg::DerivativeGraph{T};
+        dom_cache::Dict{Int, Vector{Union{Nothing, T}}} = Dict{Int, Vector{Union{Nothing, T}}}(),
+        pdom_cache::Dict{Int, Vector{Union{Nothing, T}}} = Dict{Int, Vector{Union{Nothing, T}}}()
+    ) where {T}
     subs = DataStructures.BinaryHeap{Union{FactorableSubgraph{T, DominatorSubgraph}, FactorableSubgraph{T, PostDominatorSubgraph}}, FactorOrder}()
-    dom_pairs = Dict{Tuple{T,T}, BitVector}() # maps (dominated, dominating) pairs to the bitmask of all roots that reach the pair
+    dom_pairs = Dict{Tuple{T, T}, BitVector}() # maps (dominated, dominating) pairs to the bitmask of all roots that reach the pair
     for root in keys(dg.root_idx_to_postorder)
         # only recompute doms if root is dirty
         (dg.dirty_roots[root] || !haskey(dom_cache, root)) && (dom_cache[root] = get_dominators(dg, root))
@@ -1219,11 +1238,11 @@ end
 # recomputed after a full drain that made progress, to pick up candidates created or
 # resurrected by earlier factorings.
 function factor_subgraphs!(dg::DerivativeGraph{T}) where {T}
-    dom_cache = Dict{Int, Vector{Union{Nothing,T}}}()
-    pdom_cache = Dict{Int, Vector{Union{Nothing,T}}}()
+    dom_cache = Dict{Int, Vector{Union{Nothing, T}}}()
+    pdom_cache = Dict{Int, Vector{Union{Nothing, T}}}()
     subs = get_factorable_subgraphs(dg; dom_cache, pdom_cache)
-    rejected = Set{Tuple{T,T,DataType,BitVector}}()
-    factored = Set{Tuple{T,T,DataType,BitVector}}()
+    rejected = Set{Tuple{T, T, DataType, BitVector}}()
+    factored = Set{Tuple{T, T, DataType, BitVector}}()
 
     while !isempty(subs)
         made_progress = false
@@ -1246,10 +1265,11 @@ function factor_subgraphs!(dg::DerivativeGraph{T}) where {T}
         made_progress || break
         subs = get_factorable_subgraphs(dg; dom_cache, pdom_cache)
     end
+    return
 end
 
 # evaluate the derivative of root w.r.t. var using a fully factored DerivativeGraph
-function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Vector{Dict{Edge{T},SymbolicT}}) where {T}
+function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Vector{Dict{Edge{T}, SymbolicT}}) where {T}
     haskey(dg.root_idx_to_postorder, root) || return COMMON_ZERO
     haskey(dg.var_idx_to_postorder, var) || return COMMON_ZERO
     root_postorder = dg.root_idx_to_postorder[root]
@@ -1267,7 +1287,7 @@ function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cach
     return isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)
 end
 
-function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Vector{Dict{Edge{T},SymbolicT}}) where {T}
+function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Vector{Dict{Edge{T}, SymbolicT}}) where {T}
     edge.bott_vertex == dg.var_idx_to_postorder[var] && return edge.edge_value # reached var
     # `cache[var]` is keyed by edge only, not (root, edge): an edge reachable
     # from several roots computes its downward path-sum once and shares it.
@@ -1309,7 +1329,7 @@ end
 function _strip_ifelse_guard(ex)
     g = _ifelse_guard(ex)
     g === nothing || return (g..., COMMON_ONE)
-    @match ex begin
+    return @match ex begin
         BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.MUL end => begin
             for k in keys(dict)
                 g = _ifelse_guard(k)
@@ -1342,7 +1362,7 @@ function _fold_ifelse_guards(ex)
         folded = _fold_ifelse_guards(rest)
         return is_then ? f(c, folded, COMMON_ZERO) : f(c, COMMON_ZERO, folded)
     end
-    @match ex begin
+    return @match ex begin
         BSImpl.AddMul(; coeff, dict, variant) => begin
             newdict = empty(dict)
             changed = false
@@ -1449,7 +1469,7 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
 
     result = Matrix{SymbolicT}(undef, length(unique_roots), length(unique_vars))
     idx_type = keytype(dg.child_edges)
-    cache = [Dict{Edge{idx_type},SymbolicT}() for _ in eachindex(unique_vars)]
+    cache = [Dict{Edge{idx_type}, SymbolicT}() for _ in eachindex(unique_vars)]
 
     has_ifelse = any(dg.symbols) do s
         iscall(s) || return false
@@ -1491,5 +1511,5 @@ Wrapper for R1->R1 case of `dstar_jacobian`. See [`dstar_jacobian`](@ref) for mo
 - `simplify::Bool=false`: Whether to simplify the resulting expression using
     [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
 """
-dstar_derivative(root::Union{Real,SymbolicT}, var::Union{Num,SymbolicT}; simplify::Bool = false) =
+dstar_derivative(root::Union{Real, SymbolicT}, var::Union{Num, SymbolicT}; simplify::Bool = false) =
     Num(only(dstar_jacobian(unwrap.([root]), unwrap.([var]); simplify)))
