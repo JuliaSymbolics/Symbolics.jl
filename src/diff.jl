@@ -1369,12 +1369,29 @@ function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Boo
     hessian_sparsity(expr, vars, full=full)
 end
 
+_occurs_any(ex, vars) = ex in vars || (iscall(ex) && any(a -> _occurs_any(a, vars), arguments(ex)))
+
+# `max(a, b) == b + max(a - b, 0)`, so if `a - b` is free of `vars` then only `b` matters.
+# This needs the operands, which the linearity propagator no longer has.
+function _separate_extrema(ex, vars)
+    function rule(x)
+        iscall(x) && (operation(x) === max || operation(x) === min) &&
+            length(arguments(x)) == 2 || return x
+        a, b = arguments(x)
+        symtype(a) <: Real && symtype(b) <: Real || return x
+        d = simplify_fractions(expand(a - b))
+        return _occurs_any(d, vars) ? x : b + operation(x)(d, 0)
+    end
+    return Postwalk(rule)(ex)
+end
+
 """
 $(SIGNATURES)
 
 Check if an expression is affine with respect to a list of variable expressions.
 """
 function isaffine(ex, u)
+    ex = _separate_extrema(ex isa Num ? value(ex) : ex, Set(map(value, u)))
     isempty(hessian_sparsity(ex, u; linearity_propagator = affine_linearity_propagator).nzval)
 end
 
