@@ -6,6 +6,10 @@ using ForwardDiff.DiffRules
 using ForwardDiff: value, Dual, partials
 using Symbolics
 
+function Symbolics._unordered_before_promotion(d::Dual, other::Real)
+    return !(other isa Dual) && isunordered(value(d))
+end
+
 # The method generation in this file have been adapted from
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/v0.10.36/src/dual.jl
 
@@ -121,6 +125,9 @@ for pred in [:isequal, :(==)]
         )
     end
 end
+
+Base.floor(d::Dual{T, Num}) where {T} = floor(value(d))
+Base.ceil(d::Dual{T, Num}) where {T} = ceil(value(d))
 
 ###################################
 # General Mathematical Operations #
