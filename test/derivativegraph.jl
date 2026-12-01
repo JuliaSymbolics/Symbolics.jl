@@ -181,7 +181,8 @@ end
     @test isequal(dstar_derivative(w(x, y), x), Symbolics.derivative(w(x, y), x))
     @test isequal(dstar_derivative(w(x, y), t), Symbolics.derivative(w(x, y), t))
     @test isequal(dstar_derivative(w(x, x), x), Symbolics.derivative(w(x, x), x))
-    @test isequal(dstar_derivative(w(x, x), t), Symbolics.derivative(w(x, x), t))
+    # `D_x(w(x, x))` covers both positions; `derivative` counts it once each
+    @test isequal(dstar_derivative(w(x, x), t), Differential(x)(w(x, x)) * Differential(t)(x))
     # diff.jl chain-rule testset: Dt(f(y(t))) = Dt(y) * Dy(f) — nested calls
     # need a separately-declared callable since `x` is bound to the `x(t)` term
     @variables f(..)
@@ -334,6 +335,11 @@ eval_subs(ex, subs) = eval(Symbolics.toexpr(substitute(Symbolics.unwrap(ex), sub
     # the condition must stay a genuine select: with a branch whose derivative
     # is Inf at the boundary, the guard multiplying the path product would
     # poison the result (`0*Inf` = NaN where the select gives 0)
+    # the branch guards are local to D*; `ifelse` has no registered public rule
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching), i in 2:3
+        term = Symbolics.unwrap(op(x > 0, x, y))
+        @test Symbolics.derivative_idx(term, i) === nothing
+    end
     d = dstar_derivative(ifelse(x > 0, x^-1, y), x)
     @test isequal(d, ifelse(x > 0, -1 / x^2, 0))
     @test eval_subs(d, Dict(x => 0.0, y => 0.7)) == 0
@@ -373,58 +379,33 @@ end
 @test isequal(dstar_jacobian(z,z), jacobian(z,z))
 @test isequal(dstar_jacobian(2z, z), jacobian(2z, z))
 
-# based on use in FastDifferentiation.jl and the D* paper for testing
-function spherical_harmonics(max_l::Integer, x, y, z)
-    Pc = Dict{Tuple{Int,Int}, Any}()
-    Cc = Dict{Int, Any}()
-    Sc = Dict{Int, Any}()
+include(joinpath(@__DIR__, "..", "benchmark", "spherical_harmonics.jl"))
 
-    function P(l, m)
-        get!(Pc, (l, m)) do
-            if l == 0 && m == 0
-                1.0
-            elseif l == m
-                (1 - 2m) * P(m - 1, m - 1)
-            elseif l == m + 1
-                (2m + 1) * z * P(m, m)
-            else
-                ((2l - 1) / (l - m)) * z * P(l - 1, m) - ((l + m - 1) / (l - m)) * P(l - 2, m)
-            end
-        end
-    end
-
-    function C(m)
-        get!(Cc, m) do
-            m == 0 ? 1 : x * S(m - 1) + y * C(m - 1)
-        end
-    end
-
-    function S(m)
-        get!(Sc, m) do
-            m == 0 ? 0 : x * C(m - 1) - y * S(m - 1)
-        end
-    end
-
-    factorial_approx(n) = sqrt(2π * n) * (n / ℯ * sqrt(n * sinh(1 / n) + 1 / (810 * n^6)))^n
-    N(l, m) = m == 0 ? sqrt(2l + 1 / (4π)) : sqrt((2l + 1) / 2π * factorial_approx(l - m) / factorial_approx(l + m))
-    Y(l, m) = m < 0 ? N(l, -m) * P(l, -m) * S(-m) : N(l, m) * P(l, m) * C(m)
-
-    return Num[Num(Y(l, m)) for l in 0:max_l-1 for m in -l:l]
+@testset "spherical harmonics fixture" begin
+    @variables hx hy hz
+    Y = spherical_harmonics(4, hx, hy, hz)
+    at = Dict(hx => 0.3, hy => 0.5, hz => 0.7)
+    value_at(ex) = Float64(Symbolics.value(substitute(ex, at; fold = Val(true))))
+    index(l, m) = l^2 + l + m + 1
+    @test value_at(Y[index(1, 0)]) ≈ sqrt(3 / (4π)) * 0.7
+    @test value_at(Y[index(1, -1)]) ≈ -sqrt(3 / (4π)) * 0.3
+    @test value_at(Y[index(1, 1)]) ≈ -sqrt(3 / (4π)) * 0.5
+    @test value_at(Y[index(3, -2)]) ≈ sqrt(105 / π) / 2 * 0.3 * 0.5 * 0.7
 end
 
 @variables sx sy sz
 sh_vars = [sx, sy, sz]
 
 # max_l=4 -> 16 expressions
-sh4 = spherical_harmonics(4, sx, sy, sz)
+sh4 = Num.(spherical_harmonics(4, sx, sy, sz))
 @test isequal(dstar_jacobian(sh4, sh_vars), jacobian(sh4, sh_vars))
 
 # max_l=5 -> 25 expressions
 # (more dominator/postdominator sharing than max_l=4 exercises).
-sh5 = spherical_harmonics(5, sx, sy, sz)
-@test isequal(dstar_jacobian(sh5, sh_vars), jacobian(sh5, sh_vars))
+sh5 = Num.(spherical_harmonics(5, sx, sy, sz))
+@test isequal(expand.(dstar_jacobian(sh5, sh_vars)), expand.(jacobian(sh5, sh_vars)))
 
-sh13 = spherical_harmonics(13, sx, sy, sz)
+sh13 = Num.(spherical_harmonics(13, sx, sy, sz))
 # large enough that dstar_jacobian and jacobian accumulate floating point errors, so sub in vars and use isapprox
 let
     dj = dstar_jacobian(sh13, sh_vars)
@@ -435,49 +416,125 @@ let
     @test isapprox(Float64.(dvals), Float64.(jvals); rtol=1e-8)
 end
 
-# Random-DAG fuzzing: random expression trees with shared subexpressions and
-# occasional duplicate arguments/roots/vars, compared against jacobian numerically
+# Random-DAG fuzzing against `jacobian` in exact rational arithmetic. Divisors
+# are `1 + b^2`, so every case is finite.
 @testset "fuzz" begin
     using Random
     Random.seed!(7)
     @variables fx fy fz
-    fsubs = Dict(fx => 2.3, fy => 0.7, fz => 1.1)
+    fsubs = Dict(fx => big(23) // 10, fy => big(7) // 10, fz => big(11) // 10)
+    exact(m) = Symbolics.value.(substitute.(m, (fsubs,); fold = Val(true)))
 
     function rand_expr(depth, pool)
         depth <= 0 && return rand(vcat([fx, fy, fz], pool))
         a = rand_expr(depth - 1, pool)
         b = rand_expr(depth - 1, pool)
         rand() < 0.3 && (b = a) # duplicate arguments exercise identical-child edges
-        rand([+, -, *, /])(a, b)
+        op = rand([+, -, *, /])
+        op === (/) ? a / (1 + b^2) : op(a, b)
     end
-    # expression construction itself can throw (e.g. Num integer-division edge
-    # cases); fall back to a variable
-    safe_expr(d, p) = try rand_expr(d, p) catch; fx end
 
-    evaluated = 0
     for _ in 1:50
-        pool = [safe_expr(rand(1:2), Num[]) for _ in 1:rand(1:3)]
-        roots = [safe_expr(rand(2:4), pool) for _ in 1:rand(1:3)]
+        pool = [rand_expr(rand(1:2), Num[]) for _ in 1:rand(1:3)]
+        roots = [rand_expr(rand(2:4), pool) for _ in 1:rand(1:3)]
         rand() < 0.4 && length(roots) > 1 && push!(roots, rand(roots))
         vars = [fx, fy, fz]
         rand() < 0.3 && (vars = [vars; rand(vars)])
 
-        j = try
-            jacobian(roots, vars)
-        catch
-            continue
-        end
-        dj = dstar_jacobian(roots, vars)
-        @test size(dj) == size(j)
-
-        jvals = Float64.(Symbolics.value.(substitute.(j, (fsubs,); fold = Val(true))))
-        dvals = Float64.(Symbolics.value.(substitute.(dj, (fsubs,); fold = Val(true))))
-        all(isfinite, jvals) && all(isfinite, dvals) || continue
-        evaluated += 1
-        # atol covers entries that are exact-zero analytically but leave
-        # ~1e-17 cancellation noise in either backend
-        @test isapprox(dvals, jvals; rtol = 1e-6, atol = 1e-12)
+        jvals = exact(jacobian(roots, vars))
+        dvals = exact(dstar_jacobian(roots, vars))
+        @test all(v -> v isa Union{Integer, Rational} && isfinite(v), dvals)
+        @test dvals == jvals
     end
-    # guard against the generator producing nothing usable
-    @test evaluated > 20
+end
+
+# An earlier factoring can leave a path segment of a later subgraph carrying only
+# some of its (root, var) pairs
+@testset "partially covered subgraphs" begin
+    @variables x y z
+    at = Dict(x => big(23) // 10, y => big(7) // 10, z => big(11) // 10)
+    exact(m) = Symbolics.value.(substitute.(m, (at,); fold = Val(true)))
+    p = x + z
+    q = 2x + z
+    r = x * y + x * z + z
+    for roots in ([q * p * (q * p + p * y * z)], [r * x * z + y * x, r * x * z])
+        @test exact(dstar_jacobian(roots, [x, y, z])) == exact(jacobian(roots, [x, y, z]))
+    end
+end
+
+@testset "numeric literal roots" begin
+    @variables x
+    for vars in ([x], [Symbolics.unwrap(x)])
+        J = dstar_jacobian(Any[0.25, x, x^2], vars)
+        @test isequal(Symbolics.unwrap.(J), Symbolics.unwrap.(Num[0; 1; 2x;;]))
+    end
+    @test isequal(dstar_derivative(3, x), Num(0))
+end
+
+@testset "requested expressions that expand" begin
+    @variables x v[1:2] a
+    n = norm(v)
+    vc = collect(v)
+    grad = [Symbolics.derivative(n, vi) for vi in vc]
+    J = dstar_jacobian([n, n^2], [n; vc[1]; vc[2]])
+    @test isequal(J[:, 1], [Num(1), 2n])
+    @test isequal(J[1, 2:3], grad)
+    @test isequal(J[2, 2:3], 2n .* grad)
+    @test isequal(dstar_derivative(n, n), Num(1))
+    @test isequal(dstar_derivative(n^2, n), 2n)
+
+    e = Differential(x)(x^2)
+    J = dstar_jacobian([e, e^2], [e, x])
+    @test isequal(J[:, 1], [Num(1), 2Num(e)])
+    @test isequal(expand_derivatives.(J[:, 2]), [Num(2), 8x])
+
+    s = sum(abs2, v .- a)
+    J = dstar_jacobian([s^2], [s, a])
+    @test isequal(J[1, 1], 2Num(s))
+    at = Dict(vc[1] => 2, vc[2] => 3, a => 5)
+    value_at(ex) = Symbolics.value(substitute(Symbolics.scalarize(ex), at; fold = Val(true)))
+    @test value_at(J[1, 2]) == value_at(Symbolics.derivative(s^2, a))
+end
+
+struct DGScaledSquare
+    a::Float64
+end
+(s::DGScaledSquare)(x) = s.a * x^2
+dg_dscaledsquare(s::DGScaledSquare, x) = 2 * s.a * x
+@register_symbolic dg_dscaledsquare(s::DGScaledSquare, x)
+@register_derivative (s::Symbolics.SymbolicCallable{<:DGScaledSquare})(x) 1 dg_dscaledsquare(s.f, x)
+
+struct DGProduct end
+(::DGProduct)(x, y) = x * y
+dg_dproduct1(s::DGProduct, x, y) = y
+dg_dproduct2(s::DGProduct, x, y) = x
+@register_symbolic dg_dproduct1(s::DGProduct, x, y)
+@register_symbolic dg_dproduct2(s::DGProduct, x, y)
+@register_derivative (s::Symbolics.SymbolicCallable{<:DGProduct})(x, y) 1 dg_dproduct1(s.f, x, y)
+@register_derivative (s::Symbolics.SymbolicCallable{<:DGProduct})(x, y) 2 dg_dproduct2(s.f, x, y)
+
+@testset "called symbolic functions" begin
+    @variables x (f::DGScaledSquare)(..) (g::DGProduct)(..) h(..)
+    fs, gs = Symbolics.unwrap(f), Symbolics.unwrap(g)
+
+    df = build_function(dstar_derivative(f(x), x), fs, x; expression = Val{false})
+    @test df(DGScaledSquare(3.0), 2.0) == 12.0
+
+    dg = dstar_derivative(g(x, x), x)
+    @test isequal(dg, dg_dproduct1(gs, x, x) + dg_dproduct2(gs, x, x))
+    @test build_function(dg, gs, x; expression = Val{false})(DGProduct(), 3.0) == 6.0
+
+    u = x^2
+    expected = 2x * Differential(u)(h(u, u))
+    @test isequal(dstar_derivative(h(u, u), x), expected)
+    @test isequal(dstar_jacobian([h(u, u)], [x, u])[1, 1], expected)
+end
+
+@testset "mask subset" begin
+    for n in (0, 1, 64, 65)
+        a = BitVector(isodd.(1:n))
+        for b in (trues(n), falses(n), copy(a), .!a, BitVector((1:n) .!= n))
+            @test Symbolics._mask_subset(a, b) == all(b[a])
+        end
+    end
 end
