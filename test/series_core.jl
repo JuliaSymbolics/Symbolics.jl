@@ -8,9 +8,11 @@ using Test
 @variables a b
 
 # build a series from `exponent => coefficient` pairs, truncated at `order`
-_truncated_series(pairs, order) = TruncatedSeries(
-    _ts_clean(Dict(Rational{Int}(e) => c for (e, c) in pairs), Rational{Int}(order)),
-    Rational{Int}(order))
+function _truncated_series(pairs, order)
+    TruncatedSeries(
+        _ts_clean(Dict(Rational{Int}(e) => c for (e, c) in pairs), Rational{Int}(order)),
+        Rational{Int}(order))
+end
 
 # tolerant zero check for symbolic cancellation
 _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)

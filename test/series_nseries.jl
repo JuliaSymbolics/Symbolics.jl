@@ -16,8 +16,8 @@ nc(expr, e, order) = value(_series_coeff_at(_nseries(expr, x, order), Rational{I
 # compare _nseries coeffs 0..hi against taylor_coeff
 function matches_taylor(expr, hi)
     s = _nseries(expr, x, hi + 1)
-    tc = Symbolics.taylor_coeff(expr, x, 0:hi; rationalize=true)
-    all(isequal(value(_series_coeff_at(s, k)), value(tc[k+1])) for k in 0:hi)
+    tc = Symbolics.taylor_coeff(expr, x, 0:hi; rationalize = true)
+    all(isequal(value(_series_coeff_at(s, k)), value(tc[k + 1])) for k in 0:hi)
 end
 
 @testset "_nseries series expansion" begin
@@ -194,7 +194,8 @@ end
         @test nc(sinh(sqrt(x)), 1//2, 2) == 1 && nc(sinh(sqrt(x)), 3//2, 2) == 1//6
         s = _nseries(atan(1 + sqrt(x)), x, 2)   # atan(1) + x^(1/2)/2 - x/4 + x^(3/2)/12
         @test isequal(value(_series_coeff_at(s, 0)), value(atan(Num(1))))
-        @test [value(_series_coeff_at(s, e)) for e in (1//2, 1, 3//2)] == [1//2, -1//4, 1//12]
+        @test [value(_series_coeff_at(s, e)) for e in (1//2, 1, 3//2)] ==
+              [1//2, -1//4, 1//12]
         @test nc(tanh(x^2), 6, 7) == -1//3
         @test nc(asin(x/2), 3, 4) == 1//48
         @test matches_taylor(tan(x), 6) && matches_taylor(atan(x), 6)
@@ -215,7 +216,8 @@ end
         @test_throws ArgumentError _nseries(abs(x), x, 2)        # kink
         @test_throws ArgumentError _nseries(sign(x), x, 2)       # jump
         @test nc(abs(1 + x), 1, 3) == 1                          # smooth away from the kink
-        for f in (floor(1 + x), ceil(1 + x), max(x, -x), sqrt(-1 + x), sqrt(-2x), log(-1 + x))
+        for f in (floor(1 + x), ceil(1 + x), max(x, -x), sqrt(-1 + x), sqrt(-2x), log(-1 +
+                                                                                      x))
             @test_throws ArgumentError _nseries(f, x, 2)         # jump, kink, or not real
         end
         @test nc(max(x, 1 + x), 0, 2) == 1
@@ -263,7 +265,8 @@ end
     end
 
     @testset "fractional power truncated below its leading term" begin
-        for (f, o) in ((sqrt(sin(x)), 0//1), (sqrt(sin(x)), 1//2), (x^(1//3), 1//3), (sin(x)^(-1//2), -1//1))
+        for (f, o) in ((sqrt(sin(x)), 0//1), (sqrt(sin(x)), 1//2), (x^(1//3), 1//3), (
+            sin(x)^(-1//2), -1//1))
             s = _nseries(f, x, o)
             @test s.order == o && isempty(s)
         end
@@ -279,49 +282,61 @@ end
         @test Symbolics._pow_const(big(3)^90, 1//3) == big(3)^30
         @test_throws ArgumentError Symbolics._pow_const(-8, 1//3)  # principal root is complex
         m = Int64(10)^10                                         # Int64 also on 32-bit systems
-        @test nc(sqrt(1//m + m*x), 0, 2) == 1//100000 && nc(sqrt(1//m + m*x), 1, 2) == 500000000000000
-        @test Symbolics._iroot(big(3)^700, 7) == big(3)^100 && Symbolics._iroot(big(10)^1000 + 1, 2) === nothing
+        @test nc(sqrt(1//m + m*x), 0, 2) == 1//100000 &&
+              nc(sqrt(1//m + m*x), 1, 2) == 500000000000000
+        @test Symbolics._iroot(big(3)^700, 7) == big(3)^100 &&
+              Symbolics._iroot(big(10)^1000 + 1, 2) === nothing
     end
 
     @testset "pole rewrites and real roots at a zero of the argument" begin
         # SymPy: cot = 1/x - x/3 - x^3/45, csc = 1/x + x/6 + 7x^3/360, coth/csch alternate
         for (f, c) in ((cot(x), (1, -1//3, -1//45)), (csc(x), (1, 1//6, 7//360)),
-                       (coth(x), (1, 1//3, -1//45)), (csch(x), (1, -1//6, 7//360)))
+            (coth(x), (1, 1//3, -1//45)), (csch(x), (1, -1//6, 7//360)))
             @test (nc(f, -1, 4), nc(f, 1, 4), nc(f, 3, 4)) == c
         end
         @test nc(cot(2x), -1, 2) == 1//2 && nc(cot(2x), 1, 2) == -2//3
         @test nc(csc(sin(x)), 1, 2) == 1//3
         @test nc(cot(x)^2, 0, 1) == -2//3
         @test string(nc(cot(1 + x), 0, 2)) == "cot(1)"         # unchanged at a nonzero point
-        @test string(expand_series(cbrt(-x + x^2), x, 2)) == "-x^(1//3) + (1//3)*x^(4//3) + O(x^2)"
+        @test string(expand_series(cbrt(-x + x^2), x, 2)) ==
+              "-x^(1//3) + (1//3)*x^(4//3) + O(x^2)"
         @test nc(cbrt(sin(x)), 7//3, 3) == -1//18
         @test nc(cbrt(1/x), -1//3, 2) == 1
         @test nc(cbrt(-8 + x), 0, 2) == -2
         @test_throws ArgumentError expand_series(cot(1/x), x, 2)
         # about π (SymPy): poles of 1/sin, csc and cot, and exact sin, tan, sec
         P = Symbolics.pi
-        @test string(expand_series(sin(x), x, 4; x0 = P)) == "-(x - π) + (1//6)*(x - π)^3 + O((x - π)^4)"
-        @test string(expand_series(1/sin(x), x, 2; x0 = P)) == "-(x - π)^-1 + (-1//6)*(x - π) + O((x - π)^2)"
-        @test string(expand_series(csc(x), x, 2; x0 = P)) == string(expand_series(1/sin(x), x, 2; x0 = P))
-        @test string(expand_series(cot(x), x, 2; x0 = P)) == "(x - π)^-1 + (-1//3)*(x - π) + O((x - π)^2)"
-        @test string(expand_series(tan(x), x, 4; x0 = P)) == "(x - π) + (1//3)*(x - π)^3 + O((x - π)^4)"
-        @test string(expand_series(sec(x), x, 3; x0 = P)) == "-1 + (-1//2)*(x - π)^2 + O((x - π)^3)"
+        @test string(expand_series(sin(x), x, 4; x0 = P)) ==
+              "-(x - π) + (1//6)*(x - π)^3 + O((x - π)^4)"
+        @test string(expand_series(1/sin(x), x, 2; x0 = P)) ==
+              "-(x - π)^-1 + (-1//6)*(x - π) + O((x - π)^2)"
+        @test string(expand_series(csc(x), x, 2; x0 = P)) ==
+              string(expand_series(1/sin(x), x, 2; x0 = P))
+        @test string(expand_series(cot(x), x, 2; x0 = P)) ==
+              "(x - π)^-1 + (-1//3)*(x - π) + O((x - π)^2)"
+        @test string(expand_series(tan(x), x, 4; x0 = P)) ==
+              "(x - π) + (1//3)*(x - π)^3 + O((x - π)^4)"
+        @test string(expand_series(sec(x), x, 3; x0 = P)) ==
+              "-1 + (-1//2)*(x - π)^2 + O((x - π)^3)"
         @test nc(cot(0.5x), -1, 2) == 2.0 && nc(cot(0.5x), 1, 2) ≈ -1/6
         # exact multiples of π/2: coefficients of (x - x0)^-1, 1, (x - x0) (SymPy)
         Psym = Num(P)                                          # `2P` and `P/2` stay exact
         for (f, x0, c) in ((1/sin(x), 2Psym, (1, 0, 1//6)), (tan(x), Psym/2, (-1, 0, 1//3)),
-                           (sec(x), Psym/2, (-1, 0, -1//6)), (cot(x), 3Psym/2, (0, 0, -1)))
+            (sec(x), Psym/2, (-1, 0, -1//6)), (cot(x), 3Psym/2, (0, 0, -1)))
             s = expand_series(f, x, 2; x0)
             @test Tuple(value(_series_coeff_at(s, e)) for e in -1:1) == c
         end
-        @test expand_series(sin(x), x, 3; x0 = Psym/2).coeffs == Dict(0//1 => 1, 2//1 => -1//2)
+        @test expand_series(sin(x), x, 3; x0 = Psym/2).coeffs ==
+              Dict(0//1 => 1, 2//1 => -1//2)
     end
 
     @testset "Float inputs (SymPy / Mathematica values)" begin
         isf(c) = value(c) isa Float64
-        @test nc(exp(0.1x), 1, 3) ≈ 0.1 && nc(exp(0.1x), 2, 3) ≈ 0.005 && isf(nc(exp(0.1x), 2, 3))
+        @test nc(exp(0.1x), 1, 3) ≈ 0.1 && nc(exp(0.1x), 2, 3) ≈ 0.005 &&
+              isf(nc(exp(0.1x), 2, 3))
         @test nc(sin(x) + 0.5x, 1, 4) == 1.5 && nc(sin(x) + 0.5x, 3, 4) == -1//6
-        @test nc(sqrt(2.0 + x), 0, 2) ≈ sqrt(2.0) && nc(sqrt(2.0 + x), 1, 2) ≈ 0.3535533905932738
+        @test nc(sqrt(2.0 + x), 0, 2) ≈ sqrt(2.0) &&
+              nc(sqrt(2.0 + x), 1, 2) ≈ 0.3535533905932738
         @test nc(log(1.5 + x), 0, 2) ≈ log(1.5) && nc(1/(2.0 + x), 2, 3) == 0.125
         @test nc(sin(0.5 + x), 2, 3) ≈ -0.2397127693021015
         @test nc(log(cos(0.5x)), 4, 5) ≈ -0.005208333333333334
@@ -329,14 +344,18 @@ end
         @test nc(1/(2.0 + sqrt(x)), 1//2, 2) == -0.25
         @test nc(1 + 0.5/x, -1, 3) == 0.5
         @test nc((1 + x)^0.5, 2, 3) == -0.125                  # float exponent, rationalized
-        @test nc(x^1.5, 3//2, 3) == 1 && nc(x^0.1, 1//10, 1) == 1 && nc(sqrt(x)^3.0, 3//2, 3) == 1
+        @test nc(x^1.5, 3//2, 3) == 1 && nc(x^0.1, 1//10, 1) == 1 &&
+              nc(sqrt(x)^3.0, 3//2, 3) == 1
         @test nc((-2.0 + x)^3.0, 1, 2) == 12
         @test string(expand_series(exp(x), x, 2; x0 = 0.5)) ==
               "1.6487212707001282 + 1.6487212707001282*(x - 0.5) + O((x - 0.5)^2)"
-        for (f, o) in ((exp(0.1x), 30), (0.5a*exp(x), 25), (exp(0.5a*x), 24), (x/sin(0.5x), 24))
+        for (f, o) in ((exp(0.1x), 30), (0.5a*exp(x), 25), (exp(0.5a*x), 24), (
+            x/sin(0.5x), 24))
             s = _nseries(f, x, o)                              # no BigFloat promotion
-            @test !any(c -> occursin("BigFloat", string(typeof(value(c)))) ||
-                            occursin(r"\d{25,}", string(c)), values(s.coeffs))
+            @test !any(
+                c -> occursin("BigFloat", string(typeof(value(c)))) ||
+                     occursin(r"\d{25,}", string(c)),
+                values(s.coeffs))
         end
         @test nc(Float32(0.5)*x + 1, 1, 2) === 0.5 && nc(big"0.5"*x, 1, 2) === 0.5
     end
@@ -358,8 +377,10 @@ end
         for op in (+, *)
             @test_throws ArgumentError op(expand_series(u1, u1, 2), expand_series(u2, u2, 2))
             s = op(expand_series(x, x, 2; x0 = 1), expand_series(x, x, 2; x0 = 1.0))
-            @test (_series_coeff_at(s, 0), _series_coeff_at(s, 1)) == (op === (+) ? (2, 2) : (1, 2))
+            @test (_series_coeff_at(s, 0), _series_coeff_at(s, 1)) ==
+                  (op === (+) ? (2, 2) : (1, 2))
         end
-        @test string(Symbolics._series_scale(2, expand_series(sin(t), t, 2))) == "2*t + O(t^2)"
+        @test string(Symbolics._series_scale(2, expand_series(sin(t), t, 2))) ==
+              "2*t + O(t^2)"
     end
 end
