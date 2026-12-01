@@ -117,6 +117,20 @@ function check_poly_inunivar(poly, var)
 end
 
 # converts everything to BIG
+"""
+    exact_div(x, y)
+
+Exact division that also accepts symbolic operands.
+
+`//` has no method for `BasicSymbolic`, so a parametric coefficient makes the
+closed-form root formulas in `univar.jl` throw a `MethodError`. Dividing two
+symbolic expressions is exact already, since it builds a `Div`, so this routes
+through `/` unless both operands are integers or rationals — where `/` would
+return a float and lose the exactness those formulas rely on.
+"""
+exact_div(x, y) = x / y
+exact_div(x::Union{Integer, Rational}, y::Union{Integer, Rational}) = x // y
+
 function bigify(n)
     n = value(n)
     if n isa Float64 || n isa Irrational
@@ -152,22 +166,11 @@ function bigify(n)
     return n
 end
 
-# SymbolicUtils restricts `//` to integer/rational symtypes, but for symbolic
-# arguments `//` builds the same `Div` as `/` anyway. Use `/` for symbolic
-# arguments and keep exact rational division for plain numbers.
-function sdiv(x, y)
-    x, y = unwrap(x), unwrap(y)
-    if x isa BasicSymbolic || y isa BasicSymbolic
-        return x / y
-    end
-    return x // y
-end
-
 function comp_rational(x, y)
     x, y = bigify(unwrap(x)), bigify(unwrap(y))
     if !(unwrap(x) isa AbstractFloat || x isa Complex) &&
        !(unwrap(y) isa AbstractFloat || y isa Complex)
-        r = sdiv(x, y)
+        r = x // y
         return r
     end
 

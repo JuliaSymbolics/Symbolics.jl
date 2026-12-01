@@ -388,13 +388,17 @@ end
 
 function _recursive_unwrap(val, ::Val{eval} = Val(false)) where {eval}
     if symbolic_type(val) == NotSymbolic() && val isa Union{AbstractArray, Tuple}
-        if parent(val) !== val && hasfield(typeof(val), :parent)
+        if val isa AbstractArray && parent(val) !== val && hasfield(typeof(val), :parent)
             return Setfield.@set val.parent = _recursive_unwrap(parent(val), Val{eval}())
         end
         return _recursive_unwrap.(val, Val{eval}())
     else
         return eval ? value(val) : unwrap(val)
     end
+end
+
+function _recursive_unwrap(val::NamedTuple, ::Val{eval} = Val(false)) where {eval}
+    return map(v -> _recursive_unwrap(v, Val{eval}()), val)
 end
 
 function _recursive_unwrap(val::StaticArraysCore.SizedVector, ::Val{eval} = Val(false)) where {eval}
@@ -615,7 +619,10 @@ end
     variable(name::Symbol, idx::Integer...; T=Real)
 
 Create a variable with the given name along with subscripted indices with the
-`symtype=T`. When `T=FnType`, it creates a symbolic function.
+`symtype=T`. When `T` is a fully parameterized `FnType` such as
+`FnType{Tuple, Real, Nothing}`, it creates a symbolic function. Incomplete
+forms (`FnType`, `FnType{Tuple, Real}`, ...) throw an `ArgumentError` asking
+for the fully parameterized type.
 
 ```jldoctest
 julia> Symbolics.variable(:x, 4, 2, 0)
@@ -627,10 +634,13 @@ x₄ˏ₂ˏ₀⋆
 
 Also see `variables`.
 """
-function variable(name, idx...; T=Real)
+function variable(name, idx...; T = Real)
     name_ij = Symbol(name, join(map_subscripts.(idx), "ˏ"))
+    if T isa UnionAll && T <: FnType
+        throw(ArgumentError("Symbolics.variable(:f; T = FnType) needs a fully parameterized FnType, e.g. FnType{Tuple, Real, Nothing} (what @variables f(..) uses)"))
+    end
     v = Sym{VartypeT}(name_ij; type = T)
-    wrap(setmetadata(v, VariableSource, (:variables, name_ij)))
+    return wrap(setmetadata(v, VariableSource, (:variables, name_ij)))
 end
 
 ##### Renaming #####
@@ -654,7 +664,7 @@ function renamed_metadata(metadata::Union{Nothing, SymbolicUtils.MetadataT}, nam
                 v = v::NTuple{2, Symbol}
                 v = (v[1], name)
             end
-            newmeta = Base.ImmutableDict{DataType, Any}(newmeta, k, v)
+            newmeta = Base.ImmutableDict(newmeta, k => v)
         end
         return newmeta
     end
