@@ -633,6 +633,57 @@ let
     @test !iszero(Symbolics.simplify(only(Symbolics.hessian(expr, [x]))))
 end
 
+@testset "Indexed array derivatives" begin
+    @variables c::Bool a b i::Int
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test isequal(Symbolics.derivative(op(c, [a^2, b], [b, a])[1], a), op(c, 2a, 0))
+    end
+    der = Symbolics.derivative(Arr([a^2, a * b])[i], a)
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2a)
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
+    @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
+
+    @variables x[1:2] y[1:2] xl::Float64 yl::Float64 d::Bool
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        for (idx, expected) in ((1, 1), (2, 0))
+            der = Symbolics.derivative(op(c, x, y)[idx], x[1])
+            @test isequal(substitute(der, Dict(c => true); fold = Val(true)), expected)
+            @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+        end
+        der = Symbolics.derivative(op(c, x, y)[1], y[1])
+        @test isequal(substitute(der, Dict(c => false); fold = Val(true)), 1)
+        der = Symbolics.derivative(op(c, op(d, x, y), y)[1], x[1])
+        @test isequal(substitute(der, Dict(c => true, d => true); fold = Val(true)), 1)
+        der = Symbolics.derivative(op(c, xl, yl), xl)
+        @test SymbolicUtils.symtype(unwrap(der)) === Float64
+        @test isequal(substitute(der, Dict(c => true); fold = Val(true)), 1)
+        @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+    end
+    der = Symbolics.derivative(Arr([x[1]^2, x[2]])[i], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test iszero(substitute(der, Dict(i => 2); fold = Val(true)))
+    # The same occurrence check applies to matrix literals and nested conditionals.
+    der = Symbolics.derivative(Arr([x[1]^2 x[2]; x[1] a])[i, 1], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+    der = Symbolics.derivative(ifelse(c, Arr([x[1]^2, x[2]]), y)[i], x[1])
+    @test isequal(substitute(der, Dict(c => true, i => 1, x[1] => 3); fold = Val(true)), 6)
+    @test iszero(substitute(der, Dict(c => false, i => 1, x[1] => 3); fold = Val(true)))
+end
+
+struct IndexedDerivativeRecord
+    value::Real
+end
+@symstruct IndexedDerivativeRecord
+
+@testset "Typed zero for indexed record literals" begin
+    @variables r::IndexedDerivativeRecord s::IndexedDerivativeRecord i::Int
+    arr = SymbolicUtils.Const{SymbolicUtils.SymReal}([unwrap(r), unwrap(s)])
+    der = expand_derivatives(Differential(i)(arr[unwrap(i)]))
+    @test SymbolicUtils.symtype(unwrap(der)) === IndexedDerivativeRecord
+    @test iszero(Symbolics.wrap(der).value)
+end
+
 @testset "`throw_no_derivative`" begin
     @variables t x(t) y::Bool z(..)
     D = Differential(t)
