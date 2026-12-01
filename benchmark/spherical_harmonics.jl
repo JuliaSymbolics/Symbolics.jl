@@ -1,7 +1,7 @@
 # real spherical harmonics Y(l, m) for l < max_l as polynomials on the unit sphere,
 # ordered by l then m — heavily shared structure, as used in the D* paper
 function spherical_harmonics(max_l::Integer, x, y, z)
-    Pc = Dict{Tuple{Int,Int}, Any}()
+    Pc = Dict{Tuple{Int, Int}, Any}()
     Cc = Dict{Int, Any}()
     Sc = Dict{Int, Any}()
     P(l, m) = get!(Pc, (l, m)) do
