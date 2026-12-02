@@ -666,6 +666,24 @@ end
     der = Symbolics.derivative(Arr([x[1]^2 x[2]; x[1] a])[i, 1], x[1])
     @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
     @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+    @test iszero(Symbolics.derivative(Arr([x[1]^2 x[2]^2; x[1] a])[i, 1], x[2]))
+    @test isequal(Symbolics.derivative(SymbolicUtils.term(getindex, unwrap(Arr([x[1]^2 x[2]; x[1] a])), 2, 1; type=Real), x[1]), 1)
+
+    literal = Arr([x[1]^2 no_der(x[1]); x[1] a])
+    der = Symbolics.derivative(literal[i, 1], x[1]; throw_no_derivative = true)
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+
+    # Exercise every placement of concrete and symbolic indices in three dimensions.
+    @variables j::Int k::Int
+    for mask in 0:7
+        idxs = ntuple(d -> iszero(mask & (1 << (d - 1))) ? (i, j, k)[d] : 1, 3)
+        entries = [all(d -> !(idxs[d] isa Integer) || I[d] == 1, 1:3) ?
+            x[1]^2 : no_der(x[1]) + x[2] for I in CartesianIndices((2, 2, 2))]
+        der = Symbolics.derivative(Arr(entries)[idxs...], x[1]; throw_no_derivative = true)
+        @test isequal(substitute(der, Dict(i => 2, j => 2, k => 2); fold = Val(true)), 2x[1])
+        @test iszero(Symbolics.derivative(Arr(entries)[idxs...], x[2]))
+    end
     der = Symbolics.derivative(ifelse(c, Arr([x[1]^2, x[2]]), y)[i], x[1])
     @test isequal(substitute(der, Dict(c => true, i => 1, x[1] => 3); fold = Val(true)), 6)
     @test iszero(substitute(der, Dict(c => false, i => 1, x[1] => 3); fold = Val(true)))
