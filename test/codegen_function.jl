@@ -22,6 +22,23 @@ ir = IRStructure{SymReal}()
     @test all(isnan, out)
 end
 
+@testset "codegen_function with a rank-three sparse reshape" begin
+    @variables a
+    rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)
+    oop, iip = Symbolics.codegen_function(IRStructure{SymReal}(), rhs, [[a]])
+    f, f! = eval(oop), eval(iip)
+
+    result = @invokelatest f([3.0])
+    @test size(result) == (2, 1, 2)
+    @test vec(collect(result)) == [3.0, 0.0, 0.0, 6.0]
+
+    storage = sparse([1, 2], [1, 2], fill(NaN, 2), 2, 2)
+    out = reshape(storage, size(rhs))
+    @invokelatest f!(out, [3.0])
+    @test vec(collect(out)) == [3.0, 0.0, 0.0, 6.0]
+    @test nnz(storage) == 2
+end
+
 @testset "Multiple arguments" begin
     h = [
         a + b + c1 + c2,

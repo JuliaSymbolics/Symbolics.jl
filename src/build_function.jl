@@ -686,12 +686,22 @@ function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, ski
     Let([Assignment(Symbol("%$out"), _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, skipzeros))], out, false)
 end
 
+function _sparse_output_entries(rhss)
+    nz = findnz(rhss isa AbstractSparseArray ? rhss : sparse(rhss))
+    return CartesianIndex.(nz[1:(end - 1)]...), nz[end]
+end
+
+function _sparse_output_entries(rhss::Base.ReshapedArray)
+    storage = parent(rhss)
+    indices, values = _sparse_output_entries(storage)
+    return LinearIndices(storage)[indices], values
+end
+
 function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
     if parent(rhss) !== rhss
         if _issparse(rhss)
-            nz = findnz(sparse(rhss))
-            indices = CartesianIndex.(nz[1:(end - 1)]...)
-            return _set_array(out, indices, nz[end], checkbounds, skipzeros)
+            indices, values = _sparse_output_entries(rhss)
+            return _set_array(out, indices, values, checkbounds, skipzeros)
         end
         rhss = collect(rhss)
     end

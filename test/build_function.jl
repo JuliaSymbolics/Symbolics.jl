@@ -486,6 +486,54 @@ end
     end
 end
 
+@testset "rank-three sparse reshape" begin
+    @variables a
+    rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)
+    @testset "expression = $expression" for expression in (Val{true}, Val{false})
+        f, f! = build_function(rhs, [a]; expression)
+        if expression === Val{true}
+            f, f! = eval(f), eval(f!)
+        end
+
+        result = @invokelatest f([3.0])
+        @test size(result) == (2, 1, 2)
+        @test vec(collect(result)) == [3.0, 0.0, 0.0, 6.0]
+
+        storage = sparse([1, 2], [1, 2], fill(NaN, 2), 2, 2)
+        out = reshape(storage, size(rhs))
+        @invokelatest f!(out, [3.0])
+        @test vec(collect(out)) == [3.0, 0.0, 0.0, 6.0]
+        @test nnz(storage) == 2
+    end
+end
+
+@testset "stored numeric zero in a sparse reshape" begin
+    @variables a
+    rhs = reshape(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2), 4)
+    for (kwargs, expected) in (
+            ((;), [7.0, 0.0, 0.0, 0.0]),
+            ((; skipzeros = true), [7.0, 0.0, 0.0, NaN]),
+        )
+        f, f! = build_function(rhs, [a]; expression = Val{false}, checkbounds = true, kwargs...)
+        @test collect(f([0.0])) == [7.0, 0.0, 0.0, 0.0]
+        out = sparsevec([1, 4], fill(NaN, 2), 4)
+        f!(out, [0.0])
+        @test isequal(collect(out), expected)
+        @test findnz(out)[1] == [1, 4]
+    end
+end
+
+@testset "sparse reshape in-place generation allocations" begin
+    @variables a b
+    args = [a, b]
+    function generation_bytes(m)
+        rhs = reshape(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m * m)
+        build_function(rhs, args; iip_config = (false, true), checkbounds = true)
+        return @allocated build_function(rhs, args; iip_config = (false, true), checkbounds = true)
+    end
+    @test generation_bytes(256) <= generation_bytes(32) + 16_384
+end
+
 @testset "MultithreadedForm expressions can be written to a file and included" begin
     @variables x y
     A = [
