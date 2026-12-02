@@ -16,14 +16,15 @@ nterms(t::Num, cache) = nterms(unwrap(t), cache)
 LU factorization of a matrix of [`Num`](@ref) with soft (expression-size) pivoting.
 
 At each column `k`, the pivot row is chosen as the eligible entry with the fewest
-symbolic terms (`nterms`), not the largest numeric magnitude. That keeps intermediate
-expressions smaller, but a pivot that is symbolically nonzero can still evaluate to
-zero for some substitutions, which produces `0/0`-style nested fractions and `NaN`
-after substitution. Prefer `inv(A) * b` or Cramer's rule (`det`) when you need a
-closed form that stays valid for every nonsingular numeric specialization; those
-paths use Laplace expansion and divide only by `det(A)`. Laplace cost grows
-factorially with `n`, so it is practical for small systems (roughly up through
-about `7×7`–`8×8` before build times reach tens of seconds).
+symbolic terms (`nterms`). A pivot that is symbolically nonzero can evaluate to zero
+after substitution, producing nested `0/0`-style fractions and `NaN`.
+
+For a closed-form solve, the Laplace expansion paths `inv(A) * b` and Cramer's rule
+via `det` avoid division by individual symbolic pivots. With defined coefficients
+and `det(A) ≠ 0`, these formulas give the solution in exact arithmetic.
+Floating-point evaluation can lose accuracy or range. Laplace expansion costs grow
+factorially with matrix size. For a numeric result, substitute into `A` and `b`
+first and solve the resulting numeric system with backslash.
 """
 function sym_lu(A::AbstractMatrix{Num}; check = true)
     nterms_cache = Base.IdDict{SymbolicT, Int}()

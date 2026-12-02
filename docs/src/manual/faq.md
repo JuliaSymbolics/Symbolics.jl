@@ -119,32 +119,58 @@ In this example, `@variables($a)` created a variable named `c`, and set this var
 
 ## [Why does `A \ b` give `NaN` or make `simplify` extremely slow?](@id faq_symbolic_backslash)
 
-For arrays of symbolic scalars (`Matrix{Num}`), `A \ b` uses an LU factorization
-with soft pivoting (`sym_lu`): each pivot is chosen by fewest expression terms, not
-by numeric magnitude. A pivot that is symbolically nonzero can still be numerically
-zero after substitution, which produces nested `0/0`-style fractions and `NaN`.
+When `A \ b` takes the LU path for a scalarized square `Matrix{Num}`, Symbolics
+uses soft pivoting (`sym_lu`) and chooses pivots by expression size. A pivot that
+is symbolically nonzero can evaluate to zero after substitution, producing nested
+`0/0`-style fractions and `NaN`.
 Back-substitution also nests divisions, so the first unknown (`sol[1]`) is usually
 the deepest expression and the slowest (or impossible) to `simplify`. Related
 `DivideError`s during simplification of `1/0`-like forms are tracked separately
 (see [issue 878](https://github.com/JuliaSymbolics/Symbolics.jl/issues/878)).
 
-If you need a closed-form solution that stays valid for every nonsingular numeric
-specialization of `A`, prefer the Laplace (cofactor) paths, which divide only by
-`det(A)` (once, at the end) instead of nesting a division at every elimination step:
+For a closed-form solution, `inv(A) * b` and Cramer's rule via `det` use Laplace
+expansion and avoid division by individual symbolic pivots. With defined
+coefficients and `det(A) ≠ 0`, these formulas give the solution in exact arithmetic.
+Floating-point evaluation can lose accuracy or range when intermediate products
+underflow or overflow.
 
-```julia
+In this example, both cofactor formulas work at a well-scaled substitution that
+sets the first symbolic LU pivot to zero.
+
+```@example symbolic_backslash
 using Symbolics, LinearAlgebra
-A = Symbolics.@variables(A[1:4, 1:4])[1] |> Symbolics.scalarize
-b = Symbolics.@variables(b[1:4])[1] |> Symbolics.scalarize
-sol = inv(A) * b   # solves A * x = b
-# or Cramer:
-# d = det(A)
-# sol = [det(hcat(A[:, 1:(i-1)], b, A[:, (i+1):end])) / d for i in 1:4]
+@variables A[1:2, 1:2] b[1:2]
+A = Symbolics.scalarize(A)
+b = Symbolics.scalarize(b)
+
+sol_inv = inv(A) * b
+d = det(A)
+sol_cramer = [det(hcat(A[:, 1:(i - 1)], b, A[:, (i + 1):end])) / d for i in axes(A, 2)]
+
+specialize(exprs, values) = Symbolics.value.(substitute.(exprs, Ref(values)))
+values = Dict((A .=> [0.0 1.0; 1.0 1.0])..., (b .=> [1.0, 2.0])...)
+x_inv = specialize(sol_inv, values)
+x_cramer = specialize(sol_cramer, values)
+@assert x_inv == [1.0, 1.0] # hide
+@assert x_cramer == [1.0, 1.0] # hide
+x_inv, x_cramer
 ```
 
-Laplace expansion is factorial in the matrix size, so this route is practical only
-for small dense systems. Timed on current Symbolics (Julia 1.12), a second call to
-`inv(A)` for a fully symbolic `n×n` matrix is on the order of milliseconds through
-`5×5`, about a second at `7×7`, about ten seconds at `8×8`, and about a minute and
-a half at `9×9`; larger sizes grow quickly. Within the small-`n` range the expressions
-evaluate correctly even when `A[1,1] == 0`, where `A \ b` can return `NaN`/`Inf`.
+If you only need a numeric result, substitute into the entries of `A` and `b`
+and then solve the resulting numeric system. Here the scale is small enough
+that products of the matrix entries underflow in `Float64`.
+
+```@example symbolic_backslash
+A_float = 1e-200 .* [1.0 1.0; 1.0 2.0]
+b_float = 1e-200 .* [3.0, 5.0]
+values = Dict((A .=> A_float)..., (b .=> b_float)...)
+A_num = specialize(A, values)
+b_num = specialize(b, values)
+x_num = A_num \ b_num
+@assert x_num ≈ [1.0, 2.0] # hide
+x_num
+```
+
+The cost of Laplace expansion grows factorially with matrix size. In one Julia 1.12
+benchmark, the second call to `inv(A)` on a fully symbolic matrix took about 26 ms
+at `5×5`, 1 s at `7×7`, 8 s at `8×8`, and 87 s at `9×9`.
