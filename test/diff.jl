@@ -1289,19 +1289,30 @@ changing_derivative(x) = changing_derivative_coefficient[] * x
         (; kw...) -> Symbolics.sparsejacobian([expr], [cache_x]; kw...),
         (; kw...) -> Symbolics.hessian(cache_x^3, [cache_x]; kw...),
         (; kw...) -> Symbolics.sparsehessian(cache_x^3, [cache_x]; kw...),
-        (; kw...) -> expand_derivatives(Differential(cache_x)(expr); kw...),
-        (; kw...) -> expand_derivatives(1; kw...),
-        (; kw...) -> Symbolics.jacobian([1], [cache_x]; kw...),
-        (; kw...) -> Symbolics.gradient(expr, Num[]; kw...),
-        (; kw...) -> Symbolics.derivative(Num[], cache_x; kw...),
-        (; kw...) -> Symbolics.sparsejacobian_vals([expr], [cache_x], Int[], Int[]; kw...),
-        (; kw...) -> Symbolics.sparsehessian_vals(expr, [cache_x], Int[], Int[]; kw...),
-        (; kw...) -> Symbolics.hessian(expr, Num[]; kw...),
-        (; kw...) -> Symbolics.sparsejacobian([1], [cache_x]; kw...),
-        (; kw...) -> Symbolics.sparsehessian(cache_x, [cache_x]; kw...))
+        (; kw...) -> expand_derivatives(Differential(cache_x)(expr); kw...))
         @test_throws MethodError query(; cache=IdDict())
     end
     identity_expr = Differential(cache_x)(cache_x)
     expand_derivatives(identity_expr)
     @test @allocated(expand_derivatives(identity_expr)) <= 128
+end
+
+@testset "Jacobian keyword forwarding" begin
+    @variables kw_x kw_y kw_v[1:2]
+    for vars in (Num[kw_x, kw_y], kw_v, collect(kw_v))
+        ops = Num[vars[1]^2 + vars[2], vars[1] * vars[2]]
+        expected = Num[2vars[1] 1; vars[2] vars[1]]
+        for scalarize_kw in (Val(true), Val(false))
+            @test isequal(Symbolics.jacobian(ops, vars; scalarize=scalarize_kw), expected)
+        end
+    end
+end
+
+@testset "Degenerate differentiation preserves keyword tolerance" begin
+    @variables kw_constant_x
+    @test expand_derivatives(1; simplify=true) == 1
+    @test iszero(Symbolics.derivative(2, kw_constant_x; foo=1))
+    @test iszero(only(Symbolics.jacobian([2], [kw_constant_x]; foo=1)))
+    @test iszero(only(Symbolics.sparsejacobian([2], [kw_constant_x]; foo=1)))
+    @test iszero(only(Symbolics.sparsehessian(2, [kw_constant_x]; foo=1)))
 end

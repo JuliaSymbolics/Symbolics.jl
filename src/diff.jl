@@ -865,7 +865,7 @@ function expand_derivatives(n::Complex{Num}, simplify=false; kwargs...)
     img = expand_derivatives(imag(n), simplify; kwargs...)
     Complex{Num}(Num(re), Num(img))
 end
-expand_derivatives(x, simplify=false; throw_no_derivative=false) = x
+expand_derivatives(x, simplify=false; kwargs...) = x
 
 function count_order(x)
     @assert !(x isa Symbol) "The variable $x must have an order of differentiation that is greater or equal to 1!"
@@ -935,13 +935,13 @@ A helper function for computing the derivative of the expression `O` with respec
 
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function derivative(O, var; simplify=false, throw_no_derivative=false)
+function derivative(O, var; simplify=false, kwargs...)
     if O isa AbstractArray
-        Num[Num(expand_derivatives(Differential(var)(unwrap(o)), simplify; throw_no_derivative)) for o in O]
+        Num[Num(expand_derivatives(Differential(var)(unwrap(o)), simplify; kwargs...)) for o in O]
     else
-        Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; throw_no_derivative))
+        Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...))
     end
 end
 derivative(f::Function, var::Union{SymbolicT, Num}) = derivative(f(var), var)
@@ -957,10 +957,10 @@ an array of variable expressions.
 
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function gradient(O, vars::AbstractVector; simplify=false, throw_no_derivative=false)
-    Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)),simplify; throw_no_derivative)) for vi in eachindex(vars)]
+function gradient(O, vars::AbstractVector; simplify=false, kwargs...)
+    Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)),simplify; kwargs...)) for vi in eachindex(vars)]
 end
 
 """
@@ -974,10 +974,10 @@ an array of variable expressions.
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 - `scalarize=true`: Whether to scalarize `ops` and `vars` before computing the jacobian.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
-                  simplify=false, scalarize::Union{Val{true}, Val{false}}=Val(true), throw_no_derivative=false)
+                  simplify=false, scalarize::Union{Val{true}, Val{false}}=Val(true), kwargs...)
     if scalarize isa Val{true}
         ops = Symbolics.scalarize(ops)
         vars = Symbolics.scalarize(vars)
@@ -990,7 +990,7 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
         (v in op_varsets[i] ||
             (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))) || continue
-        result[i, j] = executediff(Differential(v), ops[i]; simplify, throw_no_derivative)
+        result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
     return result
 end
@@ -1009,7 +1009,7 @@ function _augment_with_call_args!(vs)
     return vs
 end
 
-function jacobian(ops, vars; simplify=false, throw_no_derivative=false)
+function jacobian(ops, vars; simplify=false, kwargs...)
     ops = vec(scalarize(ops))
     if ops isa Vector{Num}
         ops = unwrap.(ops)::Vector{SymbolicT}
@@ -1025,7 +1025,7 @@ function jacobian(ops, vars; simplify=false, throw_no_derivative=false)
     else
         error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
     end
-    _res = jacobian(ops, vars; simplify=simplify, scalarize=Val(false), throw_no_derivative)
+    _res = jacobian(ops, vars; simplify=simplify, scalarize=Val(false), kwargs...)
     res = similar(_res, Num)
     map!(Num, res, _res)
     return res
@@ -1050,15 +1050,15 @@ an array of variable expressions.
 
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsejacobian(ops::AbstractVector, vars::AbstractVector; simplify::Bool=false, throw_no_derivative=false)
+function sparsejacobian(ops::AbstractVector, vars::AbstractVector; simplify::Bool=false, kwargs...)
     ops = faster_maybe_scalarize!(ops)
     vars = faster_maybe_scalarize!(vars)
     sp = jacobian_sparsity(ops, vars)
     I,J,_ = findnz(sp)
 
-    exprs = sparsejacobian_vals(ops, vars, I, J; simplify=simplify, throw_no_derivative)
+    exprs = sparsejacobian_vals(ops, vars, I, J; simplify=simplify, kwargs...)
 
     sparse(I, J, exprs, length(ops), length(vars))
 end
@@ -1073,9 +1073,9 @@ an array of variable expressions given the sparsity structure.
 
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool=false, throw_no_derivative=false)
+function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool=false, kwargs...)
     ops = faster_maybe_scalarize!(ops)
     vars = faster_maybe_scalarize!(vars)
 
@@ -1083,7 +1083,7 @@ function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::Abstr
     sizehint!(exprs, length(I))
 
     for (i,j) in zip(I, J)
-        push!(exprs, Num(expand_derivatives(Differential(vars[j])(ops[i]), simplify; throw_no_derivative)))
+        push!(exprs, Num(expand_derivatives(Differential(vars[j])(ops[i]), simplify; kwargs...)))
     end
     exprs
 end
@@ -1241,23 +1241,23 @@ an array of variable expressions.
 
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function hessian(O, vars::AbstractVector; simplify=false, throw_no_derivative=false)
+function hessian(O, vars::AbstractVector; simplify=false, kwargs...)
     vars = map(value, vars)
-    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify=simplify, throw_no_derivative)))
+    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify=simplify, kwargs...)))
     n = length(vars)
     H = Array{Num, 2}(undef,(n, n))
     fill!(H, 0)
     for i=1:n
         for j=1:i
-            H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; throw_no_derivative)
+            H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
         end
     end
     H
 end
 
-hessian(O, vars::Arr; simplify=false, throw_no_derivative=false) = hessian(O, collect(vars); simplify, throw_no_derivative)
+hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
 
 isidx(x) = unwrap_const(x) isa TermCombination
 
@@ -1414,15 +1414,15 @@ an array of variable expressions.
 - `full=false`: Whether to construct the full hessian by also including entries in
   the upper-triangular half of the matrix.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsehessian(op, vars::AbstractVector; simplify::Bool=false, full::Bool=true, throw_no_derivative=false)
+function sparsehessian(op, vars::AbstractVector; simplify::Bool=false, full::Bool=true, kwargs...)
     op = value(op)
     vars = map(value, vars)
     S = hessian_sparsity(op, vars, full=full)
     I, J, _ = findnz(S)
 
-    exprs = sparsehessian_vals(op, vars, I, J; simplify=simplify, throw_no_derivative)
+    exprs = sparsehessian_vals(op, vars, I, J; simplify=simplify, kwargs...)
 
     H = sparse(I, J, exprs, length(vars), length(vars))
 
@@ -1444,9 +1444,9 @@ an array of variable expressions given the sparsity structure.
 
 - `simplify=false`: The simplify argument of `expand_derivatives`.
 
-- `throw_no_derivative=false`: Throw when a derivative rule is unavailable.
+All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool=false, throw_no_derivative=false)
+function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool=false, kwargs...)
     vars = Symbolics.scalarize(vars)
 
     exprs = Array{Num}(undef, length(I))
@@ -1457,9 +1457,9 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     for (k, (i, j)) in enumerate(zip(I, J))
         j > i && continue
         if j != prev_j
-            d = expand_derivatives(Differential(vars[j])(op), false; throw_no_derivative)
+            d = expand_derivatives(Differential(vars[j])(op), false; kwargs...)
         end
-        expr = expand_derivatives(Differential(vars[i])(d), simplify; throw_no_derivative)
+        expr = expand_derivatives(Differential(vars[i])(d), simplify; kwargs...)
         exprs[k] = expr
         prev_j = j
     end
