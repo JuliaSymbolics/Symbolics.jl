@@ -1883,40 +1883,43 @@ _expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad)
 function _scalarized(arg::SymbolicT)
     shape = SU.shape(arg)
     (shape isa SU.ShapeVecT && isone(length(shape))) || return arg
-    buffer = SymbolicT[]
-    for i in only(shape)
-        push!(buffer, _component(arg, i))
-    end
-    return buffer
+    return _components(arg, length(only(shape)))
 end
 
-# Component `i` of the vector field `arg`. The index is pushed through sums, products with a single
-# array factor and divisions of an array by a scalar down to a leaf: a variable, a called function,
-# a lazy vector operator, or an array that `scalarize` can split. Anything else would leave an
-# array expression for differentiation, so it is an error.
-function _component(arg::SymbolicT, i::Int)
-    SU.is_array_shape(SU.shape(arg)) || return arg
+# The `n` components of the vector field `arg`, one-based, with operands paired by position since
+# their axes may differ. Sums, products with a single array factor and divisions of an array by a
+# scalar are split operand by operand down to a leaf: a variable, a called function or a lazy vector
+# operator, indexed from its own first index, or an array that `scalarize` can split. Anything else
+# would leave an array expression for differentiation, so it is an error.
+function _components(arg::SymbolicT, n::Int)
+    _is_array(arg) || return fill(arg, n)
     if iscall(arg)
         f = operation(arg)
         operands = arguments(arg)
         if f === (+) || f === (*) && count(_is_array, operands) == 1
-            terms = SArgsT()
-            for operand in operands
-                push!(terms, _component(operand, i))
+            parts = [_components(operand, n) for operand in operands]
+            buffer = SymbolicT[]
+            for k in 1:n
+                terms = SArgsT()
+                for part in parts
+                    push!(terms, part[k])
+                end
+                push!(buffer, f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms))
             end
-            return f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms)
+            return buffer
         elseif f === (/) && !_is_array(operands[2])
-            return _component(operands[1], i) / operands[2]
+            return SymbolicT[c / operands[2] for c in _components(operands[1], n)]
         end
     end
-    _is_indexable_leaf(arg) && return arg[i]
     shape = SU.shape(arg)
-    if shape isa SU.ShapeVecT && isone(length(shape))
+    known = shape isa SU.ShapeVecT && isone(length(shape))
+    if _is_indexable_leaf(arg)
+        offset = known ? first(only(shape)) - 1 : 0
+        return SymbolicT[arg[k + offset] for k in 1:n]
+    end
+    if known
         scalarized = SU.scalarize(arg)
-        if scalarized isa AbstractVector
-            c = scalarized[i - first(only(shape)) + 1]
-            return c isa SymbolicT ? c : SConst(c)
-        end
+        scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in scalarized]
     end
     throw(ArgumentError(lazy"Cannot split the vector field $arg into components."))
 end

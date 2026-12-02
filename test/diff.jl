@@ -1419,6 +1419,26 @@ end
     end
 end
 
+@testset "Operands with offset axes are paired by position" begin
+    @variables x y k a[0:1] b[0:1]
+    Dx, Dy = Differential(x), Differential(y)
+    P = Symbolics.Arr([x^2 * y, x * y^2])
+    p = [x^2 * y, x * y^2]
+    cases = [
+        (a + b, [a[0] + b[0], a[1] + b[1]]),
+        (a + P, [a[0] + p[1], a[1] + p[2]]),
+        (2 * (a + b) + P, [2 * (a[0] + b[0]) + p[1], 2 * (a[1] + b[1]) + p[2]]),
+        (k * a + P / 2, [k * a[0] + p[1] / 2, k * a[1] + p[2] / 2]),
+    ]
+    lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+    for (field, c) in cases, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+    end
+end
+
 @testset "Vector Laplacian of a vector with offset axes is one-based" begin
     @variables x y
     for E in (false, true)
