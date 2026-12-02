@@ -82,8 +82,11 @@ _ts_add(a, b) = _float_like(a, b) + _float_like(b, a)
 
 # Exponent sums and differences, widened to `Rational{BigInt}` when `Int` arithmetic could
 # overflow; a result that does not fit `Rational{Int}` can only be compared, not stored.
+const _small_exp_limit = isqrt(typemax(Int) ÷ 2)
+
 function _small_exp(r::Rational{Int})
-    abs(numerator(r)) <= typemax(Int32) && denominator(r) <= typemax(Int32)
+    limit = _small_exp_limit
+    return -limit <= numerator(r) <= limit && denominator(r) <= limit
 end
 function _narrow_exp(r::Rational{BigInt})
     return _fits_int(numerator(r)) && _fits_int(denominator(r)) ? Rational{Int}(r) : r

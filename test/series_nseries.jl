@@ -143,6 +143,10 @@ end
               "1 - x^(999999//1000000) + x^(999999//500000) + O(x^2)"
         n = 2 * isqrt(typemax(Int)) + 1                  # sums of these exponents overflow Int
         ea, eb = (n - 1) // n, (n - 3) // (n - 2)
+        left = expand_series(1 + x^ea, x, 1)
+        right = expand_series(1 + x^eb, x, 1)
+        @test (left * right).coeffs == Dict(0 // 1 => 1, ea => 1, eb => 1)
+
         s = expand_series(1/(1 + x^ea + x^eb), x, 1)
         @test s.coeffs == Dict(0//1 => 1, ea => -1, eb => -1) && s.order == 1
     end
