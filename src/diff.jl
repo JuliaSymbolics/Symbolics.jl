@@ -224,6 +224,14 @@ function cached_derivative_functions() # public
     (occursin_info, recursive_hasoperator)
 end
 
+# Apply concrete indices before inspecting literal elements, and retain only the
+# symbolic indices for indexing the resulting slice.
+function indexed_literal_slice(arr, idxs)
+    idxs = map(unwrap_const, idxs)
+    concrete = map(i -> i isa Integer ? i : Colon(), idxs)
+    return SymbolicUtils.scalarize(arr)[concrete...], filter(i -> !(i isa Integer), idxs)
+end
+
 SymbolicUtils.@cache limit = 500_000 function occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)::Bool
     _occursin_info(x, expr, fail)
 end
@@ -290,7 +298,9 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
                 idxs = map(unwrap_const, @view arguments(expr)[2:end])
                 return occursin_info(x, iftrue[idxs...]) || occursin_info(x, iffalse[idxs...])
             elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
-                return any(a -> occursin_info(x, a), SymbolicUtils.scalarize(arr))
+                slice, _ = indexed_literal_slice(arr, @view arguments(expr)[2:end])
+                slice isa AbstractArray || return occursin_info(x, slice)
+                return any(a -> occursin_info(x, a), slice)
             end
             return false
         end
@@ -656,10 +666,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     return executediff(D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
                         simplify, throw_no_derivative)
                 elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
-                    # A symbolic index cannot select a literal element yet. Differentiate
-                    # the elements and retain the index on the resulting literal array.
-                    idxs = map(unwrap_const, @view arguments(arg)[2:end])
-                    der = map(SymbolicUtils.scalarize(arr)) do a
+                    slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
+                    slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
+                    der = map(slice) do a
                         executediff(D, a; simplify, throw_no_derivative)
                     end
                     all(_iszero_derivative, der) && return differential_zero(arg)
