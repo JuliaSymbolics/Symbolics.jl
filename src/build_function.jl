@@ -788,15 +788,21 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
-function coperators(expr)
+function coperators(expr, uses_cardano_cbrt)
     expr isa Expr || return expr
     for e in expr.args
         if e isa Expr
-            coperators(e)
+            coperators(e, uses_cardano_cbrt)
         end
     end
     if expr.head == :call && expr.args[1] isa Symbol
-        expr.args[1] = get(c_safe_function_renames, expr.args[1], expr.args[1])
+        op = expr.args[1]
+        if op === :cardano_cbrt
+            uses_cardano_cbrt[] = true
+            expr.args[1] = :symbolics_cardano_cbrt
+        else
+            expr.args[1] = get(c_safe_function_renames, op, op)
+        end
     end
     for i in eachindex(expr.args)
         if expr.args[i] isa Rational
@@ -828,7 +834,7 @@ function coperators(expr)
                     term = x
                 else
                     term = :( ($(x)) ^ ($(-n)))
-                    coperators(term)
+                    coperators(term, uses_cardano_cbrt)
                 end
                 append!(expr.args, [:/, 1., term])
             end
@@ -951,22 +957,43 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
     varnumbercache = buildvarnumbercache(args...)
     equations = Vector{String}()
+    uses_cardano_cbrt = Ref(false)
     for col ∈ 1:size(ex,2)
         for row ∈ 1:size(ex,1)
             lhs = string(lhsname, "[", (col-1) * size(ex,1) + row-1, "]")
-            rhs = numbered_expr(value(ex[row, col]), varnumbercache, args...;
-                                lhsname  = lhsname,
-                                rhsnames = rhsnames,
-                                offset   = -1) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
+            rhs = numbered_expr(
+                value(ex[row, col]), varnumbercache, args...;
+                lhsname = lhsname,
+                rhsnames = rhsnames,
+                offset = -1
+            )
+            rhs = string(coperators(rhs, uses_cardano_cbrt))
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
     argstrs = join(vcat("double* $(lhsname)",[typeof(args[i])<:AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]),", ")
 
+    cardano_helper = if uses_cardano_cbrt[]
+        """
+        static double symbolics_cardano_cbrt(double Q, double R, int k) {
+            const double sqrtD = sqrt(Q * Q * Q + R * R);
+            const double U = R + sqrtD;
+            const double V = R - sqrtD;
+            const int swap = fabs(V) > fabs(U);
+            const double larger = cbrt(swap ? V : U);
+            if (k == (swap ? 2 : 1))
+                return larger;
+            return larger == 0.0 ? 0.0 : -Q / larger;
+        }
+
+        """
+    else
+        ""
+    end
     ccode = """
     #include <math.h>
-    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn ∈ equations]...)\n}
+    $(cardano_helper)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode

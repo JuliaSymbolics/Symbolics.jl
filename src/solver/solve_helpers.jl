@@ -74,8 +74,10 @@ end
 The cube roots `S` (`k = 1`) and `T` (`k = 2`) in Cardano's formula for the depressed
 cubic, with `S^3 = R + √(Q^3 + R^2)`, `T^3 = R - √(Q^3 + R^2)` and `S * T = -Q`.
 
-The principal cube root is taken of the radicand with the larger modulus and the other
-root is `-Q` divided by it, so the pair stays consistent for complex `Q` and `R`.
+For real `Q` and `R` with a negative discriminant, `S` and `T` are complex conjugates.
+Otherwise, take the cube root of the radicand with the larger modulus, using the real
+cube root for real radicands and the principal cube root for complex ones. Divide
+`-Q` by that root to obtain its partner, with both roots zero when both radicands are zero.
 Returns a symbolic term unless `Q` and `R` are both numbers.
 """
 function cardano_cbrt(Q, R, k)
@@ -83,8 +85,13 @@ function cardano_cbrt(Q, R, k)
     if !(Q isa Number && R isa Number)
         return term(cardano_cbrt, Q, R, k)
     end
-    sqrtD = ssqrt(Q^3 + R^2)
+    D = Q^3 + R^2
+    sqrtD = ssqrt(D)
     U, V = R + sqrtD, R - sqrtD
+    if Q isa Real && R isa Real && D < 0
+        S = scbrt(U)
+        return k == 1 ? S : conj(S)
+    end
     swap = abs(V) > abs(U)
     larger = scbrt(swap ? V : U)
     smaller = iszero(larger) ? zero(larger) : -Q / larger

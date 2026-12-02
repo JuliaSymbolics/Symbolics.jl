@@ -1,5 +1,6 @@
 using Symbolics, Test
 using ReferenceTests
+using Nemo
 
 # The ordering of operands within commutative `+` and `*` in the generated code
 # follows SymbolicUtils' argument sorting, which is benign but has changed across
@@ -161,6 +162,39 @@ let
     @test !occursin("ssqrt", cfunc)
     @test !occursin("scbrt", cfunc)
     @test !occursin("slog", cfunc)
+end
+
+@testset "CTarget parametric cubic root" begin
+    @variables x a
+    roots = symbolic_solve(x^3 + a * x + 1, x)
+    root = only(
+        filter(roots) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
+        end
+    )
+    code = build_function([root], a; target = Symbolics.CTarget())
+    mktempdir() do dir
+        source = joinpath(dir, "cubic.c")
+        executable = joinpath(dir, "cubic.exe")
+        write(
+            source, code, """
+            #include <stdio.h>
+            #include <stdlib.h>
+            int main(int argc, char **argv) {
+                double r;
+                diffeqf(&r, strtod(argv[1], NULL));
+                printf("%.17g\\n", r);
+                return 0;
+            }
+            """
+        )
+        compiler = get(ENV, "CC", "cc")
+        run(`$compiler -std=c99 -Werror=implicit-function-declaration -o $executable $source -lm`)
+        for A in (3.0, 7.0)
+            r = parse(Float64, readchomp(`$executable $A`))
+            @test abs(r^3 + A * r + 1) < 1.0e-12
+        end
+    end
 end
 
 # Matrix StanTarget test

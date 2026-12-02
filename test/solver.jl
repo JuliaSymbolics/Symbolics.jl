@@ -218,6 +218,14 @@ end
     end
 end
 
+@testset "Deg 3 univar, three real roots after substitution" begin
+    @variables x a
+    roots = symbolic_solve(x^3 + a * x + 1, x)
+    evaluated = [eval(Symbolics.toexpr(substitute(r, Dict(a => -4)))) for r in roots]
+    @test count(isreal, evaluated) == 3
+    @test all(r -> abs(r^3 - 4 * r + 1) < 1.0e-12, evaluated)
+end
+
 @testset "Deg 4 univar" begin
     expr = x^4 + 1
     arr_get_roots = sort_roots(eval.(Symbolics.toexpr.(Symbolics.get_roots_deg4(expr, x))))
