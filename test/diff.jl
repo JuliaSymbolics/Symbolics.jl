@@ -642,6 +642,9 @@ end
     @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2a)
     @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
     @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
+    @test iszero(Symbolics.derivative(Arr([1, 2])[i], i))
+    @test iszero(Symbolics.derivative(Arr([1, 2])[i], a))
+    @test iszero(Symbolics.derivative(Arr([1 2; 3 4])[i, i], i))
 
     @variables x[1:2] y[1:2] xl::Float64 yl::Float64 d::Bool
     for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)

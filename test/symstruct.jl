@@ -400,6 +400,10 @@ end
     @variables t noout::DiffOuter noarr::DiffArr noloose::DiffLoose
     D = Differential(t)
 
+    @variables i::Int
+    c = Symbolics.SConst(DiffArr(1, Real[1, 2, 3]))
+    @test iszero(Symbolics.derivative(Symbolics.wrap(c).v[i], i))
+
     # The derivative of a record that does not depend on the differentiation variable is
     # a zero of the *same* symtype, not a scalar `0`.
     z = SU.unwrap(expand_derivatives(D(SU.unwrap(noout))))

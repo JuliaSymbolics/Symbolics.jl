@@ -628,6 +628,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             elseif is_symstruct_projection(arg)
                 # distribute derivatives over the arguments of the record, and re-apply the projection chain to each derivative
                 root = symstruct_projection_root(arg)
+                SymbolicUtils.isconst(root) && return differential_zero(arg)
                 iscall(root) || return D(arg)
                 inner_args = arguments(root)
                 summed_args = SArgsT()
@@ -647,6 +648,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
                 arr = arguments(arg)[1]
+                SymbolicUtils.isconst(arr) && return differential_zero(arg)
                 if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
                     operation(arr) === ifelse_branching)
                     # Index each branch before differentiating, so the scalar chain rule
