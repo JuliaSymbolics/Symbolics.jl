@@ -568,6 +568,12 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             # Some sort of `mapreduce`
             arg = SymbolicUtils.scalarize(arg)::SymbolicT
         end
+        BSImpl.Term(; f, args) && if f === SU.array_literal end => begin
+            # An array of expressions, such as a lazy vector `Laplacian`, is differentiated
+            # elementwise; `args[1]` is its size.
+            res = SymbolicT[executediff(D, el; simplify, throw_no_derivative) for el in @view args[2:end]]
+            return SConst(reshape(res, unwrap_const(args[1])))
+        end
         BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
             res = Grad{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
             for (i, expr) in enumerate(res)
@@ -1874,49 +1880,49 @@ _expanded_der_op(d::Divergence{false}) = Divergence{true}(d.vars; check = false)
 _expanded_der_op(c::Curl{false}) = Curl{true}(c.vars; check = false)
 _expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad), _expanded_der_op(l.div); check = false)
 
-# A known-length sum with an operand of unknown length (`[x^3, y^4] + u`) does not scalarize,
-# so it is split by indexing each operand at the output positions.
-function _indexed_sum(arg::SymbolicT)
-    shape = SU.shape(arg)
-    (shape isa SU.ShapeVecT && isone(length(shape)) && iscall(arg) && operation(arg) === (+)) || return arg
-    buffer = SymbolicT[]
-    for i in only(shape)
-        terms = SArgsT()
-        for operand in arguments(arg)
-            push!(terms, operand[i])
-        end
-        push!(buffer, SU.add_worker(VartypeT, terms))
-    end
-    return buffer
-end
-
-# The eager operators index their argument, which `scalarize` does for any array of known vector
-# shape. `scalar * array` is by far the most common array-shaped argument, so it is scalarized directly.
-# Scalars and arrays of unknown length are returned unchanged.
+# The eager operators index their argument. A vector sum or scalar multiple is split operand by
+# operand, so an operand that does not scalarize (a vector of unknown length such as `u` in
+# `[x^3, y^4] + u`) is indexed on its own rather than leaving an array expression in the component.
+# Any other array of known vector shape goes through `scalarize`. Scalars and arrays of unknown
+# length are returned unchanged.
 function _scalarized(arg::SymbolicT)
     shape = SU.shape(arg)
     (shape isa SU.ShapeVecT && SU.is_array_shape(shape)) || return arg
-    @match arg begin
-        BSImpl.Term(; f, args) && if f === (*) && length(args) == 2 && !SU.is_array_shape(SU.shape(args[1])) end => begin
-            buffer = SymbolicT[]
-            for idx in SU.stable_eachindex(args[2])
-                push!(buffer, args[1] * args[2][idx])
+    if isone(length(shape)) && _is_splittable(arg)
+        f = operation(arg)
+        operands = map(_scalarized, arguments(arg))
+        buffer = SymbolicT[]
+        for (k, i) in enumerate(only(shape))
+            terms = SArgsT()
+            for operand in operands
+                push!(terms, _component(operand, k, i))
             end
-            return buffer
+            push!(buffer, f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms))
         end
-        _ => begin
-            scalarized = SU.scalarize(arg)
-            scalarized isa Vector{SymbolicT} && return scalarized
-            scalarized isa SymbolicT && return _indexed_sum(scalarized)
-            scalarized = scalarized::AbstractVector
-            buffer = SymbolicT[]
-            for c in scalarized
-                push!(buffer, c isa SymbolicT ? c : SConst(c))
-            end
-            return buffer::Vector{SymbolicT}
-        end
+        return buffer
     end
+    scalarized = SU.scalarize(arg)
+    scalarized isa Vector{SymbolicT} && return scalarized
+    scalarized isa SymbolicT && return scalarized
+    scalarized = scalarized::AbstractVector
+    buffer = SymbolicT[]
+    for c in scalarized
+        push!(buffer, c isa SymbolicT ? c : SConst(c))
+    end
+    return buffer::Vector{SymbolicT}
 end
+
+# A sum, or a product with a single array operand (not a matrix product)
+function _is_splittable(arg::SymbolicT)
+    iscall(arg) || return false
+    operation(arg) === (+) && return true
+    operation(arg) === (*) || return false
+    return count(operand -> SU.is_array_shape(SU.shape(operand)), arguments(arg)) == 1
+end
+
+# Component `k` (one-based) at position `i` of the output axes
+_component(operand::Vector{SymbolicT}, k::Int, i::Int) = operand[k]
+_component(operand::SymbolicT, k::Int, i::Int) = SU.is_array_shape(SU.shape(operand)) ? operand[i] : operand
 
 """
 $(TYPEDSIGNATURES)

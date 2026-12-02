@@ -1369,6 +1369,28 @@ end
     end
 end
 
+@testset "Scaled and summed known-length vector fields are split operand by operand" begin
+    @variables x y k u::Vector{Real}
+    same(a, b) = isequal(unwrap_const(unwrap(a)), unwrap_const(unwrap(b)))
+    A = Symbolics.Arr([x^3, y^4])
+    fields = (2 * (A + u), (A + u) * 2, 2 * (A + u) + k * (Symbolics.Arr([x, y]) + u))
+    divs = (6x^2 + 8y^3, 6x^2 + 8y^3, 6x^2 + 8y^3 + 2k)
+    for (field, div) in zip(fields, divs), E in (false, true)
+        @test same.(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), [12x, 24y^2]) == [true, true]
+        @test same(expand_derivatives(Divergence{E}([x, y])(E ? unwrap(field) : field)), div)
+        @test same(expand_derivatives(Curl{E}([x, y])(E ? unwrap(field) : field)), 0)
+    end
+    @test same(expand_derivatives(Divergence([x, y])(-(A + u))), -3x^2 - 4y^3)
+end
+
+@testset "An outer derivative of an array literal applies to each element" begin
+    @variables x y a[0:1]
+    Dx = Differential(x)
+    @test isequal(scalarize(expand_derivatives(Dx(Laplacian([x, y])(a)))), [0, 0])
+    @test isequal(scalarize(expand_derivatives(Dx(Laplacian([x, y])(Symbolics.Arr([x^3, y^4]))))), [6, 0])
+    @test isequal(scalarize(expand_derivatives(Dx(Symbolics.Arr([x^2, y])))), [2x, 0])
+end
+
 @testset "Vector Laplacian of a numeric complex vector" begin
     @variables x y
     for E in (false, true)
