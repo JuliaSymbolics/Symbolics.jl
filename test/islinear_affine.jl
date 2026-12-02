@@ -1,4 +1,6 @@
 using Symbolics, Test
+using ADTypes: ADTypes
+using DomainSets: ClosedInterval
 @variables t, x(t), y(t), z(t)
 @test Symbolics.islinear(x + y,[x,y])
 @test Symbolics.islinear(x,[x,y])
@@ -69,4 +71,39 @@ let
     end
     @test Symbolics.isaffine(x * D(2x + 3) + D(D(x))^2, [x])
     @test Symbolics.isaffine(x * D(x / 2 - x + t), [x])
+end
+
+@testset "Differentials in Hessian sparsity" begin
+    @variables s t x
+    D = Differential(t)
+    detector = SymbolicsSparsityDetector()
+    point = Dict(x => 2, t => 3)
+
+    @testset "Moving integral $limit limit" for (limit, sign) in ((:upper, 1), (:lower, -1))
+        function moving_integral(q)
+            bound = t * q^2
+            interval = limit === :upper ? ClosedInterval(0, bound) : ClosedInterval(-bound, 0)
+            return D(q + Integral(s in interval)(s))
+        end
+
+        for (f, expected) in (
+                (v -> moving_integral(only(v)), 144),
+                (v -> only(v) * moving_integral(only(v)), 480),
+            )
+            expr = f([x])
+            @test Symbolics.hessian_sparsity(expr, [x]) == [true;;]
+            @test ADTypes.hessian_sparsity(f, [2.0], detector) == [true;;]
+            H = Symbolics.sparsehessian(expr, [x])
+            @test isequal(substitute(H[1, 1], point; fold = Val(true)), sign * expected)
+        end
+        @test !Symbolics.isaffine(moving_integral(x), [x])
+        @test !Symbolics.islinear(x * moving_integral(x), [x])
+    end
+
+    @testset "Derivative order" begin
+        expr = x * Differential(t, 1 // 2)(x)
+        @test Symbolics.hessian_sparsity(expr, [x]) == [true;;]
+        @test_throws ArgumentError Symbolics.sparsehessian(expr, [x])
+        @test Symbolics.hessian_sparsity(x * Differential(t, 2 // 1)(x), [x]) == [false;;]
+    end
 end

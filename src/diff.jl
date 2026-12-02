@@ -1305,7 +1305,9 @@ _is_query(e, u) = any(isequal(e), u)
 # `arg` is affine in `u` with numeric coefficients; anything else keeps the conservative rules.
 function _is_constant_differential(e, u)
     is_derivative(e) || return false
-    iv = operation(e).x
+    D = operation(e)
+    isinteger(D.order) || return false
+    iv = D.x
     all(q -> !hasnode(n -> isequal(n, iv) || is_derivative(n), q), u) || return false
     return _is_affine_numeric(only(arguments(e)), u)
 end
@@ -1314,6 +1316,8 @@ function _is_query_free(e, u)
     _is_query(e, u) && return false
     iscall(e) || return true
     is_derivative(e) && return _is_constant_differential(e, u)
+    # Integration limits are stored in the operator, outside the argument list.
+    operation(e) isa Integral && return false
     return all(a -> _is_query_free(a, u), arguments(e))
 end
 
