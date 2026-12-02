@@ -646,6 +646,17 @@ end
     @test iszero(Symbolics.derivative(Arr([1, 2])[i], a))
     @test iszero(Symbolics.derivative(Arr([1 2; 3 4])[i, i], i))
 
+    @variables v[1:2] w[1:2, 1:2] j::Int
+    for (vec, mat, idx, idx2, factor) in ((v, w, i, j, a),
+            (unwrap(v), unwrap(w), unwrap(i), unwrap(j), unwrap(a)))
+        @test iszero(Symbolics.derivative(vec[idx], idx))
+        @test iszero(Symbolics.derivative(mat[idx, idx2], idx))
+        @test iszero(Symbolics.derivative(factor * vec[idx], idx))
+        @test isequal(Symbolics.derivative(factor * vec[idx], factor), vec[idx])
+    end
+    @test isequal(expand_derivatives(Differential(v)(v[i])), Differential(v)(v[i]))
+    @test isequal(Symbolics.derivative(v[1]^2, v), 2v[1] * Differential(v)(v[1]))
+
     @variables x[1:2] y[1:2] xl::Float64 yl::Float64 d::Bool
     for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
         for (idx, expected) in ((1, 1), (2, 0))

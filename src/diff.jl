@@ -648,7 +648,12 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
                 arr = arguments(arg)[1]
-                SymbolicUtils.isconst(arr) && return differential_zero(arg)
+                if !iscall(arr)
+                    # A constant array or array variable has no element expressions for the derivative to
+                    # flow through, and indices are discrete. Only differentiating with respect to the array
+                    # itself stays unevaluated.
+                    return isequal(arr, D.x) ? D(arg) : differential_zero(arg)
+                end
                 if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
                     operation(arr) === ifelse_branching)
                     # Index each branch before differentiating, so the scalar chain rule
