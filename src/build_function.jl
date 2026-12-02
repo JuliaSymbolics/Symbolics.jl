@@ -111,21 +111,18 @@ Keyword Arguments:
       programming language
     - `MATLABTarget`: Generates an anonymous function for use in MATLAB and Octave
       environments
-- `parallel`: The kind of parallelism to use in the generated function. Defaults
-  to `SerialForm()`, i.e. no parallelism, for both scalar and array `ex`.
-  For large arrays, opt in with `parallel=Symbolics.ShardedForm()` to split the
-  generated code into smaller RuntimeGeneratedFunctions and reduce compile time.
-  Automatic sharding is not enabled: shard functions do not see Let bindings from
-  `postprocess_fbody` (for example observed equations), so a silent default would
-  be incorrect for those callers.
-  Note that the parallel forms are not exported and thus need to be chosen like
-  `Symbolics.SerialForm()`.
+- `parallel`: Controls code splitting for `JuliaTarget`. Code generation is
+  serial by default (`parallel = nothing`, equivalent to `Symbolics.SerialForm()`
+  for materialized arrays). For a large, materialized dense array of scalar
+  expressions, `parallel = Symbolics.ShardedForm()` splits the generated code
+  into smaller functions and can shorten compilation. Each shard must be
+  independent of bindings introduced by `postprocess_fbody`, such as observed
+  variables. Symbolic arrays (`Arr`) ignore `parallel`. Use serial code
+  generation for sparse vectors. Qualify parallel forms with `Symbolics`.
   The choices are:
   - `SerialForm()`: Serial execution.
-  - `ShardedForm(cutoff, ncalls)`: splits the output function into sub-functions
-     which contain at most `cutoff` number of output `rhss`. These sub-functions
-     are called by the top-level function that _build_function returns.
-     This helps in reducing the compile time of the generated function.
+  - `ShardedForm(cutoff, ncalls)`: Splits the generated code into smaller functions
+    called by the top-level function.
   - `MultithreadedForm()`: Multithreaded execution with a static split, evenly
     splitting the number of expressions per thread.
 - `fname`: Used by some targets for the name of the function in the target space.
@@ -336,7 +333,7 @@ _build_function(target::JuliaTarget, rhss, args...;
                 convert_oop = true, force_SA = false,
                 skipzeros = outputidxs===nothing,
                 fillzeros = skipzeros && !(typeof(rhss)<:SparseMatrixCSC),
-                parallel=SerialForm(), kwargs...)
+                parallel=nothing, kwargs...)
 ```
 
 Generates a Julia function which can then be utilized for further evaluations.
@@ -352,17 +349,16 @@ i.e., f(u,p,args...) for the out-of-place and scalar functions and
 
 Special Keyword Arguments:
 
-- `parallel`: The kind of parallelism to use in the generated function. Defaults
-  to `SerialForm()`, i.e. no parallelism. Large arrays may opt into
-  `ShardedForm()` via `parallel=` for faster compile; it is not selected
-  automatically because shard RuntimeGeneratedFunctions do not see
-  `postprocess_fbody` Let bindings. Note that the parallel forms are not
-  exported and thus need to be chosen like `Symbolics.SerialForm()`.
+- `parallel`: Defaults to `nothing`, which generates serial code like
+  `Symbolics.SerialForm()`. For a large, materialized dense array of scalar
+  expressions, `parallel = Symbolics.ShardedForm()` splits the generated code
+  into smaller functions and can shorten compilation. Each shard must be
+  independent of bindings introduced by `postprocess_fbody`. Use serial code
+  generation for sparse vectors. Qualify parallel forms with `Symbolics`.
   The choices are:
   - `SerialForm()`: Serial execution.
-  - `ShardedForm(cutoff, ncalls)`: splits the output function into sub-functions
-     which contain at most `cutoff` number of output `rhss`. These sub-functions
-     are called by the top-level function that _build_function returns.
+  - `ShardedForm(cutoff, ncalls)`: Splits the generated code into smaller functions
+    called by the top-level function.
   - `MultithreadedForm()`: Multithreaded execution with a static split, evenly
     splitting the number of expressions per thread.
 - `conv`: The conversion function of symbolic types to Expr. By default, this uses
@@ -414,9 +410,7 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
     end
     rhss = _recursive_unwrap(rhss)
     states.rewrites[:nanmath] = nanmath
-    # Do not default to ShardedForm: postprocess_fbody Let bindings are not
-    # visible inside shard RuntimeGeneratedFunctions, so observed-style
-    # equations error. Opt in with parallel=ShardedForm() when safe.
+    # Bindings introduced by postprocess_fbody are local to the outer function.
     dargs = map((x) -> destructure_arg(x[2], !checkbounds,
                                   Symbol("ˍ₋arg$(x[1])")), enumerate([args...]))
     i = findfirst(x->x isa DestructuredArgs, dargs)
