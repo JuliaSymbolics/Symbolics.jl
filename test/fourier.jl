@@ -122,8 +122,9 @@ end
 end
 
 @testset "phases of shifts" begin
-    # a shift is applied only where its phase is exact: a numeric phase is evaluated exactly,
-    # and a symbolic one only as ±k itself, which generated code forms with no rounding
+    # a shift is applied only where its phase is exact: at a numeric frequency, where it is
+    # evaluated exactly; generated code would round a symbolic one, even ±k itself for a
+    # rational or large integer k
     v = Float64(Int64(2)^52 + 1)
     for (T, x, k) in ((FourierTransform, t, w), (InverseFourierTransform, w, t))
         transform = T === FourierTransform ? fourier : inverse_fourier
@@ -131,11 +132,7 @@ end
         shifted(s, p; convention = :ordinary) = transform(f(x + s), x => p; convention)
         opaque(s, p; convention = :ordinary) = isequal(shifted(s, p; convention), T(x => p; convention)(f(x + s)))
         F(p; convention = :ordinary) = T(x => p; convention)(f(x))
-        # :ordinary: the phase is 2ks half-turns, so only s = ±1/2 is lowered at a symbolic k
-        for kv in (nextfloat(0.0), 1 // typemax(Int64), v, floatmax(Float64)), s in (1 // 2, -1 // 2)
-            @test multiplier(shifted(s, k), F(k), k, kv) == cis_ref(sgn * 2s * kv; halfturns = true)
-        end
-        for s in (1, 1 // 4, 3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
+        for s in (1 // 2, -1 // 2, 1, 1 // 4, 3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
             @test opaque(s, k)
         end
         # a numeric phase is computed exactly, floats included, and reduced by the period
@@ -158,11 +155,8 @@ end
         @test opaque(1, π)
         @test isequal(transform(f(π * x + 1), x => k; convention = :ordinary), T(x => k; convention = :ordinary)(f(π * x + 1)))
         for convention in (:angular, :unitary)
-            # e^{±ik} for s = ±1; `3k` or `τk` could be rounded by more than a radian
-            for s in (1, -1)
-                @test multiplier(shifted(s, k; convention), F(k; convention), k, v) == cis_ref(sgn * s * big(v))
-            end
-            for s in (3, 1 // 2, d, Int64(2)^60, (Int64(2)^51 + 1) // 2, big(2)^1000 + 12345)
+            # `3k` or `τk`, or `cos(k)` of a rational `k`, could be rounded by more than a radian
+            for s in (1, -1, 3, 1 // 2, d, Int64(2)^60, (Int64(2)^51 + 1) // 2, big(2)^1000 + 12345)
                 @test opaque(s, k; convention)
             end
             @test multiplier(shifted(3, v; convention), F(v; convention), k, 0.0) == cis_ref(sgn * 3 * big(v))
@@ -292,4 +286,8 @@ end
     v = collect(xs)
     H = Symbolics.hessian_sparsity(sum(v[i]^2 + v[i] * v[i + 1] for i in 1:127), v)
     @test Set(Tuple.(findall(H))) == Set([[(i, i) for i in 1:127]; [(i, i + 1) for i in 1:127]; [(i + 1, i) for i in 1:127]])
+    # an integral over a domain other than an interval has no bounds to visit
+    IN = Integral(t in Symbolics.DomainSets.ℕ)(a * t)
+    @test Matrix(Symbolics.jacobian_sparsity([IN], [a])) == Bool[1;;]
+    @test Matrix(Symbolics.hessian_sparsity(IN + A[1]^2, [A[1]])) == Bool[1;;]
 end

@@ -214,9 +214,10 @@ end
 
 # The multiplier e^{-iβkd/c} of the shift rule for `h(u)`, `u = c x + d`, or `nothing` where
 # it cannot be lowered exactly. `c` and `d` are recomputed from the exact values of the
-# constants and must be rational. A numeric phase is then evaluated by `_cis_exact`. A symbolic
-# one is accepted only as ±k itself, which generated code evaluates with no rounding of its
-# own; a product such as `3k` or `τk` could be rounded there by more than a turn.
+# constants and must be rational, and the evaluation point `k` must be a number: the phase is
+# then evaluated by `_cis_exact`. Generated code could round a symbolic phase by more than a
+# turn, in a product such as `3k` or `τk`, or in `cos(k)` itself for a rational or large
+# integer `k`.
 function _shift_phase(op::FourierOperator, u, narrow)
     c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
     _iszero(d) && return 1
@@ -225,14 +226,10 @@ function _shift_phase(op::FourierOperator, u, narrow)
     coeff = -_kernel_beta(op) * d // c
     halfturns = op.convention === :ordinary
     k = unwrap_const(_mapconsts(_exact, op.point))
-    if k isa Union{Integer, Rational}
-        z = _cis_exact(coeff * k, halfturns)
-        zr, zi = narrow(real(z)), narrow(imag(z))
-        return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
-    end
-    abs(coeff) == 1 || return nothing
-    θ = coeff > 0 ? Num(op.point) : -Num(op.point)
-    return halfturns ? Complex{Num}(cospi(θ), sinpi(θ)) : Complex{Num}(cos(θ), sin(θ))
+    k isa Union{Integer, Rational} || return nothing
+    z = _cis_exact(coeff * k, halfturns)
+    zr, zi = narrow(real(z)), narrow(imag(z))
+    return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
 end
 
 # h(c x + d) ↔ e^{-iβkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument
@@ -288,11 +285,10 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
     nonzero real number (not a symbol) and `d` real and free of `t`:
     ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention. A shift (``d ≠ 0``) is applied only
     when its phase is exact: `c` and `d` rational (floats count as the binary rationals they
-    are), and either a numeric evaluation point, whose phase is evaluated exactly, or a phase
-    that is the evaluation point itself, ``±ω`` (``d/c = ±1``, or ``±1/2`` in the `:ordinary`
-    convention), which generated code forms without rounding. A shift such as ``f(t - t_0)``
-    or ``f(t + 3)`` at a symbolic frequency stays unevaluated, since ``ωt_0`` or ``3ω`` could be
-    rounded by more than a turn.
+    are) and the evaluation point a number, so that the phase is evaluated exactly. At a
+    symbolic frequency a shift such as ``f(t - 1)`` stays unevaluated, since generated code
+    could round its phase by more than a turn (``cos(ω)`` of a rational or large integer ``ω``
+    already does).
 
 A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
 `Complex{Num}` or an array of them.

@@ -1153,7 +1153,7 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
                     v isa SymbolicT && _transform_depends_on(x, v) && (push!(I, i[]); push!(J, j))
                 end
             end
-            if operation(x) isa Integral
+            if operation(x) isa Integral && operation(x).domain.domain isa AbstractInterval
                 foreach(r ∘ unwrap, IntervalSets.endpoints(operation(x).domain.domain))
             end
             if literal_idx && SymbolicUtils.is_array_shape(shape(x))
@@ -1332,7 +1332,8 @@ function _unindexed_arrays(ex, found = Set{SymbolicT}(), is_indexee::Bool = fals
     literal_idx = is_scalar_indexed(ex) && all(_is_literal_index, Iterators.drop(args, 1))
     op = operation(ex)
     op isa FourierOperator && _unindexed_arrays(op.point, found)
-    op isa Integral && foreach(b -> _unindexed_arrays(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
+    op isa Integral && op.domain.domain isa AbstractInterval &&
+        foreach(b -> _unindexed_arrays(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
     for (k, a) in enumerate(args)
         _unindexed_arrays(a, found, literal_idx && k == 1)
     end
