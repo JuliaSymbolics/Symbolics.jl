@@ -48,8 +48,13 @@ _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 
 # `(sinpi(x), cospi(x))`, without rounding an exact `x` first.
 _exact_sincospi(x) = (sinpi(x), cospi(x))
-# `sinpi` of exact complex parts overflows
-_exact_sincospi(x::Complex) = (sinpi(float(x)), cospi(float(x)))
+# `sinpi` of exact complex parts overflows, and rounding the real part can move its zeros
+function _exact_sincospi(x::Complex{<:ExactReal})
+    s, c = _exact_sincospi(real(x))
+    πb = oftype(s, π) * float(imag(x))
+    sh, ch = sinh(πb), cosh(πb)
+    return (complex(s * ch, c * sh), complex(c * ch, -s * sh))
+end
 function _exact_sincospi(x::Integer)
     unit = one(float(x))
     return (zero(unit), isodd(x) ? -unit : unit)
@@ -63,18 +68,19 @@ function _exact_sincospi(x::Rational)
     return (F(sinpi(b)), F(cospi(b)))
 end
 
-# `n`-th derivative of `sinc`. The Taylor series loses accuracy as `n` grows.
+# `n`-th derivative of `sinc`.
 function dsinc(x::Number, n::Integer)
-    n <= 20 || throw(DomainError(n, "derivatives of sinc are evaluated up to order 20"))
     y = float(x)
-    y isa Real && isinf(y) && return zero(y)
+    isinf(real(y)) && isfinite(imag(y)) && return zero(y)
     # narrow floats cannot hold the intermediates
     if real(y) isa Union{Float16, Float32}
         return oftype(y, dsinc(convert(promote_type(typeof(y), Float64), y), n))
     end
-    # `sinpi` and `cospi` of a complex argument overflow before the quotient does
-    if y isa ComplexF64 && abs(imag(y)) > log(floatmax(Float64)) / 2π
-        return oftype(y, dsinc(Complex{BigFloat}(y), n))
+    # Both branches below lose bits in proportion to `n`, and `sinpi` and `cospi` of a complex
+    # argument overflow before the quotient does. `BigFloat` keeps its current precision,
+    # which this function must not change: `setprecision` is process-global on Julia 1.10.
+    if real(y) isa Float64 && (n > 20 || abs(imag(y)) > log(floatmax(Float64)) / 2π)
+        return oftype(y, dsinc(big(x), n))
     end
     # `-π` or `π^2` alone would be a `Float64`, whatever the type of `y`
     πy = oftype(real(y), π)
@@ -82,13 +88,15 @@ function dsinc(x::Number, n::Integer)
     if abs(y) < max(0.5, n / 8)  # false for NaN, on which the series would not terminate
         u = πy * y
         m = Int(isodd(n))  # power of `u` in the leading term
-        power = isodd((n + m) ÷ 2) ? -u^m : u^m
+        # its factor `y^m` is applied last, so that a tiny `y` does not underflow the sum
+        lead = isodd(n) ? y : one(y)
+        power = isodd((n + m) ÷ 2) ? -πy^m : πy^m
         total = power / (n + m + 1)
         while true
             power *= -u^2 / ((m + 1) * (m + 2))
             m += 2
             next = total + power / (n + m + 1)
-            isequal(next, total) && return πy^n * total  # also stops on NaN
+            isequal(next, total) && return πy^n * total * lead  # also stops on NaN
             total = next
         end
     end
@@ -112,11 +120,19 @@ end
 # Strips dual numbers, whose perturbations must not decide where an impulse sits.
 _primal(x) = x
 
+const _IMPULSE_MESSAGE = "a Dirac impulse is a distribution and has no value here"
+
 # Value of an impulse located where `r == 0`.
 function _impulse(r::Real, t::Real)
-    message = "a Dirac impulse is a distribution and has no value here"
-    iszero(_primal(r)) && throw(DomainError(t, message))
+    iszero(_primal(r)) && throw(DomainError(t, _IMPULSE_MESSAGE))
     return isnan(r) ? float(r) : zero(float(r))
+end
+
+# `dirac(t - a, n)`. Compares `t` with `a` instead of subtracting, which can wrap or overflow
+# for exact arguments.
+function _dirac_at(t::Real, a::Real, n::Integer)
+    _primal(t) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
+    return isnan(t) ? float(t) : zero(float(t))
 end
 
 """
@@ -157,10 +173,11 @@ end
 
 # Zero exactly when `t` is a multiple of `T`.
 function _comb_remainder(t::Real, T::Real)
-    # `rem` of integers or rationals can overflow, and rounds them when mixed with floats
+    # `rem` of integers or rationals can overflow, and rounds them when mixed with floats.
+    # `rem` of floats is exact, so only values that do not convert exactly need rationals.
     stored = Union{ExactReal, AbstractFloat}
     if (t isa ExactReal || T isa ExactReal) && t isa stored && T isa stored &&
-            isfinite(t) && isfinite(T)
+            isfinite(t) && isfinite(T) && !(float(t) == t && float(T) == T)
         F = float(promote_type(typeof(t), typeof(T)))
         return iszero(rem(Rational{BigInt}(t), Rational{BigInt}(T))) ? zero(F) : one(F)
     end
@@ -186,14 +203,17 @@ dirac(t::Num, n::Integer) = Num(dirac(unwrap(t), n))
     signatures = [(Num, Integer), (SymbolicT, Integer)]
 end
 @register_symbolic dtri(t)
+@register_symbolic _dirac_at(t, a, n::Integer)
 
 @register_derivative heaviside(t) 1 dirac(t)
-@register_derivative rect(t) 1 dirac(t + 1 // 2) - dirac(t - 1 // 2)
+@register_derivative rect(t) 1 _dirac_at(t, -1 // 2, 0) - _dirac_at(t, 1 // 2, 0)
 @register_derivative tri(t) 1 dtri(t)
-@register_derivative dtri(t) 1 dirac(t + 1) - 2 * dirac(t) + dirac(t - 1)
+@register_derivative dtri(t) 1 _dirac_at(t, -1, 0) - 2 * dirac(t) + _dirac_at(t, 1, 0)
 @register_derivative dirac(t) 1 dirac(t, 1)
 @register_derivative dirac(t, n) 1 dirac(t, Base.Checked.checked_add(unwrap_const(n), 1))
-# The derivative of `sinc` is `cosc`, which comes from DiffRules.
+@register_derivative _dirac_at(t, a, n) 1 _dirac_at(t, a, Base.Checked.checked_add(unwrap_const(n), 1))
+# Not Base's `cosc`, the DiffRules derivative: it overflows for large imaginary parts.
+@register_derivative Base.sinc(x) 1 dsinc(x, 1)
 @register_derivative Base.cosc(x) 1 dsinc(x, 2)
 @register_derivative dsinc(x, n) 1 dsinc(x, Base.Checked.checked_add(unwrap_const(n), 1))
 

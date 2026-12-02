@@ -121,6 +121,9 @@ end
     end
     @test isnan(diraccomb(1 // 0, 1))
     @test diraccomb(3, Inf) == 0
+    allocated(x, T) = @allocated diraccomb(x, T)
+    allocated(0.25, 1)
+    @test allocated(0.25, 1) == 0
 end
 
 @testset "sinc's second derivative does not allocate for machine integers" begin
@@ -165,8 +168,8 @@ end
         @test f(z) ≈ reference(z) rtol = 16 * eps(typeof(real(z)))
     end
     # exact complex parts
-    @test Symbolics.dsinc(complex(typemax(Int) // 3, 0 // 1), 2) ≈
-        reference(float(typemax(Int) // 3) + 0im)
+    @test Symbolics.dsinc(complex(typemax(Int64) // 3, Int64(0) // 1), 2) ≈
+        reference(complex(big(typemax(Int64)) // 3, 0)) rtol = 1.0e-14
     @test f(0.0 + 0.0im) ≈ -π^2 / 3
     @test isnan(f(complex(NaN, 0.0)))
 end
@@ -270,8 +273,73 @@ end
         @test dsinc(T(0), 10) ≈ T(-big(π)^10 / 11)
         @test dsinc(T(0), 11) === zero(T)
     end
-    for x in (0.0, Float16(90), big(0.5), 1.0im)
-        @test_throws DomainError dsinc(x, 21)
+    # above order 20, folded and generated, and in the Taylor branch
+    ex = sinc(t)
+    for _ in 1:21
+        ex = d(ex)
+    end
+    @test reference(12.5, 21) ≈ big"-298534906.692738268843333" rtol = 1.0e-20
+    @test at(ex, t => 12.5) ≈ reference(12.5, 21) rtol = 1.0e-12
+    @test build_function(ex, t; expression = Val{false})(12.5) ≈ reference(12.5, 21) rtol = 1.0e-12
+    for n in (21, 40, 100), x in (0.0, 0.4, 2.5, -3.0, 10.0, 0.5im)
+        @test dsinc(x, n) ≈ reference(x, n) atol = 1.0e-12 * π^n / (n + 1)
+    end
+    # just past the switch from the series to the recurrence, which is unstable there
+    for n in (21, 40, 100)
+        @test dsinc(n / 8 + 0.01, n) ≈ reference(n / 8 + 0.01, n) rtol = 1.0e-12
+    end
+    @test dsinc(Float32(0.4), 21) isa Float32
+    @test dsinc(Float32(0.4), 21) ≈ reference(0.4f0, 21) rtol = 1.0e-5
+    @test dsinc(big(0.5), 21) ≈ reference(0.5, 21) rtol = 1.0e-60
+    @test dsinc(0.0, 22) ≈ -π^22 / 23
+    @test dsinc(nextfloat(0.0), 5) ≈ -big(π)^6 * nextfloat(0.0) / 7 atol = 2 * nextfloat(0.0)
+    @test dsinc(complex(Inf, 1.0), 2) == dsinc(complex(-Inf, -1.0), 3) == 0
+end
+
+@testset "first derivative of sinc at large imaginary arguments" begin
+    f = build_function(d(sinc(t)), t; expression = Val{false})
+    reference(y) = setprecision(BigFloat, 512) do
+        b = big(y)
+        -im * (cosh(big(π) * b) / b - sinh(big(π) * b) / (big(π) * b^2))
+    end
+    for y in (225.0, 226.0, -226.0)
+        @test isfinite(f(y * im))
+        @test f(y * im) ≈ reference(y) rtol = 1.0e-12
+    end
+    @test isequal(d(d(sinc(t))), Symbolics.dsinc(t, 2))
+end
+
+@testset "exact complex arguments of the sinc second derivative" begin
+    f = build_function(d(d(sinc(t))), t; expression = Val{false})
+    m = Int64(2)^53 + 1
+    # `sinpi(x)` is `π x sinc(x)`, so the second derivative at a nonzero integer is `-2 (-1)^m / m^2`
+    @test f(complex(m, 0)) ≈ 2 / big(m)^2 rtol = 1.0e-14
+    @test f(complex(-m, Int64(0))) ≈ 2 / big(m)^2 rtol = 1.0e-14
+end
+
+@testset "expanded pulse derivatives at exact extreme arguments" begin
+    m = typemax(Int64)
+    exs = (d(rect(t)), d(d(rect(t))), d(d(tri(t))), d(d(d(tri(t)))))
+    off = (m, typemin(Int64), typemax(UInt), m // 1, typemin(Int64) // 1, 1 // m, UInt(2), 2.0^70)
+    for ex in exs
+        f = build_function(ex, t; expression = Val{false})
+        for x in off
+            @test f(x) == 0
+            @test at(ex, t => x) == 0
+        end
+    end
+    impulses = ((1 // 2, -1 // 2, 0.5, -0.5f0), (-1, 0, 1, UInt(0), UInt(1), Int64(-1) // Int64(1), -1.0))
+    for (ex, xs) in zip(exs, (impulses[1], impulses[1], impulses[2], impulses[2]))
+        f = build_function(ex, t; expression = Val{false})
+        for x in xs
+            @test_throws DomainError f(x)
+            @test_throws DomainError at(ex, t => x)
+        end
+    end
+    for ex in exs[1:2]
+        f = build_function(ex, t; expression = Val{false})
+        @test f(UInt(0)) == 0
+        @test at(ex, t => UInt(0)) == 0
     end
 end
 
@@ -303,18 +371,20 @@ end
 @testset "derivatives" begin
     @test isequal(d(heaviside(t)), dirac(t))
     @test isequal(d(heaviside(2t - a)), 2dirac(2t - a))
-    @test isequal(d(rect(t)), dirac(t + 1 // 2) - dirac(t - 1 // 2))
-    @test isequal(d(rect(a * t)), a * (dirac(a * t + 1 // 2) - dirac(a * t - 1 // 2)))
+    δ = Symbolics._dirac_at  # `δ(t, a, n)` is `dirac(t - a, n)`
+    @test isequal(d(rect(t)), δ(t, -1 // 2, 0) - δ(t, 1 // 2, 0))
+    @test isequal(d(d(rect(t))), δ(t, -1 // 2, 1) - δ(t, 1 // 2, 1))
+    @test isequal(d(rect(a * t)), a * (δ(a * t, -1 // 2, 0) - δ(a * t, 1 // 2, 0)))
     @test isequal(d(tri(t)), Symbolics.dtri(t))
-    @test isequal(d(d(tri(t))), dirac(t + 1) - 2dirac(t) + dirac(t - 1))
+    @test isequal(d(d(tri(t))), δ(t, -1, 0) - 2dirac(t) + δ(t, 1, 0))
     for x in (-2.0, -1.5, -0.5, 0.25, 0.75, 1.5)
         @test at(d(tri(t)), t => x) ≈ (tri(x + 1.0e-6) - tri(x - 1.0e-6)) / 2.0e-6 atol = 1.0e-8
     end
     @test isequal(d(dirac(t)), dirac(t, 1))
     @test isequal(d(d(heaviside(t))), dirac(t, 1))
     @test isequal(d(dirac(t, 1)), dirac(t, 2))
-    @test isequal(d(sinc(t)), cosc(t))
-    @test isequal(d(sinc(a * t)), a * cosc(a * t))
+    @test isequal(d(sinc(t)), Symbolics.dsinc(t, 1))
+    @test isequal(d(sinc(a * t)), a * Symbolics.dsinc(a * t, 1))
     @test Symbolics.is_derivative(Symbolics.unwrap(d(diraccomb(t, T))))
     @test_throws OverflowError d(dirac(t, typemax(Int)))
     for x in (t, Symbolics.unwrap(t))
