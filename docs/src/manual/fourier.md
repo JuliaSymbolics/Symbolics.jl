@@ -11,14 +11,16 @@ using Symbolics
 @syms f(t)
 
 fourier(3f(t), t => ω)       # 3F(ω)
-fourier(f(t - t₀), t => ω)   # e^{-iωt₀} F(ω)
+fourier(f(t - 1), t => ω)    # e^{-iω} F(ω)
 fourier(f(-2t), t => ω)      # F(-ω/2)/2
+fourier(f(t - t₀), t => ω)   # stays unevaluated: generated code could round ωt₀
 fourier(f(t)^2, t => ω)      # stays unevaluated
 ```
 
-The rules are linearity and the shift, scaling and reversal of a symbolic function. Anything
-else stays an exact, unevaluated transform term. Results are `Complex{Num}` in Cartesian form,
-so a transform term appears through `real(FourierTransform(t => ω)(f(t)))` and
+The rules are linearity and the shift, scaling and reversal of a symbolic function, with a
+shift applied only when its phase is exact (see [`expand_transforms`](@ref)). Anything else
+stays an exact, unevaluated transform term. Results are `Complex{Num}` in Cartesian form, so a
+transform term appears through `real(FourierTransform(t => ω)(f(t)))` and
 `imag(FourierTransform(t => ω)(f(t)))`. The `convention` keyword selects `:angular` (the
 default), `:ordinary` or `:unitary`.
 

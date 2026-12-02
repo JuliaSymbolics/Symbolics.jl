@@ -41,6 +41,15 @@ function evalnum(ex, vals)
 end
 evalnum(z::Complex{Num}, vals) = evalnum(real(z), vals) + im * evalnum(imag(z), vals)
 
+# The multiplier of the transform term `F` in `result`, as generated code evaluates it at `k = kv`.
+function multiplier(result, F, k, kv)
+    ex = substitute(result, Dict(real(F) => 1, imag(F) => 0))
+    return build_function(real(ex), k; expression = Val(false))(kv) +
+        im * build_function(imag(ex), k; expression = Val(false))(kv)
+end
+# e^{iθ}, or e^{iπθ} if `halfturns`, correctly rounded to `ComplexF64`
+cis_ref(θ; halfturns = false) = setprecision(() -> ComplexF64(cis((halfturns ? big(π) : 1) * big(θ))), BigFloat, 4096)
+
 @testset "rules agree with quadrature of the definition" begin
     # forward in `t`, evaluated at `w`; inverse in `w`, evaluated at `t`
     for (T, x, k) in ((FourierTransform, t, w), (InverseFourierTransform, w, t)),
@@ -96,64 +105,67 @@ end
     # exact: integer arithmetic does not wrap around
     m = typemin(Int)
     @test isequal(fourier(f(m * t), t => w), abs(1 // big(m)) * FourierTransform(t => w * (1 // big(m)))(f(t)))
-    @test isequal(fourier(f(Int64(2)^62 * (2t + a)), t => w), fourier(f(big(2)^63 * t + big(2)^62 * a), t => w))
+    lowered = fourier(f(Int64(2)^62 * (2t + 1)), t => 1)
+    @test !isequal(lowered, FourierTransform(t => 1)(f(Int64(2)^62 * (2t + 1))))
+    @test isequal(lowered, fourier(f(big(2)^63 * t + big(2)^62), t => 1))
     # floats are computed without underflow or overflow, and a result a Float64 cannot hold
     # leaves the term unevaluated
     small = fourier(f(1.0e-170t + 1.0e-170), t => 1.0e-170)
-    @test Symbolics.hasnode(z -> iscall(z) && operation(z) === sin, unwrap(imag(small)))
-    for (ex, k) in ((f(t + 1.0e300), 1.0e300), (f(t + 1.0e-200), 1.0e-200), (f(1.0e200t + 1.0e-200a), w), (f(t + 1.1), 1.0e20))
+    @test multiplier(small, FourierTransform(t => 1.0)(f(t)), w, 0.0) ≈ 1.0e170 * cis(1.0e-170)
+    for (s, k) in ((1.0e300, 1.0e300), (1.1, 1.0e20))
+        @test multiplier(fourier(f(t + s), t => k), FourierTransform(t => k)(f(t)), w, 0.0) == cis_ref(big(s) * big(k))
+    end
+    for (ex, k) in ((f(t + 1.0e-200), 1.0e-200), (f(1.0e200t + 1.0e-200a), w))
         @test isequal(fourier(ex, t => k), FourierTransform(t => k)(ex))
     end
-    @test !isequal(fourier(f(t + 1.0e8), t => w), FourierTransform(t => w)(f(t + 1.0e8)))  # an exact phase coefficient
-    @test Symbolics._hasbigfloat(real(fourier(f(t + big(1) / 3), t => w)))
+    @test Symbolics._hasbigfloat(real(fourier(f(t + big(1) / 3), t => 1)))
 end
 
-@testset "phases of large exact shifts" begin
-    # the phase multiplier as generated code evaluates it, at frequency `kv`
-    function multiplier(result, F, k, kv)
-        ex = substitute(result, Dict(real(F) => 1, imag(F) => 0))
-        return build_function(real(ex), k; expression = Val(false))(kv) +
-            im * build_function(imag(ex), k; expression = Val(false))(kv)
-    end
+@testset "phases of shifts" begin
+    # a shift is applied only where its phase is exact: a numeric phase is evaluated exactly,
+    # and a symbolic one only as ±k itself, which generated code forms with no rounding
     v = Float64(Int64(2)^52 + 1)
     for (T, x, k) in ((FourierTransform, t, w), (InverseFourierTransform, w, t))
         transform = T === FourierTransform ? fourier : inverse_fourier
-        ordinary(s, p) = transform(f(x + s), x => p; convention = :ordinary)
-        # :ordinary: e^{∓2πiks} is exactly 1 for an integer ks and -1 for an odd half-integer one
-        # a phase 2^-m k is formed exactly in generated code, without overflow, so an odd one
-        # stays odd
-        F = T(x => k; convention = :ordinary)(f(x))
-        for (s, z) in ((1 // 2, -1), (1 // 4, T === FourierTransform ? im : -im))
-            @test multiplier(ordinary(s, k), F, k, v) == z
+        sgn = T === FourierTransform ? 1 : -1  # f(x + s) has the phase e^{sgn iβ ks}
+        shifted(s, p; convention = :ordinary) = transform(f(x + s), x => p; convention)
+        opaque(s, p; convention = :ordinary) = isequal(shifted(s, p; convention), T(x => p; convention)(f(x + s)))
+        F(p; convention = :ordinary) = T(x => p; convention)(f(x))
+        # :ordinary: the phase is 2ks half-turns, so only s = ±1/2 is lowered at a symbolic k
+        for kv in (nextfloat(0.0), 1 // typemax(Int64), v, floatmax(Float64)), s in (1 // 2, -1 // 2)
+            @test multiplier(shifted(s, k), F(k), k, kv) == cis_ref(sgn * 2s * kv; halfturns = true)
         end
-        @test multiplier(ordinary(1 // 2, k), F, k, floatmax(Float64)) == 1
-        # any other product could be rounded to the wrong parity or overflow, so the term
-        # stays unevaluated
-        for s in (1, Int64(2)^20, Int64(2)^60, 3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
-            @test isequal(ordinary(s, k), T(x => k; convention = :ordinary)(f(x + s)))
+        for s in (1, 1 // 4, 3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
+            @test opaque(s, k)
         end
         # a numeric phase is computed exactly, floats included, and reduced by the period
         for (p, s, z) in (
                 (v, 3 // 2, -1), (0.5, big(2)^1000 + 1, -1), (1 // 2, big(2)^1000 + 1, -1), (1, big(2)^1000 + 12345, 1),
                 (1, big(2)^1000 + 1 // 2, -1), (1.0, big(2)^1000 + 1 // 2, -1), (5.0, Float64(Int64(2)^50) + 0.5, -1),
             )
-            @test multiplier(ordinary(s, p), T(x => p; convention = :ordinary)(f(x)), k, 0.0) == z
+            @test multiplier(shifted(s, p), F(p), k, 0.0) == z
         end
-        # an irrational scale or frequency would be rounded before the reduction
-        @test isequal(transform(f(π * x), x => k; convention = :ordinary), T(x => k; convention = :ordinary)(f(π * x)))
-        @test isequal(ordinary(Int64(2)^60, π), T(x => π; convention = :ordinary)(f(x + Int64(2)^60)))
-        # and keeps its sign, so a small negative phase is not rounded to zero
-        Fk = T(x => 1; convention = :ordinary)(f(x))
-        z = multiplier(ordinary(-1.0e-20, 1), Fk, k, 1.0)
-        @test imag(z) ≈ (T === FourierTransform ? -1 : 1) * 2π * 1.0e-20
-        # nor is a phase just short of a full turn, 2 - 2^-103, rounded to the full turn
+        # about the nearest quarter turn, so a phase close to a half turn keeps its small component
+        s = (Int64(2)^55 - 1) // Int64(2)^56
+        @test multiplier(shifted(s, 1), F(1), k, 0.0) == cis_ref(sgn * 2s; halfturns = true)
+        @test imag(cis_ref(2s; halfturns = true)) == 8.71967124502158e-17
+        z = multiplier(shifted(-1.0e-20, 1), F(1), k, 1.0)
+        @test imag(z) ≈ -sgn * 2π * 1.0e-20
         p = 1.0 + eps()
-        z = multiplier(ordinary(1.0 - eps(), p), T(x => p; convention = :ordinary)(f(x)), k, 0.0)
-        @test imag(z) ≈ (T === FourierTransform ? -1 : 1) * π * 2.0^-103
-        # a large exact phase constant, which a float frequency would round, leaves the term unevaluated
-        for convention in (:angular, :unitary),
-                s in (Int64(2)^60, (Int64(2)^51 + 1) // 2, Int64(2)^55 + 1, big(2)^1000 + 12345, (Int64(2)^55 + 1) // 2)
-            @test isequal(transform(f(x + s), x => k; convention), T(x => k; convention)(f(x + s)))
+        z = multiplier(shifted(1.0 - eps(), p), F(p), k, 0.0)
+        @test imag(z) ≈ -sgn * π * 2.0^-103
+        # an irrational scale or frequency would be rounded before the reduction
+        @test opaque(1, π)
+        @test isequal(transform(f(π * x + 1), x => k; convention = :ordinary), T(x => k; convention = :ordinary)(f(π * x + 1)))
+        for convention in (:angular, :unitary)
+            # e^{±ik} for s = ±1; `3k` or `τk` could be rounded by more than a radian
+            for s in (1, -1)
+                @test multiplier(shifted(s, k; convention), F(k; convention), k, v) == cis_ref(sgn * s * big(v))
+            end
+            for s in (3, 1 // 2, d, Int64(2)^60, (Int64(2)^51 + 1) // 2, big(2)^1000 + 12345)
+                @test opaque(s, k; convention)
+            end
+            @test multiplier(shifted(3, v; convention), F(v; convention), k, 0.0) == cis_ref(sgn * 3 * big(v))
         end
     end
 end
@@ -249,4 +261,35 @@ end
 
     # generated code cannot evaluate a transform term
     @test_throws UndefVarError build_function(real(T), w; expression = Val(false))(1.0)
+end
+
+@testset "dense, sparse and scalar derivatives of transform terms agree" begin
+    u = real(FourierTransform(t => w)(f(t)))
+    Jd = Symbolics.jacobian([u], [w])
+    @test !isequal(Jd[1, 1], 0)
+    @test isequal(Jd[1, 1], Symbolics.sparsejacobian([u], [w])[1, 1])
+    @test isequal(Jd[1, 1], Symbolics.gradient(u, [w])[1])
+    Hd = Symbolics.hessian(u, [w])
+    @test !isequal(Hd[1, 1], 0)
+    @test isequal(Hd[1, 1], Symbolics.sparsehessian(u, [w])[1, 1])
+    # the moving bound of a sibling integral pairs with the evaluation point
+    @variables x
+    J = Integral(x in Symbolics.DomainSets.ClosedInterval(0, a))(x)
+    S = Symbolics.hessian_sparsity(u * J, [a, w])
+    @test S[1, 2] && S[2, 1]
+    mixed = expand_derivatives(Differential(a)(expand_derivatives(Differential(w)(u * J))))
+    @test !isequal(mixed, 0)
+    @test isequal(Symbolics.sparsehessian(u * J, [a, w])[1, 2], mixed)
+end
+
+@testset "indexed arrays in hessian_sparsity" begin
+    @variables A[1:3] xs[1:128]
+    @syms G(v::AbstractVector)::Real
+    # an array in an integral's bound is not seen element by element
+    JA = Integral(t in Symbolics.DomainSets.ClosedInterval(0, Num(G(A))))(t)
+    @test_throws ErrorException Symbolics.hessian_sparsity(JA, [A[1]])
+    @test Matrix(Symbolics.hessian_sparsity(A[1]^2, [A[1]])) == Bool[1;;]
+    v = collect(xs)
+    H = Symbolics.hessian_sparsity(sum(v[i]^2 + v[i] * v[i + 1] for i in 1:127), v)
+    @test Set(Tuple.(findall(H))) == Set([[(i, i) for i in 1:127]; [(i, i + 1) for i in 1:127]; [(i + 1, i) for i in 1:127]])
 end

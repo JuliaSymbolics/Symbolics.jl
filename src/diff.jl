@@ -969,12 +969,15 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
         vars = Symbolics.scalarize(vars)
     end
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
-    op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
+    # `search_variables` does not see a transform's evaluation point, so those entries are not skipped.
+    op_varsets = map(ops) do op
+        unwrap(op) isa SymbolicT && SymbolicUtils.query(is_fourier_term, unwrap(op)) ? nothing : _augment_with_call_args!(SymbolicUtils.search_variables(op))
+    end
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
-        (v in op_varsets[i] ||
+        (op_varsets[i] === nothing || v in op_varsets[i] ||
             (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))) || continue
         result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
@@ -1150,6 +1153,9 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
                     v isa SymbolicT && _transform_depends_on(x, v) && (push!(I, i[]); push!(J, j))
                 end
             end
+            if operation(x) isa Integral
+                foreach(r ∘ unwrap, IntervalSets.endpoints(operation(x).domain.domain))
+            end
             if literal_idx && SymbolicUtils.is_array_shape(shape(x))
                 foreach(r ∘ Base.Fix1(getindex, x), SU.stable_eachindex(x)) # if `x` is e.g. `arr[1:2]`, also visit `arr[1]` and `arr[2]` (only the latter are in `vars`)
             end
@@ -1311,19 +1317,26 @@ const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affi
 # among its arguments) or its integrand. The check is structural, since either may hold
 # symbolic arrays, and conservative: any operator term inside counts as depending on `x`.
 function _transform_depends_on(z::SymbolicT, x::SymbolicT)
-    deps = ex -> _depends_on(ex, x) || is_scalar_indexed(x) && _occurs_unindexed(arguments(x)[1], ex)
+    deps = ex -> _depends_on(ex, x) || is_scalar_indexed(x) && arguments(x)[1] in _unindexed_arrays(ex)
     return deps(operation(z).point) || deps(only(arguments(z)))
 end
 
-# Whether the array `arr` occurs in `ex` other than as `arr[i]` with a literal index, where
-# the linearity analysis does not see its elements.
-function _occurs_unindexed(arr::SymbolicT, ex)
-    isequal(ex, arr) && return true
-    ex isa SymbolicT && iscall(ex) || return false
+# The arrays that occur in `ex` other than as `arr[i]` with a literal index, where the
+# linearity analysis does not see their elements. Operator fields count too: the evaluation
+# point of a transform and the bounds of an integral.
+function _unindexed_arrays(ex, found = Set{SymbolicT}(), is_indexee::Bool = false)
+    ex isa SymbolicT || return found
+    is_indexee || !SymbolicUtils.is_array_shape(shape(ex)) || push!(found, ex)
+    iscall(ex) || return found
     args = arguments(ex)
-    is_scalar_indexed(ex) && isequal(args[1], arr) && all(_is_literal_index, Iterators.drop(args, 1)) && return false
-    operation(ex) isa FourierOperator && _occurs_unindexed(arr, operation(ex).point) && return true
-    return any(a -> _occurs_unindexed(arr, a), args)
+    literal_idx = is_scalar_indexed(ex) && all(_is_literal_index, Iterators.drop(args, 1))
+    op = operation(ex)
+    op isa FourierOperator && _unindexed_arrays(op.point, found)
+    op isa Integral && foreach(b -> _unindexed_arrays(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
+    for (k, a) in enumerate(args)
+        _unindexed_arrays(a, found, literal_idx && k == 1)
+    end
+    return found
 end
 
 """
@@ -1356,9 +1369,12 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; throw for those rather than return a silently wrong pattern
-    for ui in u
-        ui isa SymbolicT && is_scalar_indexed(ui) && _occurs_unindexed(arguments(ui)[1], expr) &&
-            error("Differentiation of `$ui` inside lazy array expressions is not supported; scalarize the expression with `Symbolics.scalarize` first")
+    if any(ui -> ui isa SymbolicT && is_scalar_indexed(ui), u)
+        arrays = _unindexed_arrays(expr)
+        for ui in u
+            ui isa SymbolicT && is_scalar_indexed(ui) && arguments(ui)[1] in arrays &&
+                error("Differentiation of `$ui` inside lazy array expressions is not supported; scalarize the expression with `Symbolics.scalarize` first")
+        end
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
     f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)

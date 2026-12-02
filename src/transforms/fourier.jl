@@ -198,36 +198,41 @@ _hasbigfloat(ex) = _anyconst(v -> v isa BigFloat, ex)
 _nonfinite(ex) = _anyconst(v -> v isa Number && !isfinite(v), ex)
 # a finite float as the binary rational it represents
 _exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen(v)
-# 2^m with m <= 0, by which a float is multiplied exactly and without overflow
-_ispow2_atmost1(v) = v isa Union{Integer, Rational} && isone(abs(numerator(v))) && ispow2(denominator(v))
-
-# The `:ordinary` phase `θ` of `h(u)`, in units of π, recomputed from the exact values of the
-# constants. A numeric phase is reduced exactly by the period 2 of `cospi` and `sinpi`, and
-# must be rational (an irrational constant such as `π` would be rounded first). A symbolic one
-# is kept only as 2^m times a single factor, with m <= 0, a product that floating-point
-# arithmetic forms exactly and cannot overflow; any other product could be rounded to the
-# wrong parity in generated code. Otherwise the phase becomes `NaN` and the term stays
-# unevaluated.
-function _ordinary_phase(op::FourierOperator, u, θ, narrow)
-    c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
-    unwrap_const(c) isa Union{Integer, Rational} || return Num(NaN)
-    θx = unwrap(-_kernel_beta(op) * Num(_mapconsts(_exact, op.point)) * (1 // unwrap_const(c)) * Num(d))
-    if SymbolicUtils.isconst(θx)
-        unwrap_const(θx) isa Union{Integer, Rational} || return Num(NaN)
-        # to [-1, 1], so that a phase just short of a full turn stays a small nonzero one
-        r = rem(unwrap_const(θx), 2, RoundNearest)
-        n = _narrow(r)
-        return Num(n isa Rational{BigInt} ? narrow(BigFloat(r)) : n)
+# e^{iθ} for a rational θ, or e^{iπθ} if `halfturns`, in `BigFloat`, with each component
+# accurate to far below a Float64 ulp of it. e^{iπθ} is reduced exactly to a residual of at most
+# a quarter turn about a multiple of a quarter turn. e^{iθ} cannot be reduced exactly, so it is
+# evaluated with enough bits for the size of θ and for a component near zero (by the bound
+# |θ - mπ/2| > (mq)^-8 for θ = p/q, from π's irrationality measure).
+function _cis_exact(θ, halfturns)
+    if halfturns
+        n = round(BigInt, 2θ)
+        return im^mod(n, 4) * setprecision(() -> cis(big(π) * (θ - n // 2)), BigFloat, 256)
     end
-    factors = ismul(θx) ? arguments(θx) : [θx]
-    coeff = prod(unwrap_const, filter(SymbolicUtils.isconst, factors); init = 1)
-    exact = !isadd(θx) && !isdiv(θx) && count(!SymbolicUtils.isconst, factors) == 1 && _ispow2_atmost1(coeff)
-    exact || return Num(NaN)
-    # the factor as `θ` has it, without the exact binary rationals of its float constants
-    θ = unwrap(θ)
-    factor = filter(!SymbolicUtils.isconst, ismul(θ) ? arguments(θ) : [θ])
-    length(factor) == 1 || return Num(NaN)
-    return _mapconsts(narrow, _narrow(coeff) * Num(only(factor)))
+    bits = 256 + 8 * (ndigits(numerator(θ); base = 2) + ndigits(denominator(θ); base = 2))
+    return setprecision(() -> cis(BigFloat(θ)), BigFloat, bits)
+end
+
+# The multiplier e^{-iβkd/c} of the shift rule for `h(u)`, `u = c x + d`, or `nothing` where
+# it cannot be lowered exactly. `c` and `d` are recomputed from the exact values of the
+# constants and must be rational. A numeric phase is then evaluated by `_cis_exact`. A symbolic
+# one is accepted only as ±k itself, which generated code evaluates with no rounding of its
+# own; a product such as `3k` or `τk` could be rounded there by more than a turn.
+function _shift_phase(op::FourierOperator, u, narrow)
+    c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
+    _iszero(d) && return 1
+    c, d = unwrap_const(c), unwrap_const(d)
+    c isa Union{Integer, Rational} && d isa Union{Integer, Rational} || return nothing
+    coeff = -_kernel_beta(op) * d // c
+    halfturns = op.convention === :ordinary
+    k = unwrap_const(_mapconsts(_exact, op.point))
+    if k isa Union{Integer, Rational}
+        z = _cis_exact(coeff * k, halfturns)
+        zr, zi = narrow(real(z)), narrow(imag(z))
+        return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
+    end
+    abs(coeff) == 1 || return nothing
+    θ = coeff > 0 ? Num(op.point) : -Num(op.point)
+    return halfturns ? Complex{Num}(cospi(θ), sinpi(θ)) : Complex{Num}(cos(θ), sin(θ))
 end
 
 # h(c x + d) ↔ e^{-iβkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument
@@ -246,25 +251,14 @@ function _transform_affine(op::FourierOperator, g::SymbolicT)
     ic = (c = unwrap_const(c)) isa Integer ? 1 // c : inv(c)
     keepbig = _hasbigfloat(g) || _hasbigfloat(op.point)
     narrow = v -> _narrow(v, keepbig)
-    k = Num(_mapconsts(_widen, op.point)) * ic
-    point = _mapconsts(narrow, k)
-    ordinary = op.convention === :ordinary
-    θ = -_kernel_beta(op) * k * Num(d)
-    if ordinary
-        θ = _ordinary_phase(op, args[only(i)], θ, narrow)
-    else
-        # a rounded phase constant this large would be off by more than about 1e-8 rad, and an
-        # exact one would be rounded once it meets a float frequency
-        lossy = (v, r) -> v isa BigFloat ? r != v : v isa Union{Integer, Rational}
-        θ = _mapconsts(v -> (r = narrow(v); lossy(v, r) && abs(v) > 2^26 ? NaN : r), θ)
-    end
+    point = _mapconsts(narrow, Num(_mapconsts(_widen, op.point)) * ic)
     scale = narrow(abs(ic))
-    # a float that cannot represent the phase, point or scale would make the result wrong
-    (_nonfinite(point) || _nonfinite(θ) || !isfinite(scale)) && return _transform_term(op, g)
+    phase = _shift_phase(op, args[only(i)], narrow)
+    # a float that cannot represent the point or scale would make the result wrong
+    (phase === nothing || _nonfinite(point) || !isfinite(scale)) && return _transform_term(op, g)
     newargs = collect(SymbolicT, args)
     newargs[only(i)] = x
     h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
-    phase = _iszero(θ) ? 1 : ordinary ? Complex{Num}(cospi(Num(θ)), sinpi(Num(θ))) : Complex{Num}(cos(Num(θ)), sin(Num(θ)))
     return phase * scale * _transform_term(_at(op, point), h)
 end
 
@@ -292,10 +286,13 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
   - linearity: sums, and factors that are provably free of the integration variable;
   - shift, scaling and reversal of a symbolic function, ``f(ct + d)``, with `c` a finite
     nonzero real number (not a symbol) and `d` real and free of `t`:
-    ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention. In the `:ordinary` convention
-    the phase ``2νd/c`` (in units of π) must be exact: a rational number, or a single symbolic
-    factor such as `ν` times ``2^{-m}``, ``m ≥ 0``, so that generated code can neither round it to
-    the wrong parity nor overflow.
+    ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention. A shift (``d ≠ 0``) is applied only
+    when its phase is exact: `c` and `d` rational (floats count as the binary rationals they
+    are), and either a numeric evaluation point, whose phase is evaluated exactly, or a phase
+    that is the evaluation point itself, ``±ω`` (``d/c = ±1``, or ``±1/2`` in the `:ordinary`
+    convention), which generated code forms without rounding. A shift such as ``f(t - t_0)``
+    or ``f(t + 3)`` at a symbolic frequency stays unevaluated, since ``ωt_0`` or ``3ω`` could be
+    rounded by more than a turn.
 
 A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
 `Complex{Num}` or an array of them.
