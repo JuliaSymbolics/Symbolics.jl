@@ -386,6 +386,13 @@ end
     )
 end
 
+@testset "Empty solve variables" begin
+    @variables x
+    for vars in ((), [], Num[])
+        @test_throws ArgumentError symbolic_solve([x - 1], vars; warns = false)
+    end
+end
+
 @testset "Multivar parametric" begin
     @variables x y a
     @test isequal(value(only(symbolic_solve([x + a, a - 1], x))), -1)

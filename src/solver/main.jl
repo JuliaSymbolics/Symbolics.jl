@@ -266,6 +266,7 @@ function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true) where
 
     if !x_univar
         x = vec(collect(Num, x))
+        isempty(x) && throw(ArgumentError("Solving a system requires at least one variable."))
         for e in expr
             for var in x
                 if !check_poly_inunivar(e, var)
