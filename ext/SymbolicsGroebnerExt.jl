@@ -305,13 +305,33 @@ function transendence_basis(sys, vars; ntrials = 3)
     return vars[setdiff(collect(1:length(vars)), best_pivots)]
 end
 
+function component_basis(eqs, vars)
+    polynomials, poly_to_bs = Symbolics.symbol_to_poly(eqs)
+    bs_to_poly = Bijections.active_inv(poly_to_bs)
+    indeterminates = collect(keys(bs_to_poly))
+    active_vars = intersect(Symbolics.unwrap.(vars), indeterminates)
+    params = setdiff(indeterminates, active_vars)
+    basis = groebner_basis_poly(polynomials, poly_to_bs; ordering = Lex(vcat(active_vars, params)))
+    poly_vars = [bs_to_poly[v] for v in active_vars]
+    pure_powers = falses(length(poly_vars))
+    for polynomial in basis
+        iszero(polynomial) && continue
+        # Over the parameter field, an empty leading support means the unit ideal
+        # and a pure power for each solve variable means a zero-dimensional ideal.
+        leading_degrees = maximum(m -> Tuple(MP.degree(m, v) for v in poly_vars), MP.monomials(polynomial))
+        support = findall(!iszero, leading_degrees)
+        isempty(support) && return nothing, false
+        length(support) == 1 && (pure_powers[only(support)] = true)
+    end
+    return Symbolics.wrap.(Symbolics.poly_to_symbol(basis, poly_to_bs)), count(pure_powers) < length(vars)
+end
+
 function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, warns = true)
     sol = solve_zerodim(eqs, vars; dropmultiplicity = dropmultiplicity, warns = warns)
     !isnothing(sol) && return sol
-    tr_basis = transendence_basis(eqs, vars)
-    isempty(tr_basis) && return nothing
+    basis, positive_dimensional = component_basis(eqs, vars)
+    positive_dimensional || return nothing
     # Factoring preserves components where a coefficient in the free variables vanishes.
-    basis = Symbolics.wrap.(Symbolics.groebner_basis(eqs))
     for (i, eq) in enumerate(basis)
         _, factors = Symbolics.factor_use_nemo(eq)
         filter!(f -> !isempty(intersect(Symbolics.get_variables(f), vars)), factors)
@@ -320,16 +340,24 @@ function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplici
         for factor in factors
             branch = copy(basis)
             branch[i] = factor
-            branch = Symbolics.wrap.(Symbolics.groebner_basis(branch))
-            isequal(branch, [1]) && continue
+            branch, _ = component_basis(branch, vars)
+            isnothing(branch) && continue
+            branch_vars = Symbolics.get_variables(branch)
+            active_vars = filter(v -> Symbolics.unwrap(v) in branch_vars, vars)
+            free_vars = setdiff(vars, active_vars)
             branch_solutions = Symbolics.solve_multivar(
-                branch, vars; dropmultiplicity = dropmultiplicity, warns = warns
+                branch, active_vars; dropmultiplicity = dropmultiplicity, warns = warns
             )
             isnothing(branch_solutions) && return nothing
+            for roots in branch_solutions, x in free_vars
+                roots[x] = x
+            end
             append!(solutions, branch_solutions)
         end
         return dropmultiplicity ? unique(solutions) : solutions
     end
+    tr_basis = transendence_basis(eqs, vars)
+    isempty(tr_basis) && return nothing
     vars_gen = setdiff(vars, tr_basis)
     # Empty vars_gen would send solve_zerodim into an infinite separating-form loop.
     isempty(vars_gen) && return nothing
