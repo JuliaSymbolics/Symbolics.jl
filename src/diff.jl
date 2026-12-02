@@ -571,27 +571,28 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
         BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
             res = Grad{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
             for (i, expr) in enumerate(res)
-                res[i] = executediff(D, expr; simplify, throw_no_derivative)
+                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative); simplify, throw_no_derivative)
             end
             return SConst(res)
         end
         BSImpl.Term(; f, args) && if f isa Divergence{false} end => begin
-            res = Divergence{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
+            res = expand_derivatives(Divergence{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative)); throw_no_derivative)
             return executediff(D, res; simplify, throw_no_derivative)
         end
         BSImpl.Term(; f, args) && if f isa Curl{false, 2} end => begin
-            res = Curl{true, 2}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
+            res = expand_derivatives(Curl{true, 2}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative)); throw_no_derivative)
             return executediff(D, res; simplify, throw_no_derivative)
         end
         BSImpl.Term(; f, args) && if f isa Curl{false, 3} end => begin
             res = Curl{true, 3}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
             for (i, expr) in enumerate(res)
-                res[i] = executediff(D, expr; simplify, throw_no_derivative)
+                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative); simplify, throw_no_derivative)
             end
             return SConst(res)
         end
         BSImpl.Term(; f, args) && if f isa Laplacian{false} end => begin
-            res = _expanded_der_op(f)(expand_derivatives(args[1]; throw_no_derivative))
+            # The second partials must be evaluated before `D` merges with them into a higher order.
+            res = executediff(f, args[1]; throw_no_derivative)
             return executediff(D, res; simplify, throw_no_derivative)
         end
         _ => nothing
@@ -1671,7 +1672,9 @@ The Laplacian operator `∇ ⋅ ∇` with respect to the independent variables
 
 `Laplacian{E}(vars)` stores a `Grad{E}(vars)` and a `Divergence{E}(vars)` and is also
 produced by `LinearAlgebra.dot(∇, ∇)`. Applied to a scalar field it produces the sum of
-second partial derivatives; applied to a vector field it acts componentwise.
+second partial derivatives; applied to a vector field it acts componentwise and returns a
+one-based vector, whatever the axes of the field. A `Laplacian` is a `Function`, so it
+broadcasts as a scalar and composes with a [`Differential`](@ref) through `*` or `∘`.
 
 `Laplacian{E}(grad, div; check = true)` throws an `ArgumentError` unless `grad` and `div` have
 identical ordered variables; `check = false` skips this validation. Composing a `Divergence`
@@ -1681,7 +1684,7 @@ with a `Grad` over different variables, or in a different order, does not produc
 See [`Grad`](@ref) for the meaning of `E`, the `check` keyword and the
 interaction with [`expand_derivatives`](@ref).
 """
-struct Laplacian{E}
+struct Laplacian{E} <: Function
     grad::Grad{E}
     div::Divergence{E}
 
@@ -1702,7 +1705,10 @@ function (lap::Laplacian{E})(x::SymbolicT) where {E}
     if SU.is_array_shape(shape)
         (shape isa SU.ShapeVecT && isone(length(shape))) ||
             throw(ArgumentError(lazy"`Laplacian` of an array field requires a vector field of known length. Got shape $shape."))
-        components = map(lap, _scalarized(x))::Vector{SymbolicT}
+        components = _scalarized(x)
+        components isa Vector{SymbolicT} ||
+            throw(ArgumentError(lazy"`Laplacian` cannot split the vector field $x into components."))
+        components = map(lap, components)
         return E ? components : SConst(components)
     end
     E && return lap.div(lap.grad(x))
@@ -1710,7 +1716,7 @@ function (lap::Laplacian{E})(x::SymbolicT) where {E}
 end
 (lap::Laplacian)(x::Num) = Num(lap(unwrap(x)))
 (lap::Laplacian)(x::Number) = lap(Num(x))
-(lap::Laplacian)(x::Complex{Num}) = Complex{Num}(lap(real(x)), lap(imag(x)))
+(lap::Laplacian)(x::Complex) = Complex{Num}(lap(real(x)), lap(imag(x)))
 (lap::Laplacian{false})(x::Arr{T, 1}) where {T} = Arr{T, 1}(lap(unwrap(x)))
 (lap::Laplacian{true})(x::Arr{T, 1}) where {T} = T.(lap(unwrap(x)))
 function (lap::Laplacian)(x::AbstractArray)
@@ -1868,6 +1874,22 @@ _expanded_der_op(d::Divergence{false}) = Divergence{true}(d.vars; check = false)
 _expanded_der_op(c::Curl{false}) = Curl{true}(c.vars; check = false)
 _expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad), _expanded_der_op(l.div); check = false)
 
+# A known-length sum with an operand of unknown length (`[x^3, y^4] + u`) does not scalarize,
+# so it is split by indexing each operand at the output positions.
+function _indexed_sum(arg::SymbolicT)
+    shape = SU.shape(arg)
+    (shape isa SU.ShapeVecT && isone(length(shape)) && iscall(arg) && operation(arg) === (+)) || return arg
+    buffer = SymbolicT[]
+    for i in only(shape)
+        terms = SArgsT()
+        for operand in arguments(arg)
+            push!(terms, operand[i])
+        end
+        push!(buffer, SU.add_worker(VartypeT, terms))
+    end
+    return buffer
+end
+
 # The eager operators index their argument, which `scalarize` does for any array of known vector
 # shape. `scalar * array` is by far the most common array-shaped argument, so it is scalarized directly.
 # Scalars and arrays of unknown length are returned unchanged.
@@ -1885,7 +1907,7 @@ function _scalarized(arg::SymbolicT)
         _ => begin
             scalarized = SU.scalarize(arg)
             scalarized isa Vector{SymbolicT} && return scalarized
-            scalarized isa SymbolicT && return scalarized
+            scalarized isa SymbolicT && return _indexed_sum(scalarized)
             scalarized = scalarized::AbstractVector
             buffer = SymbolicT[]
             for c in scalarized
@@ -1980,6 +2002,7 @@ function Base.show(io::IO, ::Laplacian)
     print(io, "∇⋅∇")
 end
 Base.nameof(::Laplacian) = Symbol("∇⋅∇")
+Base.:*(lap::Laplacian, D::Differential) = lap ∘ D
 
 function Base.show(io::IO, ::Curl)
     warn_load_latexify()

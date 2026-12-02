@@ -1156,7 +1156,7 @@ let
     @test isequal(expand_derivatives(c2(w)), 1 - a^2)
     @test iszero(expand_derivatives(Num(c2([a, b]))))
     @test iszero(expand_derivatives(Num((c2 ∘ Grad{false}([a, b]))(a^2 * b))))
-    @test isequal(expand_derivatives(Differential(a)(c2(w))), Differential(a, 2)(w[2]) - 2a)
+    @test isequal(expand_derivatives(Differential(a)(c2(w))), -2a)
     @test c2 == Curl{false}([a, b])
     @test hash(c2) == hash(Curl{false}([a, b]))
     @test c2 != Curl{false}([a, b, c[1]])
@@ -1327,6 +1327,54 @@ end
     @variables x y uxy(..)
     sub = substitute(Laplacian([x, y])(uxy(x, y)), Dict(uxy(x, y) => x^2 * y))
     @test isequal(expand_derivatives(sub), 2y)
+end
+
+@testset "An outer derivative expands the inner lazy vector operator first" begin
+    @variables x
+    @register_symbolic lap_opaque(x)
+    Dx = Differential(x)
+    for L in (Laplacian([x]), dot(Grad([x]), Grad([x])))
+        @test isequal(expand_derivatives(Dx(L(x))), 0)
+        @test isequal(expand_derivatives(Dx(L(sin(x)))), -cos(x))
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(Dx(L(lap_opaque(x))); throw_no_derivative = true)
+    end
+    # the other lazy operators are also expanded before the outer differential
+    @variables y z
+    @test isequal(unwrap_const(expand_derivatives(Dx(Divergence([x])([x^2])))), 2)
+    @test isequal(expand_derivatives(Dx(Divergence([x])(Grad([x])(sin(x))))), -cos(x))
+    @test isequal(expand_derivatives(Dx(Curl([x, y])([x^2 * y, x * y^3]))), -2x)
+    @test isequal(scalarize(expand_derivatives(Dx(Grad([x, y])(x^2 * y)))), [2y, 2x])
+    @test isequal(scalarize(expand_derivatives(Dx(Curl([x, y, z])([x^2, x * y, x^3])))), [0, -6x, 0])
+end
+
+@testset "Laplacian is a function and composes with `Differential`" begin
+    @variables x y
+    for E in (false, true), L in (Laplacian{E}([x, y]), dot(Grad{E}([x, y]), Grad{E}([x, y])))
+        @test isequal(broadcast((op, f) -> expand_derivatives(op(f)), L, [x^2, y^3]), [2, 6y])
+        @test isequal(expand_derivatives((L * Differential(x))(x^4 + y^4)), 24x)
+        @test isequal(expand_derivatives((Differential(x) * L)(x^4 + y^4)), 24x)
+    end
+end
+
+@testset "Vector Laplacian of a known-length sum with an unknown-length vector" begin
+    @variables x y u::Vector{Real}
+    field = Symbolics.Arr([x^3, y^4]) + u
+    for E in (false, true)
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), [6x, 12y^2])
+    end
+    # the result is one-based whatever the axes of the field
+    @variables w[0:1]
+    for E in (false, true)
+        @test axes(Laplacian{E}([x, y])(w)) == (1:2,)
+    end
+end
+
+@testset "Vector Laplacian of a numeric complex vector" begin
+    @variables x y
+    for E in (false, true)
+        res = Laplacian{E}([x, y])(ComplexF64[1 + 2im, 3 - im])
+        @test isequal(expand_derivatives.(res), [complex(Num(0), Num(0)), complex(Num(0), Num(0))])
+    end
 end
 
 @testset "`is_vector_operator` and `is_laplacian`" begin
