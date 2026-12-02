@@ -467,6 +467,17 @@ function symstruct_projection_root(x)
     return x
 end
 
+# Check only receivers: index operands are discrete, even when they contain `wrt`.
+function projection_has_receiver(x, wrt)
+    while iscall(x)
+        f = operation(x)
+        f isa SymbolicGetproperty || f === getindex || break
+        x = arguments(x)[1]
+        isequal(x, wrt) && return true
+    end
+    return false
+end
+
 """
     $(TYPEDSIGNATURES)
 
@@ -628,6 +639,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             elseif is_symstruct_projection(arg)
                 # distribute derivatives over the arguments of the record, and re-apply the projection chain to each derivative
                 root = symstruct_projection_root(arg)
+                projection_has_receiver(arg, D.x) && return D(arg)
                 SymbolicUtils.isconst(root) && return differential_zero(arg)
                 iscall(root) || return D(arg)
                 inner_args = arguments(root)
@@ -652,7 +664,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     # A constant array or array variable has no element expressions for the derivative to
                     # flow through, and indices are discrete. Only differentiating with respect to the array
                     # itself stays unevaluated.
-                    return isequal(arr, D.x) ? D(arg) : differential_zero(arg)
+                    return projection_has_receiver(arg, D.x) ? D(arg) : differential_zero(arg)
                 end
                 if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
                     operation(arr) === ifelse_branching)

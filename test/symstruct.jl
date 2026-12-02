@@ -402,7 +402,18 @@ end
 
     @variables i::Int
     c = Symbolics.SConst(DiffArr(1, Real[1, 2, 3]))
-    @test iszero(Symbolics.derivative(Symbolics.wrap(c).v[i], i))
+    row = Symbolics.wrap(c)
+    @test iszero(Symbolics.derivative(row.v[i], i))
+    @test isequal(SU.unwrap(Symbolics.derivative(row.v[i], row.v)),
+                  SU.unwrap(Differential(row.v)(row.v[i])))
+
+    # A constant record cannot be a Differential variable; a symbolic record can.
+    @test_throws ArgumentError Differential(c)
+    for receiver in (SU.unwrap(noarr), SU.unwrap(noarr.v))
+        Dr = Differential(receiver)
+        @test isequal(SU.unwrap(expand_derivatives(Dr(noarr.v[i]))),
+                      SU.unwrap(Dr(noarr.v[i])))
+    end
 
     # The derivative of a record that does not depend on the differentiation variable is
     # a zero of the *same* symtype, not a scalar `0`.
