@@ -121,6 +121,12 @@ end
     end
     @test isnan(diraccomb(1 // 0, 1))
     @test diraccomb(3, Inf) == 0
+    # an off-grid argument stays off the grid at any `BigFloat` precision
+    @test setprecision(() -> diraccomb(nextfloat(1.0), BigFloat(1)), BigFloat, 24) == 0
+    # a nonzero float is never a multiple of an irrational period
+    @test diraccomb(Float64(π), π) == diraccomb(2.0, π) == diraccomb(-3, π) == 0
+    @test_throws DomainError diraccomb(0.0, π)
+    @test isnan(diraccomb(Inf, π))
     allocated(x, T) = @allocated diraccomb(x, T)
     allocated(0.25, 1)
     @test allocated(0.25, 1) == 0
@@ -294,6 +300,31 @@ end
     @test dsinc(0.0, 22) ≈ -π^22 / 23
     @test dsinc(nextfloat(0.0), 5) ≈ -big(π)^6 * nextfloat(0.0) / 7 atol = 2 * nextfloat(0.0)
     @test dsinc(complex(Inf, 1.0), 2) == dsinc(complex(-Inf, -1.0), 3) == 0
+end
+
+@testset "high-order sinc derivatives do not depend on the BigFloat precision" begin
+    dsinc = Symbolics.dsinc
+    # Leibniz rule for `sinpi(y) * (π * y)^-1`, independent of both branches of `dsinc`
+    reference(x, n) = setprecision(BigFloat, 8192) do
+        y = big(x)
+        sum(
+            binomial(big(n), k) * big(π)^(n - k - 1) * sinpi(y + (n - k) // 2) *
+                (-1)^k * factorial(big(k)) / y^(k + 1) for k in 0:n
+        )
+    end
+    cases = (
+        (74.0, 600), (12.5, 21), (2.635, 21), (5.01, 40), (0.3, 100), (31.0, 100),
+        (200.0, 600), (0.7, 2), (1.5, 5), (Int64(3), 30), (1.0 + 2.0im, 30),
+    )
+    for (x, n) in cases
+        expected = reference(x, n)
+        @test dsinc(x, n) ≈ expected rtol = 1.0e-12
+        @test setprecision(() -> dsinc(x, n), BigFloat, 24) ≈ expected rtol = 1.0e-12
+    end
+    # `π^n` overflows `Float64` here although the derivative fits
+    @test dsinc(1000.0, 625) ≈ reference(1000.0, 625) rtol = 1.0e-12
+    @test_throws ArgumentError setprecision(() -> dsinc(1000.0, 625), BigFloat, 24)
+    @test_throws ArgumentError setprecision(() -> dsinc(226.0im, 1), BigFloat, 24)
 end
 
 @testset "first derivative of sinc at large imaginary arguments" begin

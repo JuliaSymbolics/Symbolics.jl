@@ -76,16 +76,20 @@ function dsinc(x::Number, n::Integer)
     if real(y) isa Union{Float16, Float32}
         return oftype(y, dsinc(convert(promote_type(typeof(y), Float64), y), n))
     end
-    # Both branches below lose bits in proportion to `n`, and `sinpi` and `cospi` of a complex
-    # argument overflow before the quotient does. `BigFloat` keeps its current precision,
-    # which this function must not change: `setprecision` is process-global on Julia 1.10.
-    if real(y) isa Float64 && (n > 20 || abs(imag(y)) > log(floatmax(Float64)) / 2π)
-        return oftype(y, dsinc(big(x), n))
-    end
     # `-π` or `π^2` alone would be a `Float64`, whatever the type of `y`
     πy = oftype(real(y), π)
+    # `π^n`, and `sinpi` and `cospi` of a complex argument, overflow before the result does.
+    # The branches below lose only a few bits, so `BigFloat` is needed for its range, not for
+    # its precision, which must not be changed here: `setprecision` is global on Julia 1.10.
+    if real(y) isa Float64 && (!isfinite(πy^n) || abs(imag(y)) > log(floatmax(Float64)) / 2π)
+        bits = 2 * precision(Float64)
+        precision(BigFloat) >= bits || throw(ArgumentError(
+            "dsinc(x, $n) at $x needs a BigFloat precision of at least $bits bits; raise it with setprecision"
+        ))
+        return oftype(y, dsinc(big(x), n))
+    end
     # The closed form cancels near the origin, so sum the Taylor series there.
-    if abs(y) < max(0.5, n / 8)  # false for NaN, on which the series would not terminate
+    if abs(y) < 0.5  # false for NaN, on which the series would not terminate
         u = πy * y
         m = Int(isodd(n))  # power of `u` in the leading term
         # its factor `y^m` is applied last, so that a tiny `y` does not underflow the sum
@@ -101,6 +105,15 @@ function dsinc(x::Number, n::Integer)
         end
     end
     s, c = _exact_sincospi(x)
+    # `sinc(y)` is the mean of `exp(±iπyσ)` over `σ` in `[0, 1]`. Up to the factor `π^n / (n + 1)`
+    # its `n`-th derivative is the mean of `(±i)^n exp(±iπy) M(1, n + 2, ∓iπy)`, whose series
+    # does not cancel while `|πy| < n + 1`, where the recurrence below is unstable.
+    if abs(πy * y) < n + 1
+        u = im * πy * y
+        a = im^n * (c + im * s) * _kummer(u, n)
+        mean = y isa Real ? real(a) : (a + (-im)^n * (c - im * s) * _kummer(-u, n)) / 2
+        return πy^n * mean / (n + 1)
+    end
     # differentiate `π * y * sinc(y) = sinpi(y)` repeatedly, dividing as early as possible
     value, scale = s / πy / y, one(πy)
     for k in 1:n
@@ -108,6 +121,20 @@ function dsinc(x::Number, n::Integer)
         scale *= πy
     end
     return value
+end
+
+# Kummer's `M(1, n + 2, -z) = Σ (-z)^k / ((n + 2) ⋯ (n + k + 1))`, whose terms shrink from
+# the first one on for `|z| < n + 1`.
+function _kummer(z, n::Integer)
+    term = total = one(z)
+    k = 0
+    while true
+        k += 1
+        term *= -z / (n + k + 1)
+        next = total + term
+        isequal(next, total) && return total
+        total = next
+    end
 end
 
 # Derivative of `tri`. Only compares, so nothing is rounded away or wraps.
@@ -173,13 +200,15 @@ end
 
 # Zero exactly when `t` is a multiple of `T`.
 function _comb_remainder(t::Real, T::Real)
-    # `rem` of integers or rationals can overflow, and rounds them when mixed with floats.
-    # `rem` of floats is exact, so only values that do not convert exactly need rationals.
-    stored = Union{ExactReal, AbstractFloat}
-    if (t isa ExactReal || T isa ExactReal) && t isa stored && T isa stored &&
-            isfinite(t) && isfinite(T) && !(float(t) == t && float(T) == T)
-        F = float(promote_type(typeof(t), typeof(T)))
-        return iszero(rem(Rational{BigInt}(t), Rational{BigInt}(T))) ? zero(F) : one(F)
+    # Integers, rationals and floats are all rationals, so decide exactly. `rem` of `Float64`s is
+    # exact; other types could overflow, or round at a lower precision.
+    rational = Union{ExactReal, AbstractFloat}
+    if t isa rational && isfinite(t)
+        T isa AbstractIrrational && return float(t)  # only `0` is a multiple of an irrational
+        if T isa rational && isfinite(T)
+            Float64(t) == t && Float64(T) == T && return rem(Float64(t), Float64(T))
+            return iszero(rem(Rational{BigInt}(t), Rational{BigInt}(T))) ? 0.0 : 1.0
+        end
     end
     return rem(float(t), float(T))
 end
