@@ -311,13 +311,13 @@ Allows the following syntax:
 ```
 
 And stores `1` as the value associated with the `CustomType` key in the symbolic metadata
-of `x`.
+of `x`. A more-specific registration for `:domain` takes precedence over the built-in
+`VariableDomain` key.
 """
 function option_to_metadata_type(::Val{opt}) where {opt}
+    opt === :domain && return VariableDomain
     throw(Base.Meta.ParseError("unknown property type $opt"))
 end
-
-option_to_metadata_type(::Val{:domain}) = VariableDomain
 
 
 # add enough additional methods that the compiler gives up on specializing this

@@ -36,6 +36,9 @@ Symbolics.option_to_metadata_type(::Val{:my_custom}) = MyCustomMetadata
 @variables x [my_custom = "some value"]
 ```
 
+A more-specific registration for `:domain` takes precedence over the built-in
+`VariableDomain` key.
+
 ## Variable domains
 
 The `domain` option records the set of values a variable is assumed to take, as a DomainSets
@@ -59,30 +62,33 @@ Nothing in Symbolics reads the key yet. It is there so that downstream packages 
 user-written rewrite rules can act on a variable's assumptions — for instance to drop the
 absolute value that `sqrt(z^2)` otherwise needs:
 
-```julia
-using SymbolicUtils
+```jldoctest
+julia> using Symbolics, SymbolicUtils, DomainSets
 
-function nonnegative(v)
-    d = Symbolics.getmetadata(Symbolics.unwrap(v), Symbolics.VariableDomain, nothing)
-    d === nothing && return false
-    applicable(DomainSets.infimum, d) || return false
-    return DomainSets.infimum(d) >= 0
-end
+julia> function nonnegative(v)
+           d = Symbolics.getmetadata(Symbolics.unwrap(v), Symbolics.VariableDomain, nothing)
+           d isa Union{DomainSets.Interval, DomainSets.HalfLine} || return false
+           lower = DomainSets.leftendpoint(d)
+           return lower isa Union{Integer, Rational, AbstractFloat} && lower >= 0
+       end;
 
-r = @rule sqrt((~z)^2) => nonnegative(~z) ? ~z : sqrt((~z)^2)
+julia> r = @rule sqrt((~z)^2) => nonnegative(~z) ? ~z : sqrt((~z)^2);
 
-@variables p [domain = HalfLine()]
-@variables q [domain = Interval(-1, 1)]
+julia> struct MembershipOnly <: DomainSets.Domain{Real} end
 
-r(Symbolics.unwrap(sqrt(p^2)))   # p
-r(Symbolics.unwrap(sqrt(q^2)))   # sqrt(q^2), left unchanged
+julia> Base.in(x, ::MembershipOnly) = x == 2;
+
+julia> @variables a p [domain = HalfLine()] q [domain = Interval(-1, 1)] s [domain = (a, 3)] t [domain = MembershipOnly()];
+
+julia> isequal(r(Symbolics.unwrap(sqrt(p^2))), Symbolics.unwrap(p))
+true
+
+julia> all(v -> isequal(r(Symbolics.unwrap(sqrt(v^2))), Symbolics.unwrap(sqrt(v^2))), (q, s, t))
+true
 ```
 
-!!! note
-    `issubset` is not a dependable way to ask whether a domain lies inside the nonnegatives:
-    `issubset(Interval(10, Inf), HalfLine())` returns `false`, and it throws for `Integers()`.
-    The `infimum` test above is used instead, and it is deliberately conservative — for a
-    domain where `infimum` does not apply it declines to decide rather than deciding wrongly.
+This rule uses numeric lower endpoints of intervals and positive half-lines. It leaves symbolic
+bounds and other domains to specialized rules.
 
 ## Metadata API
 
