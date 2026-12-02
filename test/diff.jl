@@ -1383,6 +1383,51 @@ end
     @test same(expand_derivatives(Divergence([x, y])(-(A + u))), -3x^2 - 4y^3)
 end
 
+@testset "Elementwise vector fields with an unknown-length operand split down to their leaves" begin
+    @variables x y k u::Vector{Real} U(..)::Vector{Real}
+    Dx, Dy = Differential(x), Differential(y)
+    a = [x^2 * y, x * y^2]
+    # each form applies to the arrays and, componentwise, to their scalar entries
+    forms = [
+        (p, w) -> p + w,
+        (p, w) -> 2 * (p + w),
+        (p, w) -> (p + w) * k,
+        (p, w) -> (p + w) / 2,
+        (p, w) -> (p + w) / k,
+        (p, w) -> -(p + w),
+        (p, w) -> p + 2w,
+        (p, w) -> p + w / k,
+        (p, w) -> 2 * (p + k * (p + w)) + p / 3,
+    ]
+    for W in (u, U(x, y)), (j, form) in enumerate(forms), E in (false, true)
+        field = form(Symbolics.Arr(a), W)
+        arg = E ? unwrap(field) : field
+        c = [form(a[i], W[i]) for i in 1:2]
+        lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+    end
+    # an array expression that cannot be split is an error, not an array reaching differentiation
+    @variables M[1:2, 1:2]
+    for W in (u, U(x, y)), E in (false, true)
+        field = M * W + Symbolics.Arr(a)
+        arg = E ? unwrap(field) : field
+        @test_throws ArgumentError expand_derivatives(Divergence{E}([x, y])(arg))
+        @test_throws ArgumentError expand_derivatives(Curl{E}([x, y])(arg))
+        @test_throws ArgumentError expand_derivatives(Laplacian{E}([x, y])(field))
+    end
+end
+
+@testset "Vector Laplacian of a vector with offset axes is one-based" begin
+    @variables x y
+    for E in (false, true)
+        res = Laplacian{E}([x, y])(Base.IdentityUnitRange(0:1))
+        @test res isa Vector{Num} && axes(res) == (Base.OneTo(2),)
+        @test isequal(expand_derivatives.(res), [0, 0])
+    end
+end
+
 @testset "An outer derivative of an array literal applies to each element" begin
     @variables x y a[0:1]
     Dx = Differential(x)

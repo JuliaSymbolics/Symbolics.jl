@@ -1711,10 +1711,7 @@ function (lap::Laplacian{E})(x::SymbolicT) where {E}
     if SU.is_array_shape(shape)
         (shape isa SU.ShapeVecT && isone(length(shape))) ||
             throw(ArgumentError(lazy"`Laplacian` of an array field requires a vector field of known length. Got shape $shape."))
-        components = _scalarized(x)
-        components isa Vector{SymbolicT} ||
-            throw(ArgumentError(lazy"`Laplacian` cannot split the vector field $x into components."))
-        components = map(lap, components)
+        components = map(lap, _scalarized(x)::Vector{SymbolicT})
         return E ? components : SConst(components)
     end
     E && return lap.div(lap.grad(x))
@@ -1727,7 +1724,8 @@ end
 (lap::Laplacian{true})(x::Arr{T, 1}) where {T} = T.(lap(unwrap(x)))
 function (lap::Laplacian)(x::AbstractArray)
     isone(ndims(x)) || throw(ArgumentError(lazy"`Laplacian` of an array field requires a vector field. Got an array with size $(size(x))."))
-    return map(lap, x)
+    # iterating a `UnitRange` gives a one-based result whatever the axes of `x`
+    return [lap(x[i]) for i in firstindex(x):lastindex(x)]
 end
 
 """
@@ -1880,49 +1878,58 @@ _expanded_der_op(d::Divergence{false}) = Divergence{true}(d.vars; check = false)
 _expanded_der_op(c::Curl{false}) = Curl{true}(c.vars; check = false)
 _expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad), _expanded_der_op(l.div); check = false)
 
-# The eager operators index their argument. A vector sum or scalar multiple is split operand by
-# operand, so an operand that does not scalarize (a vector of unknown length such as `u` in
-# `[x^3, y^4] + u`) is indexed on its own rather than leaving an array expression in the component.
-# Any other array of known vector shape goes through `scalarize`. Scalars and arrays of unknown
-# length are returned unchanged.
+# The eager operators index their argument, so a vector field of known length is split into its
+# components here. Scalars and fields of unknown length are returned unchanged.
 function _scalarized(arg::SymbolicT)
     shape = SU.shape(arg)
-    (shape isa SU.ShapeVecT && SU.is_array_shape(shape)) || return arg
-    if isone(length(shape)) && _is_splittable(arg)
+    (shape isa SU.ShapeVecT && isone(length(shape))) || return arg
+    buffer = SymbolicT[]
+    for i in only(shape)
+        push!(buffer, _component(arg, i))
+    end
+    return buffer
+end
+
+# Component `i` of the vector field `arg`. The index is pushed through sums, products with a single
+# array factor and divisions of an array by a scalar down to a leaf: a variable, a called function,
+# a lazy vector operator, or an array that `scalarize` can split. Anything else would leave an
+# array expression for differentiation, so it is an error.
+function _component(arg::SymbolicT, i::Int)
+    SU.is_array_shape(SU.shape(arg)) || return arg
+    if iscall(arg)
         f = operation(arg)
-        operands = map(_scalarized, arguments(arg))
-        buffer = SymbolicT[]
-        for (k, i) in enumerate(only(shape))
+        operands = arguments(arg)
+        if f === (+) || f === (*) && count(_is_array, operands) == 1
             terms = SArgsT()
             for operand in operands
-                push!(terms, _component(operand, k, i))
+                push!(terms, _component(operand, i))
             end
-            push!(buffer, f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms))
+            return f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms)
+        elseif f === (/) && !_is_array(operands[2])
+            return _component(operands[1], i) / operands[2]
         end
-        return buffer
     end
-    scalarized = SU.scalarize(arg)
-    scalarized isa Vector{SymbolicT} && return scalarized
-    scalarized isa SymbolicT && return scalarized
-    scalarized = scalarized::AbstractVector
-    buffer = SymbolicT[]
-    for c in scalarized
-        push!(buffer, c isa SymbolicT ? c : SConst(c))
+    _is_indexable_leaf(arg) && return arg[i]
+    shape = SU.shape(arg)
+    if shape isa SU.ShapeVecT && isone(length(shape))
+        scalarized = SU.scalarize(arg)
+        if scalarized isa AbstractVector
+            c = scalarized[i - first(only(shape)) + 1]
+            return c isa SymbolicT ? c : SConst(c)
+        end
     end
-    return buffer::Vector{SymbolicT}
+    throw(ArgumentError(lazy"Cannot split the vector field $arg into components."))
 end
 
-# A sum, or a product with a single array operand (not a matrix product)
-function _is_splittable(arg::SymbolicT)
-    iscall(arg) || return false
-    operation(arg) === (+) && return true
-    operation(arg) === (*) || return false
-    return count(operand -> SU.is_array_shape(SU.shape(operand)), arguments(arg)) == 1
-end
+_is_array(x::SymbolicT) = SU.is_array_shape(SU.shape(x))
 
-# Component `k` (one-based) at position `i` of the output axes
-_component(operand::Vector{SymbolicT}, k::Int, i::Int) = operand[k]
-_component(operand::SymbolicT, k::Int, i::Int) = SU.is_array_shape(SU.shape(operand)) ? operand[i] : operand
+function _is_indexable_leaf(x::SymbolicT)
+    @match x begin
+        BSImpl.Sym(;) => true
+        BSImpl.Term(; f) && if f isa SymbolicT || f isa LazyVectorOperator end => true
+        _ => false
+    end
+end
 
 """
 $(TYPEDSIGNATURES)
