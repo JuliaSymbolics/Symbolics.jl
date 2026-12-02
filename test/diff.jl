@@ -633,6 +633,75 @@ let
     @test !iszero(Symbolics.simplify(only(Symbolics.hessian(expr, [x]))))
 end
 
+@testset "Indexed array derivatives" begin
+    @variables c::Bool a b i::Int
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test isequal(Symbolics.derivative(op(c, [a^2, b], [b, a])[1], a), op(c, 2a, 0))
+    end
+    der = Symbolics.derivative(Arr([a^2, a * b])[i], a)
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2a)
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
+    @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
+
+    @variables x[1:2] y[1:2] xl::Float64 yl::Float64 d::Bool
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        for (idx, expected) in ((1, 1), (2, 0))
+            der = Symbolics.derivative(op(c, x, y)[idx], x[1])
+            @test isequal(substitute(der, Dict(c => true); fold = Val(true)), expected)
+            @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+        end
+        der = Symbolics.derivative(op(c, x, y)[1], y[1])
+        @test isequal(substitute(der, Dict(c => false); fold = Val(true)), 1)
+        der = Symbolics.derivative(op(c, op(d, x, y), y)[1], x[1])
+        @test isequal(substitute(der, Dict(c => true, d => true); fold = Val(true)), 1)
+        der = Symbolics.derivative(op(c, xl, yl), xl)
+        @test SymbolicUtils.symtype(unwrap(der)) === Float64
+        @test isequal(substitute(der, Dict(c => true); fold = Val(true)), 1)
+        @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+    end
+    der = Symbolics.derivative(Arr([x[1]^2, x[2]])[i], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test iszero(substitute(der, Dict(i => 2); fold = Val(true)))
+    # The same occurrence check applies to matrix literals and nested conditionals.
+    der = Symbolics.derivative(Arr([x[1]^2 x[2]; x[1] a])[i, 1], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+    @test iszero(Symbolics.derivative(Arr([x[1]^2 x[2]^2; x[1] a])[i, 1], x[2]))
+    @test isequal(Symbolics.derivative(SymbolicUtils.term(getindex, unwrap(Arr([x[1]^2 x[2]; x[1] a])), 2, 1; type=Real), x[1]), 1)
+
+    literal = Arr([x[1]^2 no_der(x[1]); x[1] a])
+    der = Symbolics.derivative(literal[i, 1], x[1]; throw_no_derivative = true)
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+
+    # Exercise every placement of concrete and symbolic indices in three dimensions.
+    @variables j::Int k::Int
+    for mask in 0:7
+        idxs = ntuple(d -> iszero(mask & (1 << (d - 1))) ? (i, j, k)[d] : 1, 3)
+        entries = [all(d -> !(idxs[d] isa Integer) || I[d] == 1, 1:3) ?
+            x[1]^2 : no_der(x[1]) + x[2] for I in CartesianIndices((2, 2, 2))]
+        der = Symbolics.derivative(Arr(entries)[idxs...], x[1]; throw_no_derivative = true)
+        @test isequal(substitute(der, Dict(i => 2, j => 2, k => 2); fold = Val(true)), 2x[1])
+        @test iszero(Symbolics.derivative(Arr(entries)[idxs...], x[2]))
+    end
+    der = Symbolics.derivative(ifelse(c, Arr([x[1]^2, x[2]]), y)[i], x[1])
+    @test isequal(substitute(der, Dict(c => true, i => 1, x[1] => 3); fold = Val(true)), 6)
+    @test iszero(substitute(der, Dict(c => false, i => 1, x[1] => 3); fold = Val(true)))
+end
+
+struct IndexedDerivativeRecord
+    value::Real
+end
+@symstruct IndexedDerivativeRecord
+
+@testset "Typed zero for indexed record literals" begin
+    @variables r::IndexedDerivativeRecord s::IndexedDerivativeRecord i::Int
+    arr = SymbolicUtils.Const{SymbolicUtils.SymReal}([unwrap(r), unwrap(s)])
+    der = expand_derivatives(Differential(i)(arr[unwrap(i)]))
+    @test SymbolicUtils.symtype(unwrap(der)) === IndexedDerivativeRecord
+    @test iszero(Symbolics.wrap(der).value)
+end
+
 @testset "`throw_no_derivative`" begin
     @variables t x(t) y::Bool z(..)
     D = Differential(t)
@@ -807,6 +876,57 @@ end
     @test isequal(Symbolics.sparsejacobian([obj], [x[1], x[2], x[3], y]),
                   sparse([1, 1, 1, 1], [1, 2, 3, 4],
                          Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]))
+end
+
+# https://github.com/JuliaSymbolics/Symbolics.jl/issues/2005
+@testset "Sparsity of dependent array element accesses" begin
+    # `x(t)[k]` reads one element, just like `x[k]` for a bare array
+    @variables t x(t)[1:3]
+    xs = collect(x)
+    @test isequal(Symbolics.sparsejacobian([xs[1] * xs[2], xs[3]], xs).nzval,
+                  Num[xs[2], xs[1], 1])
+
+    # the independent variable inside `x(t)` is still seen
+    @test Symbolics.jacobian_sparsity([xs[2] * t], [t, xs[1], xs[2], xs[3]]) ==
+        sparse([1, 1], [1, 3], true, 1, 4)
+end
+
+# https://github.com/JuliaSymbolics/Symbolics.jl/issues/2004
+@testset "Sparsity of array slices" begin
+    # a slice reads only the elements it names, like the scalar equivalent
+    @variables x1 x2 x3 y1
+    ref = Symbolics.jacobian_sparsity(
+        [y1 * x1, sum([x1, x2] .* [1, 1])], [x1, x2, x3, y1]
+    )
+    @variables x[1:3] y
+    @test Symbolics.jacobian_sparsity(
+        [y * x[1], sum(x[1:2] .* [1, 1])], [x[1], x[2], x[3], y]
+    ) == ref
+    @test Symbolics.jacobian_sparsity([sum(x[2:3] .* [1, 1])], [x[1], x[2], x[3]]) ==
+        sparse([1, 1], [2, 3], true)
+
+    # a colon reads the whole array
+    @test Symbolics.jacobian_sparsity([sum(x[:] .* [1, 1, 1])], [x[1], x[2], x[3]]) ==
+        sparse([1, 1, 1], [1, 2, 3], true)
+
+    @variables z[1:2, 1:3]
+    zs = vec([z[a, b] for a in 1:2, b in 1:3]) # z[1,1], z[2,1], z[1,2], ...
+    @test Symbolics.jacobian_sparsity([sum(z[1, 1:2] .* [1, 1])], zs) ==
+        sparse([1, 1], [1, 3], true, 1, 6)
+    @test Symbolics.jacobian_sparsity([sum(z[:, 2] .* [1, 1])], zs) ==
+        sparse([1, 1], [3, 4], true, 1, 6)
+
+    # slices of a dependent array variable too
+    @variables t xt(t)[1:3]
+    @test Symbolics.jacobian_sparsity([sum(xt[1:2] .* [1, 1])], collect(xt)) ==
+        sparse([1, 1], [1, 2], true, 1, 3)
+end
+
+@testset "Sparsity of array-shaped getindex terms" begin
+    @variables x[1:3]
+    slice = SymbolicUtils.term(getindex, Symbolics.unwrap(x), 1:2; type = Vector{Real}, shape = [1:2])
+    expr = SymbolicUtils.term(sum, slice; type = Real)
+    @test Matrix(Symbolics.jacobian_sparsity([expr], collect(x))) == Bool[1 1 0]
 end
 
 struct Op <: SymbolicUtils.Operator end
