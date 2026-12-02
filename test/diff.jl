@@ -29,6 +29,15 @@ end
     @test isequal(Symbolics.derivative(e, dag_x), first_result)
     @test all(==(2), values(differentiation_probe_visits))
     empty!(differentiation_probe_visits)
+    Symbolics.toggle_derivative_caching!(false)
+    try
+        @test isequal(Symbolics.derivative(e, dag_x), first_result)
+        @test length(differentiation_probe_visits) == 12
+        @test all(==(1), values(differentiation_probe_visits))
+    finally
+        Symbolics.toggle_derivative_caching!(true)
+        empty!(differentiation_probe_visits)
+    end
 end
 
 # Derivatives
@@ -1258,4 +1267,41 @@ let
     @test sprint(show, Divergence{false}(x)(y)) == "∇⋅(y)"
     @test occursin("∇(a^2 + b^2)", sprint(show, grad))
     @test occursin("∇×(y)", sprint(show, ∇ × y))
+end
+
+const changing_derivative_coefficient = Ref(2)
+changing_derivative(x) = changing_derivative_coefficient[] * x
+@register_symbolic changing_derivative(x)
+@register_derivative changing_derivative(x) 1 Symbolics.SConst(changing_derivative_coefficient[])
+
+@testset "Differentiation memo is private to each query" begin
+    @variables cache_x
+    expr = changing_derivative(cache_x)
+    for coefficient in (2, 3)
+        changing_derivative_coefficient[] = coefficient
+        Symbolics.clear_derivative_caches!()
+        @test isequal(only(Symbolics.jacobian([expr], [cache_x])), Num(coefficient))
+    end
+    for query in (
+        (; kw...) -> Symbolics.derivative(expr, cache_x; kw...),
+        (; kw...) -> Symbolics.gradient(expr, [cache_x]; kw...),
+        (; kw...) -> Symbolics.jacobian([expr], [cache_x]; kw...),
+        (; kw...) -> Symbolics.sparsejacobian([expr], [cache_x]; kw...),
+        (; kw...) -> Symbolics.hessian(cache_x^3, [cache_x]; kw...),
+        (; kw...) -> Symbolics.sparsehessian(cache_x^3, [cache_x]; kw...),
+        (; kw...) -> expand_derivatives(Differential(cache_x)(expr); kw...),
+        (; kw...) -> expand_derivatives(1; kw...),
+        (; kw...) -> Symbolics.jacobian([1], [cache_x]; kw...),
+        (; kw...) -> Symbolics.gradient(expr, Num[]; kw...),
+        (; kw...) -> Symbolics.derivative(Num[], cache_x; kw...),
+        (; kw...) -> Symbolics.sparsejacobian_vals([expr], [cache_x], Int[], Int[]; kw...),
+        (; kw...) -> Symbolics.sparsehessian_vals(expr, [cache_x], Int[], Int[]; kw...),
+        (; kw...) -> Symbolics.hessian(expr, Num[]; kw...),
+        (; kw...) -> Symbolics.sparsejacobian([1], [cache_x]; kw...),
+        (; kw...) -> Symbolics.sparsehessian(cache_x, [cache_x]; kw...))
+        @test_throws MethodError query(; cache=IdDict())
+    end
+    identity_expr = Differential(cache_x)(cache_x)
+    expand_derivatives(identity_expr)
+    @test @allocated(expand_derivatives(identity_expr)) <= 128
 end
