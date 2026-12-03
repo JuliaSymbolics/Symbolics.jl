@@ -398,3 +398,13 @@ sx = fill(x, 3)
     @test isequal(substitute(x ~ y, Dict(x => 1, y => 2)), Equation(1, 2))
     @test copysign(1 // 2, x) isa Num
 end
+
+@testset "x ∈ AbstractSet builds a symbolic term" begin
+    @variables k
+    for S in (Set([1, 2]), Set{Any}([1, 2]), BitSet([1, 2]))
+        t = k ∈ S
+        @test !(t isa Bool)
+        @test isequal(t, k ∈ collect(S))
+    end
+    @test !(3k * (k ∈ Set([1, 2])) isa Integer)
+end
