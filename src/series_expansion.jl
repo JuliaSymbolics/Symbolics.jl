@@ -215,11 +215,11 @@ function _compose(c, delta::TruncatedSeries, order::Rational{Int})
 end
 
 function _split_const(f, arg, x, order::Rational{Int})
-    e0 = _lead_exp(arg, x)
+    s = _nseries(arg, x, max(order, 1//1))
+    e0 = _series_valuation(s)
     e0 < 0 && throw(ArgumentError(
         "$f of an expression with a pole (leading x^$e0) has no Laurent/Puiseux series " *
         "at $x = 0"))
-    s = _nseries(arg, x, max(order, 1//1))
     delta = TruncatedSeries(filter(p -> !iszero(p.first), s.coeffs), s.order)
     return _series_coeff_at(s, 0), delta
 end
@@ -326,7 +326,7 @@ function _nseries_impl(expr, x, order::Rational{Int})
 
     elseif SymbolicUtils.ismul(u)
         args = arguments(u)
-        lead = [_lead_exp(a, x) for a in args]
+        lead = [_lead_exp(a, x).exponent for a in args]
         n0 = sum(lead)
         n0 >= order && return _series_zero(order)
         acc = _series_one(order - n0)
@@ -394,45 +394,96 @@ function _series_float(s::TruncatedSeries)
     TruncatedSeries(SeriesDict(e => _float_coeff(c) for (e, c) in s.coeffs), s.order, s.var, s.x0)
 end
 
-# Leading exponent of `expr` in `x`. With no term below `x^cap` it returns `cap` as a lower
-# bound, or throws if `exact`.
+struct _LeadingExponent
+    exponent::Rational{Int}
+    found::Bool
+    sign::Union{Nothing, Int}
+end
+
+# The leading exponent, or a lower bound when the search reaches the cutoff.
 function _lead_exp(expr, x; start = 4//1, cap = 256//1, exact = false)
+    lead = _estimate_lead_exp(expr, x, start, cap)
+    if exact && !lead.found
+        if lead.exponent < cap
+            lead = _probe_lead_exp(expr, x, max(start, lead.exponent), cap)
+        end
+        lead.found ||
+            throw(ArgumentError(lazy"no nonzero term of $expr below $x^$(_fmt_exp(cap)); it may be identically zero"))
+    end
+    return lead
+end
+
+_multiply_signs(a, b) = a === nothing || b === nothing ? nothing : a * b
+
+function _estimate_lead_exp(expr, x, start, cap)
     u = unwrap(expr)
     ux = unwrap(x)
-    isequal(u, ux) && return 1//1
+    isequal(u, ux) && return _LeadingExponent(1//1, true, 1)
     if !_series_has_var(u, ux)
-        _exact_sign(u) === 0 || return 0//1
-        exact && throw(ArgumentError(lazy"$expr is identically zero"))
-        return Rational{Int}(cap)
+        s = _certified_sign(u)
+        return s === 0 ? _LeadingExponent(cap, false, nothing) :
+               _LeadingExponent(0//1, true, s)
     end
     if SymbolicUtils.ismul(u)
-        return sum(_lead_exp(a, x; start, cap, exact) for a in arguments(u))
+        e, found, s = 0//1, true, 1
+        for arg in arguments(u)
+            lead = _lead_exp(arg, x; start, cap)
+            e += lead.exponent
+            found &= lead.found
+            s = _multiply_signs(s, lead.sign)
+        end
+        return _LeadingExponent(e, found, s)
     elseif SymbolicUtils.isdiv(u)
         num, den = arguments(u)
-        return _lead_exp(num, x; start, cap, exact) -
-               _lead_exp(den, x; start, cap, exact = true)
-    elseif SymbolicUtils.ispow(u)
-        base, expo = arguments(u)
-        q = _exp_rational(value(expo))
-        q === nothing || return q * _lead_exp(base, x; start, cap, exact = exact || q < 0)
-    elseif SymbolicUtils.isterm(u) && operation(u) === sqrt
-        return (1//2) * _lead_exp(only(arguments(u)), x; start, cap, exact)
+        nv = _lead_exp(num, x; start, cap)
+        dv = _lead_exp(den, x; start, exact = true)
+        return _LeadingExponent(nv.exponent - dv.exponent, nv.found, _multiply_signs(nv.sign, dv.sign))
     end
+    power = _rational_power(u)
+    if power !== nothing
+        base, q = power
+        return _lead_exp_power(base, q, x; start, cap)
+    end
+    return _probe_lead_exp(u, x, start, cap)
+end
+
+function _probe_lead_exp(expr, x, start, cap)
     probe = min(Rational{Int}(start), Rational{Int}(cap))
     while true
         s = _nseries(expr, x, probe)
-        isempty(s) || return _series_valuation(s)
+        if !isempty(s)
+            e = _series_valuation(s)
+            return _LeadingExponent(e, true, _certified_sign(s.coeffs[e]))
+        end
         probe >= cap && break
         probe = min(2probe, Rational{Int}(cap))
     end
-    exact &&
-        throw(ArgumentError(lazy"no nonzero term of $expr below $x^$(_fmt_exp(cap)); it may be identically zero"))
-    return Rational{Int}(cap)
+    return _LeadingExponent(cap, false, nothing)
+end
+
+function _rational_power(u)
+    if SymbolicUtils.ispow(u)
+        base, expo = arguments(u)
+        q = _exp_rational(value(expo))
+        q === nothing || return (base, q)
+    elseif SymbolicUtils.isterm(u) && operation(u) === sqrt
+        return (only(arguments(u)), 1//2)
+    end
+    return nothing
+end
+
+function _lead_exp_power(base, q, x; start, cap)
+    iszero(q) && return _LeadingExponent(0//1, true, 1)
+    lead = _lead_exp(base, x; start, cap = q < 0 ? 256//1 : cap, exact = q < 0)
+    e = lead.exponent
+    _check_real_pow(lead.sign, q, e, base, x)
+    s = lead.sign == -1 && iseven(numerator(q)) ? 1 : lead.sign
+    return _LeadingExponent(q * e, lead.found, s)
 end
 
 function _nseries_div(num, den, x, order::Rational{Int})
-    dv = _lead_exp(den, x; exact = true)
-    nv = _lead_exp(num, x)
+    dv = _lead_exp(den, x; exact = true).exponent
+    nv = _lead_exp(num, x).exponent
     nv - dv >= order && return _series_zero(order)
     recip = _nseries_reciprocal(den, x, order - nv, dv)
     num_s = _nseries(num, x, order + dv)
@@ -475,13 +526,13 @@ function _nseries_reciprocal(den, x, order::Rational{Int}, dv::Rational{Int})
     return _series_shift(TruncatedSeries(r, rel_order), -dv, order)
 end
 
-function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int})
+function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int}; real_root = false)
     if q == 0
         return _series_one(order)
     end
     if q > 0 && denominator(q) == 1
         p = Int(q)
-        v = _lead_exp(base, x)
+        v = _lead_exp(base, x).exponent
         b = _nseries(base, x, max(order - (p - 1) * v, v + 1))
         res = nothing
         while p > 0
@@ -491,20 +542,34 @@ function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int})
         end
         return _series_truncate(res, order)
     end
-    e0 = q < 0 ? _lead_exp(base, x; exact = true) :
-         _lead_exp(base, x; cap = max(256//1, order / q))
+    lead = q < 0 ? _lead_exp(base, x; exact = true) :
+           _lead_exp(base, x; cap = max(256//1, order / q))
+    e0 = lead.exponent
+    base_s = nothing
+    if !lead.found
+        e0 * q >= order && return _series_zero(order)
+        base_s = _nseries(base, x, order / q)
+        isempty(base_s) && return _series_zero(order)
+        e0 = _series_valuation(base_s)
+    end
     rel = order - e0 * q
     if rel <= 0
-        c0 = _series_coeff_at(_nseries(base, x, e0 + 1), e0)
-        _iszero(c0) || _check_real_pow(c0, q)
+        real_root || _check_real_pow(lead.sign, q, e0, base, x)
         return _series_zero(order)
     end
-    base_s = _nseries(base, x, e0 + rel)
+    if base_s === nothing || base_s.order < e0 + rel
+        base_s = _nseries(base, x, e0 + rel)
+    end
     c0 = _series_coeff_at(base_s, e0)
     _iszero(c0) && error("_nseries_pow: base leading coefficient zero")
+    coefficient_sign = denominator(q) == 1 ? nothing : _certified_sign(c0)
+    negative_root = real_root && coefficient_sign == -1
+    scale_sign = negative_root ? 1 : coefficient_sign
+    _check_real_pow(scale_sign, q, e0, base, x)
+    scale = _pow_const(negative_root ? -c0 : c0, q; coefficient_sign = scale_sign)
     g = _unit_tail(base_s, e0, c0, rel)
     acc = _compose(k -> _binom_coeff(q, k), g, rel)
-    return _series_shift(_series_scale(_pow_const(c0, q), acc), e0 * q, order)
+    return _series_shift(_series_scale(negative_root ? -scale : scale, acc), e0 * q, order)
 end
 
 """
@@ -525,10 +590,34 @@ function _iroot(n::BigInt, k::Int)
     return r^k == n ? r : nothing
 end
 
-function _check_real_pow(c, q::Rational{Int})
-    denominator(q) != 1 && _certified_sign(c) == -1 &&
-        throw(ArgumentError(
-            "series expansion is only supported for real expressions as of now"))
+function _requires_positive_x(expr, x)
+    u = unwrap(expr)
+    u isa SymbolicT && iscall(u) && !isequal(u, unwrap(x)) || return false
+    operation(u) in (ifelse, ifelse_branching) && return false
+    power = _rational_power(u)
+    if power !== nothing
+        base, q = power
+        if iseven(denominator(q))
+            lead = _lead_exp(base, x)
+            e = lead.exponent
+            lead.found && lead.sign == 1 && isodd(numerator(e)) && isodd(denominator(e)) &&
+                return true
+        end
+    end
+    return any(a -> _requires_positive_x(a, x), arguments(u))
+end
+
+function _check_real_pow(
+        s, q::Rational{Int}, e::Rational{Int} = 0//1, base = nothing, x = nothing)
+    denominator(q) == 1 && return nothing
+    s == -1 && throw(ArgumentError(
+        "series expansion is only supported for real expressions as of now"))
+    if s == 1 && iseven(denominator(q)) && isinteger(e) && iseven(numerator(e))
+        v = e * q
+        isinteger(v) && isodd(numerator(v)) && !_requires_positive_x(base, x) &&
+            throw(ArgumentError(
+                "the principal fractional power requires an absolute value at the expansion point"))
+    end
     return nothing
 end
 
@@ -541,9 +630,10 @@ _root_term(v, q) = q == 1//2 ? Symbolics.term(sqrt, v) : Symbolics.term(^, v, q)
 rational, a `Float64` when `c0` is a float, symbolic otherwise. Fractional powers of
 negative numbers throw, since their principal value is complex.
 """
-function _pow_const(c0, q::Rational{Int})
+function _pow_const(c0, q::Rational{Int};
+        coefficient_sign = denominator(q) == 1 ? nothing : _certified_sign(c0))
     vc = value(c0)
-    _check_real_pow(vc, q)
+    _check_real_pow(coefficient_sign, q)
     vc isa AbstractFloat && return Float64(vc)^Float64(q)
     vc isa Union{Integer, Rational} || return _root_term(vc, q)
     b = Rational{BigInt}(vc)
@@ -578,14 +668,16 @@ function _nseries_trig(op, arg, x, order::Rational{Int})
 end
 
 function _nseries_log(arg, x, order::Rational{Int})
-    e0 = _lead_exp(arg, x)
+    arg_s = _nseries(arg, x, max(order, 1//1))
+    e0 = _series_valuation(arg_s)
     e0 == 0 || throw(ArgumentError(
         "log of an expression with leading x^$e0 at $x = 0 has a log(x) term and is not a " *
         "Laurent/Puiseux series"))
-    arg_s = _nseries(arg, x, max(order, 1//1))
     c0 = _series_coeff_at(arg_s, 0)
-    _iszero(c0) && error("_nseries_log: zero constant term")
-    _certified_sign(c0) == -1 && throw(ArgumentError(
+    s = _certified_sign(c0)
+    s == 0 && throw(ArgumentError(
+        "log of an expression that vanishes at $x = 0 has no Laurent/Puiseux series"))
+    s == -1 && throw(ArgumentError(
         "series expansion is only supported for real expressions as of now"))
     g = _unit_tail(arg_s, 0//1, c0, order)
     l0 = _iszero(c0 - 1) ? 0 : _sym_call(log, c0)
@@ -685,7 +777,9 @@ end
 # `true` if `op(w, v)` is `w` near `x = 0`, up to terms of order `order`
 function _dominates(op, w, v, x, order::Rational{Int})
     d = op === max ? wrap(w) - wrap(v) : wrap(v) - wrap(w)
-    e = _lead_exp(d, x; cap = max(256//1, order))
+    lead = _lead_exp(d, x; cap = max(256//1, order))
+    lead.exponent >= order && return true
+    e = lead.found ? lead.exponent : _series_valuation(_nseries(d, x, order))
     e >= order && return true
     signs = _side_signs(d, x, e)
     return signs !== nothing && all(==(1), signs)
@@ -709,7 +803,7 @@ unless the piece is the same on both sides and, for a jump, agrees with the valu
 """
 function _nseries_piecewise(g, arg, c, x, order::Rational{Int})
     d = wrap(arg) - c
-    signs = _side_signs(d, x, _lead_exp(d, x; exact = true))
+    signs = _side_signs(d, x, _lead_exp(d, x; exact = true).exponent)
     signs === nothing && throw(_not_smooth("$(g)($(arg))", x))
     if g === abs
         all(==(signs[1]), signs) && return _series_scale(signs[1], _nseries(arg, x, order))
@@ -746,16 +840,13 @@ is its leading coefficient.
 """
 const _real_roots = Dict{Any, Int}(cbrt => 3)
 
-function _nseries_real_root(a, k::Int, x, order::Rational{Int})
-    e0 = _lead_exp(a, x)
-    c = value(_series_coeff_at(_nseries(a, x, e0 + 1), e0))
-    _certified_sign(c) == -1 && return _series_scale(-1, _nseries_pow(-a, 1 // k, x, order))
-    return _nseries_pow(a, 1 // k, x, order)
-end
-
 function _nseries_unary(g, arg, x, order::Rational{Int})
     k = get(_real_roots, g, nothing)
-    k === nothing || _lead_exp(arg, x) == 0 || return _nseries_real_root(arg, k, x, order)
+    if k !== nothing
+        lead = _lead_exp(arg, x)
+        (!lead.found || !iszero(lead.exponent)) &&
+            return _nseries_pow(arg, 1 // k, x, order; real_root = true)
+    end
     c0, delta = _split_const(g, arg, x, order)
     _on_boundary(g, value(c0)) && return _nseries_piecewise(g, arg, value(c0), x, order)
     y = Symbolics.variable(:__series_y)
@@ -795,9 +886,8 @@ end
 """
     _pi_multiple(a)
 
-The rational `k` with `a == k*π` when `a` is `π` times an exact number (`π`, `2π`, `π/2`,
-`(3//2)*π`), else `nothing`. Symbolics keeps `π` as `identity(π)` so that it is not
-evaluated to a float.
+The rational `k` with `a == k*π` for exact rational multiples of `π` and sums of such
+multiples, else `nothing`. Symbolics keeps `π` as `identity(π)` to preserve its exact value.
 """
 function _pi_multiple(a)
     a === π && return 1 // big(1)
@@ -816,6 +906,14 @@ function _pi_multiple(a)
         k = _pi_multiple(vals[only(i)])
         k === nothing && return nothing
         return k * prod(v for v in vals if v isa _Exact; init = 1 // big(1))
+    elseif op === +
+        total = 0 // big(1)
+        for v in vals
+            k = _pi_multiple(v)
+            (k === nothing || !isfinite(k)) && return nothing
+            total += k
+        end
+        return total
     end
     return nothing
 end
@@ -848,6 +946,30 @@ end
 
 _exact_sign(c) = nothing
 
+function _exact_square(c)
+    u = unwrap_const(unwrap(c))
+    u isa _Exact && return isfinite(u) ? Rational{BigInt}(u)^2 : nothing
+    u isa SymbolicT && iscall(u) || return nothing
+    op, args = operation(u), arguments(u)
+    if op === sqrt
+        r = unwrap_const(unwrap(only(args)))
+        return r isa _Exact && isfinite(r) && r >= 0 ? Rational{BigInt}(r) : nothing
+    elseif op === *
+        square = one(Rational{BigInt})
+        for arg in args
+            a2 = _exact_square(arg)
+            a2 === nothing && return nothing
+            square *= a2
+        end
+        return square
+    elseif op === /
+        n2, d2 = map(_exact_square, args)
+        (n2 === nothing || d2 === nothing || iszero(d2)) && return nothing
+        return n2 / d2
+    end
+    return nothing
+end
+
 function _structural_sign(c)
     u = unwrap_const(unwrap(c))
     u isa Real && return u > 0 ? 1 : u < 0 ? -1 : iszero(u) ? 0 : nothing
@@ -870,6 +992,11 @@ function _structural_sign(c)
     elseif op === +
         all(>=(0), ss) && return maximum(ss)
         all(<=(0), ss) && return minimum(ss)
+        if length(args) == 2
+            a2, b2 = map(_exact_square, args)
+            (a2 === nothing || b2 === nothing) && return nothing
+            return Int(sign(ss[1] * (a2 - b2)))
+        end
     elseif op === ^
         e = unwrap_const(unwrap(args[2]))
         e isa Real || return nothing

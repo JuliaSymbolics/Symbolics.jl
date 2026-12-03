@@ -245,6 +245,60 @@ end
         @test_throws ArgumentError expand_series(sin(x), x, 2; x0 = x)
     end
 
+    @testset "principal fractional powers" begin
+        for f in (
+            sqrt(x^2), sqrt(x^2 + x^3), (x^2 + x^3)^(3//2), (x^2 + x^3)^(-1//2),
+            sqrt(x^2 * (1 + cbrt(x)))
+        )
+            @test_throws ArgumentError expand_series(f, x, 4)
+        end
+        @test_throws ArgumentError expand_series(sqrt(x^2), x, 0)
+        @test_throws ArgumentError expand_series(x * sqrt(x^2 + x^3), x, 1)
+        @test expand_series(sqrt(x^4), x, 3).coeffs == Dict(2//1 => 1)
+        @test expand_series(sqrt(x), x, 2).coeffs == Dict(1//2 => 1)
+        @test expand_series((x^4 + x^5)^(-1//2), x, 0).coeffs ==
+              Dict(-2//1 => 1, -1//1 => -1//2)
+        @test expand_series(sqrt(x^2 + x^(5//2)), x, 3).coeffs ==
+              Dict(1//1 => 1, 3//2 => 1//2, 2//1 => -1//8, 5//2 => 1//16)
+        @test expand_series(sqrt(x^2 + x^(101//2)), x, 3).coeffs == Dict(1//1 => 1)
+        r = sqrt(x^typemax(Int))
+        for f in (r, (1 + x) * r, r / (1 + x))
+            @test isempty(expand_series(f, x, 1))
+        end
+    end
+
+    @testset "real domains at a truncated factor" begin
+        @test_throws ArgumentError expand_series(x * sqrt(-1 + x), x, 1)
+        @test isempty(expand_series(x * sqrt(1 + x), x, 1))
+
+        r = Symbolics.term(sqrt, 2)
+        @test_throws ArgumentError expand_series(log(1 - r + x), x, 2)
+        @test isequal(nc(log(r - 1 + x), 1, 2), value(1 / (r - 1)))
+        n = big(10)^40
+        nearby_root = Symbolics.term(sqrt, n^2 + 1)
+        @test_throws ArgumentError expand_series(log(n - nearby_root + x), x, 2)
+    end
+
+    @testset "leading exponents beyond a nested root's search cap" begin
+        f = sin(x^88) - x^88 + 2x^264
+        @test let s = expand_series(sqrt(sqrt(f)), x, 65)
+            isempty(s) && s.order == 65
+        end
+        c = value(Symbolics.term(sqrt, Symbolics.term(sqrt, 11//6)))
+        @test isequal(expand_series(sqrt(sqrt(f)), x, 67).coeffs, Dict(66//1 => c))
+
+        c = value(-Symbolics.term(^, 11//6, 1//3))
+        @test isequal(expand_series(cbrt(-f), x, 89).coeffs, Dict(88//1 => c))
+
+        c = value(1 / Symbolics.term(sqrt, 11//6))
+        for g in (1 / sqrt(f), f^(-1//2))
+            @test isequal(expand_series(g, x, -131).coeffs, Dict(-132//1 => c))
+        end
+        for g in (1 / f, f^(-3//2), Symbolics.term(^, f, -1//2))
+            @test_throws ArgumentError expand_series(g, x, 1)
+        end
+    end
+
     @testset "integer powers keep the requested precision" begin
         s = _nseries((1/x + 1)^3, x, 3)
         @test s.order == 3//1 && nc((1/x + 1)^3, 0, 3) == 1 && nc((1/x + 1)^3, -3, 3) == 1
@@ -326,10 +380,16 @@ end
         # exact multiples of π/2: coefficients of (x - x0)^-1, 1, (x - x0) (SymPy)
         Psym = Num(P)                                          # `2P` and `P/2` stay exact
         for (f, x0, c) in ((1/sin(x), 2Psym, (1, 0, 1//6)), (tan(x), Psym/2, (-1, 0, 1//3)),
-            (sec(x), Psym/2, (-1, 0, -1//6)), (cot(x), 3Psym/2, (0, 0, -1)))
+            (sec(x), Psym/2, (-1, 0, -1//6)), (cot(x), 3Psym/2, (0, 0, -1)),
+            (tan(x), Psym/3 + Psym/6, (-1, 0, 1//3)),
+            (tan(3x + Psym/6), Psym/9, (-1//3, 0, 1)))
             s = expand_series(f, x, 2; x0)
             @test Tuple(value(_series_coeff_at(s, e)) for e in -1:1) == c
         end
+        x0 = Float64(P) / 2
+        s = expand_series(tan(x), x, 2; x0)
+        @test _series_coeff_at(s, -1) == 0
+        @test _series_coeff_at(s, 0) == tan(x0)
         @test expand_series(sin(x), x, 3; x0 = Psym/2).coeffs ==
               Dict(0//1 => 1, 2//1 => -1//2)
     end

@@ -65,7 +65,8 @@ the limits are explicit rather than silently wrong:
     branch implied by the chosen fractional powers / `sqrt`. There is no selection of a
     particular branch, no tracking of branch cuts, and no directional (one-sided)
     expansion. Fractional powers of a *negative or complex* constant are therefore not
-    supported.
+    supported. For example, `sqrt(x^2)` raises an `ArgumentError` because its real
+    expansion would require an absolute value.
   * **Kinks and jumps** are rejected. `abs`, `sign`, `floor`, `ceil`, `trunc`, `round`,
     `max` and `min` expand only when the leading term of their argument (or of the
     difference of tied `max`/`min` arguments) shows that the same piece applies on both
