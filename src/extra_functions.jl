@@ -68,9 +68,8 @@ for T1 in [Real, Num, BasicSymbolic{VartypeT}], T2 in [AbstractArray, Arr, Basic
 end
 Base.in(x::Num, y::AbstractArray) = SymbolicUtils.term(in, unwrap(x), y)
 Base.in(x::Num, y::Array) = SymbolicUtils.term(in, unwrap(x), y)
-# A hash-based `AbstractSet` lookup would silently return `false` for a symbolic
+# A hash-based `Set` lookup would silently return `false` for a symbolic
 # `x`, so build the same symbolic membership term as for an array.
-Base.in(x::Num, y::AbstractSet) = SymbolicUtils.term(in, unwrap(x), collect(y))
 Base.in(x::Num, y::Set) = SymbolicUtils.term(in, unwrap(x), collect(y))
 Base.in(x::Num, y::Base.ReshapedArray) = SymbolicUtils.term(in, unwrap(x), y)
 Base.in(x::Num, y::SparseArrays.AbstractSparseArray) = SymbolicUtils.term(in, unwrap(x), y)

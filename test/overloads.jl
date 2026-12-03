@@ -399,9 +399,9 @@ sx = fill(x, 3)
     @test copysign(1 // 2, x) isa Num
 end
 
-@testset "x ∈ AbstractSet builds a symbolic term" begin
+@testset "x ∈ Set builds a symbolic term" begin
     @variables k
-    for S in (Set([1, 2]), Set{Any}([1, 2]), BitSet([1, 2]))
+    for S in (Set([1, 2]), Set{Any}([1, 2]))
         t = k ∈ S
         @test !(t isa Bool)
         @test isequal(t, k ∈ collect(S))
