@@ -1705,7 +1705,7 @@ struct Laplacian{E} <: Function
     end
 end
 
-Laplacian{E}(vars; check = true) where {E} = Laplacian{E}(Grad{E}(vars; check), Divergence{E}(vars; check); check)
+Laplacian{E}(vars; check = true) where {E} = Laplacian{E}(Grad{E}(vars; check), Divergence{E}(vars; check); check = false)
 Laplacian(vars; check = true) = Laplacian{false}(vars; check)
 
 SU.promote_symtype(lap::Laplacian, T::SU.TypeT) = SU.promote_symtype(lap.div, SU.promote_symtype(lap.grad, T))
