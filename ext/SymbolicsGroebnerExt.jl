@@ -151,7 +151,7 @@ function demote(gb, gb_as_poly, bs_to_poly, vars::Vector{Num}, params::Vector{Nu
     final_result
 end
 
-function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity=true, warns=true)
+function solve_zerodim(eqs, vars; dropmultiplicity = true, warns = true, tentative = false)
     # Reference: Rouillier, F. Solving Zero-Dimensional Systems
     # Through the Rational Univariate Representation.
     # AAECC 9, 433–461 (1999). https://doi.org/10.1007/s002000050114
@@ -248,6 +248,10 @@ function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity=true, wa
     minpoly_sols = if Symbolics.degree(minpoly, new_var) == 1
         [-Symbolics.substitute(minpoly, Dict(new_var => 0); fold = Val(false))]
     else
+        if tentative
+            _, filtered = Symbolics.filter_poly(minpoly, new_var)
+            Symbolics.check_polynomial(filtered; strict = false) || return nothing
+        end
         Symbolics.symbolic_solve(minpoly, new_var; dropmultiplicity = dropmultiplicity)
     end
     solutions = [Dict{Num, Any}(new_var => sol) for sol in minpoly_sols]
@@ -333,7 +337,11 @@ function component_basis(eqs, vars)
 end
 
 function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, warns = true)
-    sol = solve_zerodim(eqs, vars; dropmultiplicity = dropmultiplicity, warns = warns)
+    return solve_components(eqs, vars; dropmultiplicity, warns, tentative = false)
+end
+
+function solve_components(eqs, vars; dropmultiplicity, warns, tentative)
+    sol = solve_zerodim(eqs, vars; dropmultiplicity, warns, tentative)
     !isnothing(sol) && return sol
     basis, positive_dimensional = component_basis(eqs, vars)
     positive_dimensional || return nothing
@@ -351,8 +359,8 @@ function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplici
             branch_vars = Symbolics.get_variables(branch)
             active_vars = filter(v -> Symbolics.unwrap(v) in branch_vars, vars)
             free_vars = setdiff(vars, active_vars)
-            branch_solutions = Symbolics.solve_multivar(
-                branch, active_vars; dropmultiplicity = dropmultiplicity, warns = warns
+            branch_solutions = solve_components(
+                branch, active_vars; dropmultiplicity, warns, tentative = true
             )
             if isnothing(branch_solutions)
                 solutions = nothing
@@ -373,7 +381,7 @@ function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplici
     vars_gen = setdiff(vars, tr_basis)
     # Empty vars_gen would send solve_zerodim into an infinite separating-form loop.
     isempty(vars_gen) && return nothing
-    sol = solve_zerodim(eqs, vars_gen; dropmultiplicity = dropmultiplicity, warns = warns)
+    sol = solve_zerodim(eqs, vars_gen; dropmultiplicity, warns, tentative)
     sol === nothing && return nothing
     for roots in sol
         for x in tr_basis

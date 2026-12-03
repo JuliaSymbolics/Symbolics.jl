@@ -72,6 +72,21 @@ end
         end
     end
 
+    quadratic = y * (x^2 * z - 1)
+    @testset "Quadratic separator for $equation" for equation in (quadratic, expand(quadratic))
+        solutions = symbolic_solve([equation], [y, x, z]; warns = false)
+        @test solutions isa Vector
+        if solutions isa Vector
+            @test any(solutions) do solution
+                coordinates = map(v -> Symbolics.value(solution[v]), (x, y, z))
+                isequal(coordinates, (Symbolics.value(x), 0, Symbolics.value(z)))
+            end
+            @test all(solutions) do solution
+                isequal(simplify_fractions(expand(substitute(equation, solution))), 0)
+            end
+        end
+    end
+
     @testset "Scalar ideals" begin
         for equations in ([1], [1 ~ 0], [0])
             @test symbolic_solve(equations, [x, y, z]; warns = false) === nothing
