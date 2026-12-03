@@ -655,7 +655,7 @@ include("despecialize.jl")
 @public diff2term, map_subscripts
 @public fixpoint_sub
 @public symbolic_zero, is_zeroable, SymbolicZero
-@public SymbolicCallable
+@public SymbolicCallable, leq, geq
 
 @setup_workload begin
     fold1 = Val{false}()
@@ -731,6 +731,7 @@ include("despecialize.jl")
         # substitute(ex, rules1)
         substitute(ex, rules1; fold = fold1)
         linear_expansion(ex, y)
+        build_function(ex, [x, y]; expression = Val{false})
         # substitute(ex, rules2; fold = fold1)
         # substitute(ex, rules2)
         # substitute(ex, rules1; fold = fold2)
