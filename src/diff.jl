@@ -568,11 +568,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             # Some sort of `mapreduce`
             arg = SymbolicUtils.scalarize(arg)::SymbolicT
         end
-        BSImpl.Term(; f, args) && if f === SU.array_literal end => begin
+        BSImpl.Term(; f, args, type, shape) && if f === SU.array_literal end => begin
             # An array of expressions, such as a lazy vector `Laplacian`, is differentiated
             # elementwise; `args[1]` is its size.
-            res = SymbolicT[executediff(D, el; simplify, throw_no_derivative) for el in @view args[2:end]]
-            return SConst(reshape(res, unwrap_const(args[1])))
+            new_args = SArgsT()
+            resize!(new_args, length(args))
+            new_args[1] = args[1]
+            for i in 2:length(args)
+                new_args[i] = executediff(D, args[i]; simplify, throw_no_derivative)
+            end
+            return STerm(SU.array_literal, new_args; type, shape)
         end
         BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
             res = Grad{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
