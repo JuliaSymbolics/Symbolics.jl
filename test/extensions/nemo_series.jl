@@ -33,4 +33,8 @@ using Test
     invalid_zero = Symbolics.term(^, invalid_root, 2) + 2
     @test Symbolics._certified_sign(invalid_zero) === nothing
     @test_throws ArgumentError expand_series(invalid_zero * x, x, 2)
+    # max and min order closed constants by their certified sign
+    @test string(expand_series(max(r - 1 + x, p / 4), x, 2)) == "π / 4 + O(x^2)"
+    # log(1) is exactly 0, so the tie with x^2 is decided by the x^2 term
+    @test string(expand_series(min(p, max(log(Num(1)), x^2)), x, 3)) == "x^2 + O(x^3)"
 end

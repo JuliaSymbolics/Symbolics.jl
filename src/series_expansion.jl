@@ -94,6 +94,13 @@ end
 function _exp_add(a::Rational{Int}, b::Rational{Int})
     _small_exp(a) && _small_exp(b) ? a + b : _narrow_exp(Rational{BigInt}(a) + b)
 end
+# An exponent that is kept in a series must fit `Rational{Int}`
+_store_exp(e::Rational{Int}) = e
+function _store_exp(e)
+    throw(ArgumentError("the series exponent $e is too large to represent; exponents must " *
+                        "fit Rational{Int}"))
+end
+
 function _exp_sub(a::Rational{Int}, b::Rational{Int})
     _small_exp(a) && _small_exp(b) ? a - b : _narrow_exp(Rational{BigInt}(a) - b)
 end
@@ -171,6 +178,7 @@ function _series_mul(a::TruncatedSeries, b::TruncatedSeries, omax::Rational{Int}
 
         e = _exp_add(e1, e2)
         e < o || continue
+        e = _store_exp(e)
         prod = _ts_mul(c1, c2)
         d[e] = haskey(d, e) ? _ts_add(d[e], prod) : prod
     end
@@ -313,6 +321,12 @@ function _nseries_impl(expr, x, order::Rational{Int})
             throw(ArgumentError(
                 "series expansion is only supported for real expressions as of now"))
         end
+        # checked before and after folding: folding finds poles such as csc(π), but can
+        # also cancel an invalid part such as sqrt(-2)^2
+        _is_finite_coeff(cval) || throw(ArgumentError("$expr is not finite"))
+        cval = _fold_exact_numeric(cval)
+        # a constant proven to be exactly zero, such as log(1), is stored as 0
+        cval isa SymbolicT && _certified_sign(cval) == 0 && (cval = 0)
         _is_finite_coeff(cval) || throw(ArgumentError("$expr is not finite"))
         return _series_monomial(cval, 0, order)
     end
@@ -520,8 +534,11 @@ function _nseries_reciprocal(den, x, order::Rational{Int}, dv::Rational{Int})
     rel_order <= 0 && return _series_zero(order)
     den_s = _nseries(den, x, dv + rel_order)
     u0 = _series_coeff_at(den_s, dv)
-    _iszero(u0) &&
+    if _iszero(u0)
+        _series_has_var(unwrap(den), unwrap(x)) ||
+            throw(ArgumentError(lazy"$den is zero, so the quotient is not finite"))
         error("reciprocal: denominator leading coefficient is zero (bad valuation $dv)")
+    end
 
     uexps = sort!(Rational{Int}[e - dv for e in keys(den_s.coeffs) if e - dv > 0])
     # The exponents of the reciprocal are the sums of exponents in `uexps` below `rel_order`
@@ -530,6 +547,7 @@ function _nseries_reciprocal(den, x, order::Rational{Int}, dv::Rational{Int})
         e = pop!(todo)
         for f in uexps
             (ef = _exp_add(e, f)) < rel_order || break
+            ef = _store_exp(ef)
             ef in reach || (push!(reach, ef); push!(todo, ef))
         end
     end
@@ -867,6 +885,23 @@ function _not_smooth(ex, x)
     ArgumentError("$(ex) is not smooth at $x = 0 and has no series expansion there")
 end
 
+# The arguments of `op` (`max` or `min`) whose constant terms `cs` are extreme, or `nothing`
+# if some constant has free parameters or two constants cannot be ordered with certainty.
+# Constants that are not numbers are ordered by the certified sign of their differences.
+function _extreme_args(op, args, cs)
+    if all(c -> c isa Real, cs)
+        best = op === max ? maximum(cs) : minimum(cs)
+        return [a for (a, c) in zip(args, cs) if c == best]
+    end
+    all(c -> isequal(c, first(cs)), cs) && return args
+    all(c -> c isa Real || isempty(get_variables(wrap(c))), cs) || return nothing
+    sg = [i == j ? 0 : _certified_sign(wrap(cs[i]) - wrap(cs[j]))
+          for i in eachindex(cs), j in eachindex(cs)]
+    any(isnothing, sg) && return nothing
+    dir = op === max ? 1 : -1
+    return [a for (i, a) in enumerate(args) if all(>=(0), dir .* sg[i, :])]
+end
+
 """
     _nseries_extremum(op, u, x, order)
 
@@ -877,14 +912,8 @@ difference, and `u` is rejected if that ordering changes at `x = 0`.
 function _nseries_extremum(op, u, x, order::Rational{Int})
     args = arguments(u)
     cs = [value(first(_split_const(op, a, x, order))) for a in args]
-    if all(c -> c isa Real, cs)
-        best = op === max ? maximum(cs) : minimum(cs)
-        tied = [a for (a, c) in zip(args, cs) if c == best]
-    elseif all(c -> isequal(c, first(cs)), cs)
-        tied = args
-    else
-        return _nseries_diff(u, x, order)
-    end
+    tied = _extreme_args(op, args, cs)
+    tied === nothing && return _nseries_diff(u, x, order)
     for w in tied
         all(v -> v === w || _dominates(op, w, v, x, order), tied) &&
             return _nseries(w, x, order)
@@ -922,7 +951,16 @@ unless the piece is the same on both sides and, for a jump, agrees with the valu
 function _nseries_piecewise(g, arg, c, center, x, order::Rational{Int})
     g === trunc && iszero(center) && return _series_monomial(g(center), 0, order)
     d = wrap(arg) - c
-    signs = _side_signs(d, x, _lead_exp(d, x; exact = true).exponent)
+    # `abs` at a zero of its argument that has no term below the cutoff is itself below it;
+    # a jump depends on the sign of `d` however small, so it needs a nonzero term
+    if g === abs
+        lead = _lead_exp(d, x; cap = max(256 // 1, order))
+        lead.exponent >= order && return _series_zero(order)
+        e = lead.found ? lead.exponent : _lead_exp(d, x; exact = true).exponent
+    else
+        e = _lead_exp(d, x; exact = true).exponent
+    end
+    signs = _side_signs(d, x, e)
     signs === nothing && throw(_not_smooth("$(g)($(arg))", x))
     if g === abs
         all(==(signs[1]), signs) && return _series_scale(signs[1], _nseries(arg, x, order))
@@ -959,6 +997,30 @@ const _pole_rewrites = Dict{Any, Function}(
 )
 
 """
+    _branch_rewrites
+
+Inverse functions with a square-root branch point at `c = ±1`, mapped to a function of the
+argument `y` and the constant term `c` that gives an equivalent expression in a square root
+vanishing there (`nothing` away from the branch points). Used only when the Taylor
+coefficients are not finite. Outside the real domain the square root has a negative leading
+coefficient and is rejected.
+"""
+const _branch_rewrites = Dict{Any, Function}(
+    acosh => (y, c) -> c == 1 ? 2asinh(sqrt((y - 1) / 2)) : nothing,
+    acos =>
+        (y, c) -> c == 1 ? 2asin(sqrt((1 - y) / 2)) :
+                  c == -1 ? Num(π) - 2asin(sqrt((1 + y) / 2)) : nothing,
+    asin =>
+        (y, c) -> c == 1 ? Num(π) / 2 - 2asin(sqrt((1 - y) / 2)) :
+                  c == -1 ? 2asin(sqrt((1 + y) / 2)) - Num(π) / 2 : nothing
+)
+
+# `true` if `ex` still contains a `Differential`, i.e. a derivative that has no rule
+function _has_differential(ex)
+    SymbolicUtils.query(t -> iscall(t) && operation(t) isa Differential, unwrap(ex))
+end
+
+"""
     _real_roots
 
 Real `k`-th root functions (odd `k`), mapped to `k`. Expanded as
@@ -981,10 +1043,17 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
             return _nseries_piecewise(g, arg, value(c0), center, x, order)
     end
     y = Symbolics.variable(:__series_y)
-    cs = _taylor_coeffs(g(y), unwrap(y), c0, _compose_terms(delta, order))
+    K = _compose_terms(delta, order)
+    # When the variable part of `arg` lies beyond `order`, the first derivative of `g` is still
+    # checked: at a branch point such as `acos(1 - x)` the series has a term below `x`
+    K == 0 && !_has_differential(expand_derivatives(Differential(y)(g(y)))) && (K = 1)
+    cs = _taylor_coeffs(g(y), unwrap(y), c0, K)
     if !all(_is_finite_coeff, cs)
         r = get(_pole_rewrites, g, nothing)
         r === nothing || return _nseries(r(arg), x, order)
+        b = get(_branch_rewrites, g, nothing)
+        e = b === nothing || !(value(c0) isa Real) ? nothing : b(wrap(arg), value(c0))
+        e === nothing || return _nseries(e, x, order)
         foreach(c -> _check_finite(c, "$(g)($(arg))", x), cs)
     end
     return _compose(k -> cs[k + 1], delta, order)

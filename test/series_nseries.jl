@@ -389,6 +389,56 @@ end
         end
     end
 
+    @testset "branch points of acos, asin and acosh" begin
+        # SymPy: acosh(1 + x) = sqrt(2)*x^(1/2) - sqrt(2)*x^(3/2)/12
+        @test string(expand_series(acosh(1 + x), x, 2)) ==
+              "(2sqrt((1//2)))*x^(1//2) + ((-1//6)*sqrt((1//2)))*x^(3//2) + O(x^2)"
+        # the x^(1//2) term lies below the cutoff even though x itself does not
+        @test string(expand_series(acos(1 - x), x, 1)) == "(2sqrt((1//2)))*x^(1//2) + O(x)"
+        @test string(expand_series(asin(-1 + x), x, 1)) ==
+              "(-1//2)*π + (2sqrt((1//2)))*x^(1//2) + O(x)"
+        @test string(expand_series(acosh(x^2), x, 1; x0 = 1)) ==
+              "2*(x - 1)^(1//2) + O((x - 1))"
+        # √2*|x| + ...: a kink at the point
+        @test_throws ArgumentError expand_series(acosh(1 + x^2), x, 4)
+        @test_throws ArgumentError expand_series(acos(-1 + x^2), x, 2)
+        # the argument leaves the real domain on the right of the branch point
+        for f in (asin(1 + x), acos(1 + x^2), acosh(1 - x), asin(-1 - x))
+            @test_throws ArgumentError expand_series(f, x, 3)
+        end
+        # a variable part beyond the cutoff does not matter away from a branch point
+        @test nc(exp(x^5), 0, 3) == 1 && isempty(_nseries(sin(x^5), x, 3).coeffs)
+    end
+
+    @testset "max and min with constant arguments" begin
+        Psym, r2 = Num(Symbolics.pi), Num(Symbolics.term(sqrt, 2))
+        @test string(expand_series(min(-x, Psym^(2//3)), x, 3)) == "-x + O(x^3)"
+        @test string(expand_series(max(r2, x), x, 3)) == "sqrt(2) + O(x^3)"
+        @test string(expand_series(max(x, -r2), x, 3)) == "x + O(x^3)"
+        @test string(expand_series(min(x^2, cos(Psym)), x, 3)) == "-1 + O(x^3)"
+        # the argument is -x, so cot has its pole
+        @test string(expand_series(cot(min(-x, Psym^(2//3))), x, 2)) ==
+              "-x^-1 + (1//3)*x + O(x^2)"
+        # the argument of abs is exactly tan(π) = 0
+        @test isempty(expand_series(abs(tan(max(Psym, -x))), x, 2; x0 = 1 // 2).coeffs)
+        # free parameters stay symbolic
+        @test occursin("ifelse", string(expand_series(max(a, x), x, 2)))
+    end
+
+    @testset "constants that are not finite" begin
+        Psym = Num(Symbolics.pi)
+        @test_throws ArgumentError expand_series(csc(Psym) + x, x, 2)
+        @test_throws ArgumentError expand_series(x / sin(Psym), x, 2)
+    end
+
+    @testset "exponents that do not fit Rational{Int}" begin
+        n = 2 * isqrt(typemax(Int)) + 1               # the sum a + b has a denominator beyond Int
+        a, b = (n - 1)//n, (n - 3)//(n - 2)
+        @test_throws ArgumentError expand_series((1 + x^a) * (1 + x^b), x, 2)
+        s = _nseries(1 / (1 + x^a + x^b), x, 1)       # sums at or beyond the cutoff are dropped
+        @test s.coeffs == Symbolics.SeriesDict(0//1 => 1, a => -1, b => -1)
+    end
+
     @testset "integer powers keep the requested precision" begin
         s = _nseries((1/x + 1)^3, x, 3)
         @test s.order == 3//1 && nc((1/x + 1)^3, 0, 3) == 1 && nc((1/x + 1)^3, -3, 3) == 1
