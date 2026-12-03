@@ -1,6 +1,7 @@
 using Symbolics, Test
 using ADTypes: ADTypes
 using DomainSets: ClosedInterval
+using SparseArrays: findnz
 @variables t, x(t), y(t), z(t)
 @test Symbolics.islinear(x + y,[x,y])
 @test Symbolics.islinear(x,[x,y])
@@ -62,7 +63,7 @@ let
         (sin(D(t * u)), [u], [true;;]),
         (v * D(v * u), [u, v], [false true; true true]),
         (u * D(u^2), [u], [true;;]),
-        (t * D(u), [t], [true;;]),
+        (t * D(u), [t], [true;;])
     ]
     for (ex, vars, H) in cases
         @test covers(Symbolics.hessian_sparsity(ex, vars), H)
@@ -79,17 +80,39 @@ end
     detector = SymbolicsSparsityDetector()
     point = Dict(x => 2, t => 3)
 
+    @testset "Composite query coordinate" begin
+        @variables a b
+        q = a * b
+        expr = exp(D(q + t * a * b))
+        @test Symbolics.hessian_sparsity(expr, [q]) == [true;;]
+        @test isequal(Symbolics.sparsehessian(expr, [q]), [exp(q);;])
+        @test !Symbolics.isaffine(expr, [q])
+    end
+
+    @testset "Independent differential terms" begin
+        for n in (64, 256)
+            xs = Symbolics.variables(:x, 1:n)
+            ys = Symbolics.variables(:y, 1:n)
+            expr = first(xs)^2 + sum(D, ys)
+            pattern = Symbolics.hessian_sparsity(expr, xs)
+            @test findnz(pattern) == ([1], [1], [true])
+        end
+    end
+
     @testset "Moving integral $limit limit" for (limit, sign) in ((:upper, 1), (:lower, -1))
         function moving_integral(q)
             bound = t * q^2
-            interval = limit === :upper ? ClosedInterval(0, bound) : ClosedInterval(-bound, 0)
+            interval = if limit === :upper
+                ClosedInterval(0, bound)
+            else
+                ClosedInterval(-bound, 0)
+            end
             return D(q + Integral(s in interval)(s))
         end
 
-        for (f, expected) in (
-                (v -> moving_integral(only(v)), 144),
-                (v -> only(v) * moving_integral(only(v)), 480),
-            )
+        integral_of(v) = moving_integral(only(v))
+        weighted_integral(v) = only(v) * integral_of(v)
+        for (f, expected) in ((integral_of, 144), (weighted_integral, 480))
             expr = f([x])
             @test Symbolics.hessian_sparsity(expr, [x]) == [true;;]
             @test ADTypes.hessian_sparsity(f, [2.0], detector) == [true;;]

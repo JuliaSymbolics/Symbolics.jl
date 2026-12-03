@@ -1329,39 +1329,38 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
-_is_query(e, u) = any(isequal(e), u)
-
-# `D(arg)` is provably free of the query variables `u` only when no `u` depends on `D.x` and
-# `arg` is affine in `u` with numeric coefficients; anything else keeps the conservative rules.
-function _is_constant_differential(e, u)
+# For symbolic leaf queries, `D(arg)` is query-free if `D.x` is outside the queries
+# and `arg` is affine in them with numeric coefficients.
+function _is_constant_differential(e, queries)
     is_derivative(e) || return false
     D = operation(e)
     isinteger(D.order) || return false
-    iv = D.x
-    all(q -> !hasnode(n -> isequal(n, iv) || is_derivative(n), q), u) || return false
-    return _is_affine_numeric(only(arguments(e)), u)
+    haskey(queries, D.x) && return false
+    return _is_affine_numeric(only(arguments(e)), queries)
 end
 
-function _is_query_free(e, u)
-    _is_query(e, u) && return false
+function _is_query_free(e, queries)
+    haskey(queries, e) && return false
     iscall(e) || return true
-    is_derivative(e) && return _is_constant_differential(e, u)
+    is_derivative(e) && return _is_constant_differential(e, queries)
     # Integration limits are stored in the operator, outside the argument list.
     operation(e) isa Integral && return false
-    return all(a -> _is_query_free(a, u), arguments(e))
+    return all(a -> _is_query_free(a, queries), arguments(e))
 end
 
-function _is_affine_numeric(e, u)
-    (_is_query(e, u) || _is_query_free(e, u)) && return true
+function _is_affine_numeric(e, queries)
+    (haskey(queries, e) || _is_query_free(e, queries)) && return true
     iscall(e) || return false
     op = operation(e)
     args = arguments(e)
-    op === (+) && return all(a -> _is_affine_numeric(a, u), args)
+    op === (+) && return all(a -> _is_affine_numeric(a, queries), args)
     if op === (*)
         nonnumeric = filter(a -> !(unwrap_const(a) isa Number), args)
-        return length(nonnumeric) == 1 && _is_affine_numeric(only(nonnumeric), u)
+        return length(nonnumeric) == 1 && _is_affine_numeric(only(nonnumeric), queries)
     end
-    op === (/) && return unwrap_const(args[2]) isa Number && _is_affine_numeric(args[1], u)
+    if op === (/) && unwrap_const(args[2]) isa Number
+        return _is_affine_numeric(args[1], queries)
+    end
     return false
 end
 
@@ -1400,7 +1399,10 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
         ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    substitute_leaves(x) = haskey(dict, x) ? dict[x] : _is_constant_differential(x, u) ? _scalar : x
+    prune_differentials = all(issym, u)
+    substitute_leaves(x) = get(dict, x) do
+        prune_differentials && _is_constant_differential(x, dict) ? _scalar : x
+    end
     f = Rewriters.Prewalk(substitute_leaves; maketerm = basic_mkterm)(expr)
     lp = unwrap_const(linearity_propagator(f))
     S = _sparse(lp, length(u))
