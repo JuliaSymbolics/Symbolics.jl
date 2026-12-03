@@ -401,10 +401,11 @@ end
 
 @testset "x ∈ Set builds a symbolic term" begin
     @variables k
-    for S in (Set([1, 2]), Set{Any}([1, 2]))
+    for S in (Set([1, 2]), Set([1.5, 2.5]))
         t = k ∈ S
         @test !(t isa Bool)
         @test isequal(t, k ∈ collect(S))
     end
     @test !(3k * (k ∈ Set([1, 2])) isa Integer)
+    @test Set([k, 2k]) == Set([2k, k])  # Set{Num} internals still get a Bool
 end
