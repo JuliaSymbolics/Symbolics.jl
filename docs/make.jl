@@ -25,7 +25,6 @@ makedocs(
     authors="Chris Rackauckas",
     modules=[Symbolics],
     clean=true, doctest=true, linkcheck = true, checkdocs = :public,
-    linkcheck_ignore = ["https://www.wolfram.com/engine/"],
     format = Documenter.HTML(assets = ["assets/favicon.ico"],
                              mathengine = mathengine,
                              canonical="https://docs.sciml.ai/Symbolics/stable/"),
