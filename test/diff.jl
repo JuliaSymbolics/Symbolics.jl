@@ -1,5 +1,6 @@
 using Symbolics
 using SymbolicUtils
+import TermInterface
 using Test
 using LinearAlgebra, SparseArrays
 using Symbolics: value, unwrap, scalarize, Arr
@@ -1301,4 +1302,70 @@ let
     @test sprint(show, Divergence{false}(x)(y)) == "∇⋅(y)"
     @test occursin("∇(a^2 + b^2)", sprint(show, grad))
     @test occursin("∇×(y)", sprint(show, ∇ × y))
+end
+
+abstract type AbstractCustomMetadata end
+struct CustomMetadata <: AbstractCustomMetadata
+    val::Int
+end
+@symbolic_wrap struct WrappedCustomMetadata <: AbstractCustomMetadata
+    val::CustomMetadata
+end
+Symbolics.unwrap(r::WrappedCustomMetadata) = r.val
+test_opaque_meta(x, m::AbstractCustomMetadata) = x
+@register_symbolic test_opaque_meta(x, m::AbstractCustomMetadata)
+
+inspect_sq(w) = w^2
+@register_symbolic inspect_sq(w)
+Symbolics.derivative(::typeof(inspect_sq), args::NTuple{1, SymbolicUtils.BasicSymbolic}, ::Val{1}) = 2 * args[1]
+Symbolics.derivative(::typeof(inspect_sq), args::NTuple{1, Any}, ::Val{1}) = nothing
+
+tree_sq(w) = w^2
+@register_symbolic tree_sq(w)
+Symbolics.derivative(::typeof(tree_sq), args::NTuple{1, Any}, ::Val{1}) = TermInterface.iscall(args[1]) ? 2 * args[1] : nothing
+
+ctrl_func(t) = t^3
+@register_symbolic ctrl_func(t)
+@register_derivative ctrl_func(t) 1 100 * t
+Symbolics.derivative(::typeof(ctrl_func), args::NTuple{1, Any}, ::Val{1}) = 3 * args[1]^2
+
+@testset "Legacy Symbolics.derivative method registration (#2121)" begin
+    test_custom_sq(z) = z^2
+    @register_symbolic test_custom_sq(z)
+    Symbolics.derivative(::typeof(test_custom_sq), args::NTuple{1, Any}, ::Val{1}) = 2 * args[1]
+
+    @variables z
+    dfdz = Symbolics.derivative(test_custom_sq(z), z)
+    @test isequal(dfdz, 2z)
+    fn = build_function(dfdz, z; expression = Val(false))
+    @test fn(3.0) == 6.0
+
+    test_custom_h(x, y) = x^2 + y
+    @register_symbolic test_custom_h(x, y)
+    Symbolics.derivative(::typeof(test_custom_h), args::NTuple{2, Any}, ::Val{1}) = 2args[1]
+    Symbolics.derivative(::typeof(test_custom_h), args::NTuple{2, Any}, ::Val{2}) = 1
+
+    @variables x y
+    @test isequal(Symbolics.derivative(test_custom_h(x, y) + y^2, x), 2x)
+    @test isequal(Symbolics.derivative(test_custom_h(x, y) + y^2, y), 1 + 2y)
+
+    J = Symbolics.jacobian([test_custom_sq(z)], [z])
+    @test isequal(J, reshape([2z], 1, 1))
+
+    H = Symbolics.hessian(test_custom_sq(z), [z])
+    @test isequal(H, reshape([2], 1, 1))
+
+    meta_expr = test_opaque_meta(x, CustomMetadata(3))
+    d_meta = Symbolics.derivative(meta_expr, x)
+    @test isequal(d_meta, Differential(x)(meta_expr))
+    @test_throws Symbolics.DerivativeNotDefinedError Symbolics.derivative(meta_expr, x; throw_no_derivative=true)
+    @test (@derivative_rule test_opaque_meta(Symbolics.unwrap(x), Symbolics.unwrap(CustomMetadata(3))) 1) === nothing
+
+    d_raw = Symbolics.derivative(inspect_sq(x), x; throw_no_derivative=true)
+    @test isequal(d_raw, 2x)
+
+    d_tree = Symbolics.derivative(tree_sq(sin(x)), x; throw_no_derivative=true)
+    @test isequal(d_tree, 2 * sin(x) * cos(x))
+
+    @test isequal(Symbolics.derivative(ctrl_func(x), x), 100x)
 end
