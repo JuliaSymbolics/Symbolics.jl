@@ -971,7 +971,7 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     # `search_variables` does not see a transform's evaluation point, so those entries are not skipped.
     op_varsets = map(ops) do op
-        unwrap(op) isa SymbolicT && SymbolicUtils.query(is_fourier_term, unwrap(op)) ? nothing : _augment_with_call_args!(SymbolicUtils.search_variables(op))
+        isempty(_transform_terms(unwrap(op))) ? _augment_with_call_args!(SymbolicUtils.search_variables(op)) : nothing
     end
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
@@ -1321,6 +1321,18 @@ function _transform_depends_on(z::SymbolicT, x::SymbolicT)
     return deps(operation(z).point) || deps(only(arguments(z)))
 end
 
+# The transform terms in `ex`, including those in the bounds of an integral, which `query`
+# and `search_variables` do not visit.
+function _transform_terms(ex, found = SymbolicT[])
+    ex isa SymbolicT && iscall(ex) || return found
+    is_fourier_term(ex) && return push!(found, ex)
+    op = operation(ex)
+    op isa Integral && op.domain.domain isa AbstractInterval &&
+        foreach(b -> _transform_terms(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
+    foreach(a -> _transform_terms(a, found), arguments(ex))
+    return found
+end
+
 # The arrays that occur in `ex` other than as `arr[i]` with a literal index, where the
 # linearity analysis does not see their elements. Operator fields count too: the evaluation
 # point of a transform and the bounds of an integral.
@@ -1382,8 +1394,8 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     lp = unwrap_const(linearity_propagator(f))
     S = _sparse(lp, length(u))
     # transform terms are opaque to the linearity analysis: a variable in one may pair with any other
-    if expr isa SymbolicT && SymbolicUtils.query(is_fourier_term, expr)
-        transforms = filterchildren(is_fourier_term, expr)
+    transforms = _transform_terms(expr)
+    if !isempty(transforms)
         fourier_vars = findall(ui -> any(z -> _transform_depends_on(z, ui), transforms), u)
         occurring = union(findall(jacobian_sparsity([expr], u)[1, :]), fourier_vars)
         I, J = vec([i for i in fourier_vars, j in occurring]), vec([j for i in fourier_vars, j in occurring])

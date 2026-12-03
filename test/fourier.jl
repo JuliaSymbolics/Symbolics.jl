@@ -291,3 +291,23 @@ end
     @test Matrix(Symbolics.jacobian_sparsity([IN], [a])) == Bool[1;;]
     @test Matrix(Symbolics.hessian_sparsity(IN + A[1]^2, [A[1]])) == Bool[1;;]
 end
+
+@testset "transform terms in integral bounds" begin
+    @variables x y
+    u = real(FourierTransform(t => w)(f(t)))
+    Ix = Integral(x in Symbolics.DomainSets.ClosedInterval(0, u))(x)
+    for I in (
+            Ix, Integral(x in Symbolics.DomainSets.ClosedInterval(u, 1))(x),
+            Integral(y in Symbolics.DomainSets.ClosedInterval(0, Ix))(y),
+        )
+        g = Symbolics.gradient(I, [w])[1]
+        @test !isequal(g, 0)
+        @test isequal(Symbolics.jacobian([I], [w])[1, 1], g)
+        @test isequal(Symbolics.sparsejacobian([I], [w])[1, 1], g)
+        @test Symbolics.jacobian_sparsity([I], [w])[1, 1]
+        @test Symbolics.hessian_sparsity(I, [w])[1, 1]
+        H = Symbolics.hessian(I, [w])[1, 1]
+        @test !isequal(H, 0)
+        @test isequal(Symbolics.sparsehessian(I, [w])[1, 1], H)
+    end
+end
