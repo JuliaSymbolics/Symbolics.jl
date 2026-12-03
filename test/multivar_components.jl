@@ -1,30 +1,82 @@
 using Symbolics, Groebner, Nemo, Test
 
+function contains_witness(solutions, vars, coordinates)
+    witness = Dict(zip(vars, coordinates))
+    return any(solutions) do solution
+        all(vars) do v
+            value_at_witness = Symbolics.value(substitute(solution[v], witness))
+            isequal(value_at_witness, witness[v])
+        end
+    end
+end
+
 @testset "Multivar components" begin
     @variables x y z a
+    vars = [x, y, z]
     polynomial = (x - y) * (x - z) * (y - z)
-    witnesses = [Dict(x => 1, y => 1, z => 2), Dict(x => 1, y => 2, z => 1), Dict(x => 2, y => 1, z => 1)]
-    for expression in (polynomial, expand(polynomial)), vars in ([x, y, z], [z, y, x])
-        solutions = symbolic_solve([expression], vars; warns = false)
+    expressions = (polynomial, expand(polynomial))
+    for (order, expression) in Iterators.product((vars, reverse(vars)), expressions)
+        solutions = symbolic_solve([expression], order; warns = false)
         @test length(solutions) == 3
-        @test all(solution -> issetequal(keys(solution), vars), solutions)
+        @test all(solution -> issetequal(keys(solution), order), solutions)
         @test all(solution -> isequal(simplify(expand(substitute(expression, solution))), 0), solutions)
-        for witness in witnesses
-            @test any(solution -> all(v -> isequal(Symbolics.value(substitute(solution[v], witness)), witness[v]), vars), solutions)
+        for witness in ((1, 1, 2), (1, 2, 1), (2, 1, 1))
+            @test contains_witness(solutions, vars, witness)
         end
     end
 
     equations = [x * y, z * (x - 1)]
-    solutions = symbolic_solve(equations, [x, y, z]; warns = false)
+    solutions = symbolic_solve(equations, vars; warns = false)
     @test length(solutions) == 3
-    @test all(solution -> all(eq -> isequal(simplify(expand(substitute(eq, solution))), 0), equations), solutions)
-    for witness in (Dict(x => 0, y => 2, z => 0), Dict(x => 2, y => 0, z => 0), Dict(x => 1, y => 0, z => 2))
-        @test any(solution -> all(v -> isequal(Symbolics.value(substitute(solution[v], witness)), witness[v]), [x, y, z]), solutions)
+    @test all(solutions) do solution
+        all(eq -> isequal(simplify(expand(substitute(eq, solution))), 0), equations)
+    end
+    for witness in ((0, 2, 0), (2, 0, 0), (1, 0, 2))
+        @test contains_witness(solutions, vars, witness)
     end
 
-    solutions = symbolic_solve([a * polynomial], [x, y, z]; warns = false)
+    solutions = symbolic_solve([a * polynomial], vars; warns = false)
     @test length(solutions) == 3
     @test all(solution -> !haskey(solution, a), solutions)
+end
+
+@testset "Factor branch regressions" begin
+    @variables x y z
+
+    @testset "Fallback after an incomplete split" begin
+        equations = [x * y^2, z^2]
+        solutions = symbolic_solve(equations, [x, z, y]; warns = false)
+        @test solutions isa Vector
+        if solutions isa Vector
+            @test any(solutions) do solution
+                coordinates = map(v -> Symbolics.value(solution[v]), (x, z, y))
+                isequal(coordinates, (0, 0, Symbolics.value(y)))
+            end
+            @test all(solutions) do solution
+                all(eq -> isequal(simplify(expand(substitute(eq, solution))), 0), equations)
+            end
+        end
+    end
+
+    @testset "Linear separating polynomial over the parameter field" begin
+        equation = y * (x * z - 1)
+        solutions = symbolic_solve([equation], [y, x, z]; warns = false)
+        @test solutions isa Vector
+        if solutions isa Vector
+            @test all(solutions) do solution
+                isequal(simplify_fractions(expand(substitute(equation, solution))), 0)
+            end
+            for witness in ((0, 0, 0), (2, 3, 1 // 2))
+                @test contains_witness(solutions, [x, y, z], witness)
+            end
+        end
+    end
+
+    @testset "Scalar ideals" begin
+        for equations in ([1], [1 ~ 0], [0])
+            @test symbolic_solve(equations, [x, y, z]; warns = false) === nothing
+        end
+    end
 end
 
 @testset "Factored axis families" begin
@@ -41,7 +93,10 @@ end
             end
             for family in expected
                 @test any(solutions) do solution
-                    all(v -> isequal(Symbolics.value(simplify(expand(solution[v] - family[v]))), 0), vars)
+                    all(vars) do v
+                        difference = simplify(expand(solution[v] - family[v]))
+                        isequal(Symbolics.value(difference), 0)
+                    end
                 end
             end
         end
@@ -56,7 +111,8 @@ end
     @testset "Free coordinate in order $(vars)" for vars in ([x, y], [y, x])
         check_families([x * y], vars, [Dict(x => 0, y => y), Dict(x => x, y => 0)])
     end
-    @testset "Axis generators $(equations)" for equations in ([x * y, z], [x * y, z, x^2 * y])
+    axis_systems = ([x * y, z], [x * y, z, x^2 * y])
+    @testset "Axis generators $(equations)" for equations in axis_systems
         check_families(
             equations, [x, y, z],
             [Dict(x => 0, y => y, z => 0), Dict(x => x, y => 0, z => 0)]
