@@ -697,13 +697,24 @@ function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, ski
 end
 
 function _sparse_output_entries(rhss)
-    # `sparse` of a view drops stored zeros, so read a full view from its parent.
-    if rhss isa SubArray && parentindices(rhss) == axes(parent(rhss)) &&
-            axes(rhss) == axes(parent(rhss))
-        return _sparse_output_entries(parent(rhss))
-    end
     nz = findnz(rhss isa AbstractSparseArray ? rhss : sparse(rhss))
     return CartesianIndex.(nz[1:(end - 1)]...), nz[end]
+end
+
+function _sparse_output_entries(rhss::SubArray)
+    storage = parent(rhss)
+    selectors = parentindices(rhss)
+    if selectors == axes(storage) && axes(rhss) == axes(storage)
+        return _sparse_output_entries(storage)
+    elseif selectors isa Tuple{Vararg{AbstractUnitRange}}
+        indices, values = _sparse_output_entries(storage)
+        coords = CartesianIndices(storage)[indices]
+        region = CartesianIndices(selectors)
+        kept = [i for i in eachindex(coords) if coords[i] in region]
+        offset = first(region) - first(CartesianIndices(rhss))
+        return [coords[i] - offset for i in kept], values[kept]
+    end
+    return _sparse_output_entries(sparse(rhss))
 end
 
 function _sparse_output_entries(rhss::Base.ReshapedArray)
@@ -740,10 +751,12 @@ function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros
     end
     indexes = AtIndex[]
     for (i, outi) in enumerate(outputidxs)
-        if !(rhss[i] isa AbstractArray) && !(skipzeros && _iszero(rhss[i]))
-            push!(indexes, AtIndex(outi, _tuple_codegen(rhss[i])))
-        elseif rhss[i] isa AbstractArray
-            push!(indexes, AtIndex(outi, _set_array(LiteralExpr(:($out[$outi])), nothing, rhss[outi], checkbounds, skipzeros)))
+        rhs = rhss[i]
+        if rhs isa AbstractArray
+            inner = _set_array(LiteralExpr(:($out[$outi])), nothing, rhs, checkbounds, skipzeros)
+            push!(indexes, AtIndex(outi, inner))
+        elseif !(skipzeros && _iszero(rhs))
+            push!(indexes, AtIndex(outi, _tuple_codegen(rhs)))
         end
     end
     return SetArray(!checkbounds, out, indexes, true)

@@ -486,6 +486,13 @@ end
     end
 end
 
+include("sparse_reshape_writes.jl")
+@testset "build_function sparse reshape writes" begin
+    test_sparse_reshape_writes() do rhs, args, skipzeros
+        return last(build_function(rhs, args; iip_config = (false, true), checkbounds = true, skipzeros))
+    end
+end
+
 @testset "rank-three sparse reshape" begin
     @variables a
     rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)
