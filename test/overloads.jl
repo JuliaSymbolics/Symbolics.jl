@@ -153,7 +153,8 @@ M \ [1, 2]
     vs = scalarize(v)
     sol_inv = inv(Ms) * vs
     d = det(Ms)
-    sol_cramer = [det(hcat(Ms[:, 1:(i - 1)], vs, Ms[:, (i + 1):end])) / d for i in axes(Ms, 2)]
+    sol_cramer = [det(hcat(Ms[:, 1:(i - 1)], vs, Ms[:, (i + 1):end])) / d
+                  for i in axes(Ms, 2)]
 
     substitutions(A, b) = Dict((Ms .=> A)..., (vs .=> b)...)
     specialize(exprs, values) = value.(substitute.(exprs, Ref(values)))
