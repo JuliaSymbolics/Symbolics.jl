@@ -740,9 +740,11 @@ function buildvarnumbercache(args...)
     return Dict(varnumsdict)
 end
 
-function numbered_expr(O::BasicSymbolic,varnumbercache,args...;varordering = args[1],offset = 0,
-                       states = LazyState(),
-                       lhsname=:du,rhsnames=[Symbol("MTK$i") for i in 1:length(args)])
+function numbered_expr(
+        O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
+        states = LazyState(), lhsname = :du,
+        rhsnames = [Symbol("MTK$i") for i in 1:length(args)], call_head = Symbol
+)
     O = value(O)
     O isa BasicSymbolic || return O
     if (issym(O) || issym(operation(O))) || (iscall(O) && operation(O) == getindex)
@@ -752,12 +754,20 @@ function numbered_expr(O::BasicSymbolic,varnumbercache,args...;varordering = arg
         end
     end
     if iscall(O)
-        if operation(O) === getindex
+        op = operation(O)
+        if op === getindex
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
-            Expr(:call, Symbol(operation(O)), (numbered_expr(x,varnumbercache,args...;offset=offset,lhsname=lhsname,
-                                                             rhsnames=rhsnames,varordering=varordering) for x in sorted_arguments(O))...)
+            Expr(
+                :call, call_head(op),
+                (
+                    numbered_expr(
+                        x, varnumbercache, args...; offset = offset, lhsname = lhsname,
+                        rhsnames = rhsnames, varordering = varordering, call_head = call_head
+                    ) for x in sorted_arguments(O)
+                )...
+            )
         end
     elseif issym(O)
         tosymbol(O, escape=false)
@@ -788,19 +798,18 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
-function coperators(expr, uses_cardano_cbrt)
+function coperators(expr, cardano_name)
     expr isa Expr || return expr
     for e in expr.args
         if e isa Expr
-            coperators(e, uses_cardano_cbrt)
+            coperators(e, cardano_name)
         end
     end
-    if expr.head == :call && expr.args[1] isa Symbol
+    if expr.head == :call
         op = expr.args[1]
-        if op === :cardano_cbrt
-            uses_cardano_cbrt[] = true
-            expr.args[1] = :symbolics_cardano_cbrt
-        else
+        if op === cardano_cbrt
+            expr.args[1] = cardano_name
+        elseif op isa Symbol
             expr.args[1] = get(c_safe_function_renames, op, op)
         end
     end
@@ -834,7 +843,7 @@ function coperators(expr, uses_cardano_cbrt)
                     term = x
                 else
                     term = :( ($(x)) ^ ($(-n)))
-                    coperators(term, uses_cardano_cbrt)
+                    coperators(term, cardano_name)
                 end
                 append!(expr.args, [:/, 1., term])
             end
@@ -956,27 +965,40 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
 
     varnumbercache = buildvarnumbercache(args...)
-    equations = Vector{String}()
+    used_names = Set{Symbol}(Symbol.(rhsnames))
+    push!(used_names, Symbol(fname), Symbol(lhsname))
     uses_cardano_cbrt = Ref(false)
-    for col ∈ 1:size(ex,2)
-        for row ∈ 1:size(ex,1)
-            lhs = string(lhsname, "[", (col-1) * size(ex,1) + row-1, "]")
-            rhs = numbered_expr(
-                value(ex[row, col]), varnumbercache, args...;
-                lhsname = lhsname,
-                rhsnames = rhsnames,
-                offset = -1
-            )
-            rhs = string(coperators(rhs, uses_cardano_cbrt))
-            push!(equations, string(lhs, " = ", rhs, ";"))
+    function c_call_head(op)
+        if op === cardano_cbrt
+            uses_cardano_cbrt[] = true
+            return op
+        end
+        name = Symbol(op)
+        push!(used_names, name)
+        return name
+    end
+    expressions = [numbered_expr(
+                       value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
+                       rhsnames = rhsnames, offset = -1, call_head = c_call_head
+                   ) for col in 1:size(ex, 2) for row in 1:size(ex, 1)]
+
+    cardano_name = nothing
+    if uses_cardano_cbrt[]
+        suffix = 0
+        cardano_name = Symbol("symbolics_cardano_cbrt_", fname, "_", suffix)
+        while cardano_name in used_names
+            suffix += 1
+            cardano_name = Symbol("symbolics_cardano_cbrt_", fname, "_", suffix)
         end
     end
+    equations = [string(lhsname, "[", i - 1, "] = ", coperators(rhs, cardano_name), ";")
+                 for (i, rhs) in enumerate(expressions)]
 
     argstrs = join(vcat("double* $(lhsname)",[typeof(args[i])<:AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]),", ")
 
-    cardano_helper = if uses_cardano_cbrt[]
+    cardano_helper = if cardano_name !== nothing
         """
-        static double symbolics_cardano_cbrt(double Q, double R, int k) {
+        static double $cardano_name(double Q, double R, int k) {
             const double sqrtD = sqrt(Q * Q * Q + R * R);
             const double U = R + sqrtD;
             const double V = R - sqrtD;

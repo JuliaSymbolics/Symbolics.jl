@@ -164,36 +164,82 @@ let
     @test !occursin("slog", cfunc)
 end
 
-@testset "CTarget parametric cubic root" begin
-    @variables x a
-    roots = symbolic_solve(x^3 + a * x + 1, x)
-    root = only(
-        filter(roots) do r
-            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
-        end
-    )
-    code = build_function([root], a; target = Symbolics.CTarget())
+cardano_cbrt(a, b, c) = a + b + c
+@register_symbolic cardano_cbrt(a, b, c)
+
+function with_compiled_c(f, sources...)
     mktempdir() do dir
-        source = joinpath(dir, "cubic.c")
-        executable = joinpath(dir, "cubic.exe")
-        write(
-            source, code, """
-            #include <stdio.h>
-            #include <stdlib.h>
-            int main(int argc, char **argv) {
-                double r;
-                diffeqf(&r, strtod(argv[1], NULL));
-                printf("%.17g\\n", r);
-                return 0;
-            }
-            """
-        )
+        source = joinpath(dir, "generated.c")
+        executable = joinpath(dir, "generated.exe")
+        write(source, sources...)
         compiler = get(ENV, "CC", "cc")
         run(`$compiler -std=c99 -Werror=implicit-function-declaration -o $executable $source -lm`)
+        f(executable)
+    end
+end
+
+@testset "CTarget unrelated cardano_cbrt operation" begin
+    @variables a
+    code = build_function([cardano_cbrt(a, 1, 2)], a; target = Symbolics.CTarget())
+    external = "static double cardano_cbrt(double a, double b, double c) { return a + b + c; }\n"
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r;
+        diffeqf(&r, 3.0);
+        printf("%.17g\\n", r);
+        return 0;
+    }
+    """
+    with_compiled_c(external, code, driver) do executable
+        @test parse(Float64, readchomp(`$executable`)) == 6
+    end
+end
+
+symbolics_cardano_cbrt_cubic_root_1(a) = a + 3
+@register_symbolic symbolics_cardano_cbrt_cubic_root_1(a)
+
+@testset "CTarget parametric cubic roots" begin
+    @variables x a
+    function realroot(p)
+        return only(filter(symbolic_solve(p, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
+        end)
+    end
+    first_code = build_function(
+        [realroot(x^3 + a * x + 1), symbolics_cardano_cbrt_cubic_root_1(a)], a;
+        target = Symbolics.CTarget(), fname = :cubic_root,
+        rhsnames = [:symbolics_cardano_cbrt], lhsname = :symbolics_cardano_cbrt_cubic_root_0
+    )
+    second_code = build_function(
+        [realroot(x^3 + a * x + 2)], a; target = Symbolics.CTarget(), fname = :symbolics_cardano_cbrt
+    )
+    external = "static double symbolics_cardano_cbrt_cubic_root_1(double a) { return a + 3; }\n"
+    driver = """
+    #include <stdio.h>
+    #include <stdlib.h>
+    int main(int argc, char **argv) {
+        double r[2];
+        double a = strtod(argv[1], NULL);
+        if (argc == 2) {
+            cubic_root(r, a);
+            printf("%.17g %.17g\\n", r[0], r[1]);
+        } else {
+            symbolics_cardano_cbrt(r, a);
+            printf("%.17g\\n", r[0]);
+        }
+        return 0;
+    }
+    """
+    with_compiled_c(external, first_code, second_code, driver) do executable
         for A in (3.0, 7.0)
-            r = parse(Float64, readchomp(`$executable $A`))
+            r, value = parse.(Float64, split(readchomp(`$executable $A`)))
             @test abs(r^3 + A * r + 1) < 1.0e-12
+            @test value == A + 3
+            r = parse(Float64, readchomp(`$executable $A boundary`))
+            @test abs(r^3 + A * r + 2) < 1.0e-12
         end
+        @test parse(Float64, readchomp(`$executable -3.0 boundary`)) == -2
     end
 end
 
