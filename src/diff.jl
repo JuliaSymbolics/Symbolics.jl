@@ -568,11 +568,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             # Some sort of `mapreduce`
             arg = SymbolicUtils.scalarize(arg)::SymbolicT
         end
-        BSImpl.Term(; f, args) && if f === SU.array_literal end => begin
+        BSImpl.Term(; f, args, type, shape) && if f === SU.array_literal end => begin
             # An array of expressions, such as a lazy vector `Laplacian`, is differentiated
             # elementwise; `args[1]` is its size.
-            res = SymbolicT[executediff(D, el; simplify, throw_no_derivative) for el in @view args[2:end]]
-            return SConst(reshape(res, unwrap_const(args[1])))
+            new_args = SArgsT()
+            resize!(new_args, length(args))
+            new_args[1] = args[1]
+            for i in 2:length(args)
+                new_args[i] = executediff(D, args[i]; simplify, throw_no_derivative)
+            end
+            return STerm(SU.array_literal, new_args; type, shape)
         end
         BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
             res = Grad{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
@@ -1679,8 +1684,8 @@ The Laplacian operator `∇ ⋅ ∇` with respect to the independent variables
 `Laplacian{E}(vars)` stores a `Grad{E}(vars)` and a `Divergence{E}(vars)` and is also
 produced by `LinearAlgebra.dot(∇, ∇)`. Applied to a scalar field it produces the sum of
 second partial derivatives; applied to a vector field it acts componentwise and returns a
-one-based vector, whatever the axes of the field. A `Laplacian` is a `Function`, so it
-broadcasts as a scalar and composes with a [`Differential`](@ref) through `*` or `∘`.
+one-based vector, whatever the axes of the field. A `Laplacian` composes with a
+[`Differential`](@ref) through `*` or `∘`.
 
 `Laplacian{E}(grad, div; check = true)` throws an `ArgumentError` unless `grad` and `div` have
 identical ordered variables; `check = false` skips this validation. Composing a `Divergence`
@@ -1690,7 +1695,7 @@ with a `Grad` over different variables, or in a different order, does not produc
 See [`Grad`](@ref) for the meaning of `E`, the `check` keyword and the
 interaction with [`expand_derivatives`](@ref).
 """
-struct Laplacian{E} <: Function
+struct Laplacian{E}
     grad::Grad{E}
     div::Divergence{E}
 
@@ -1700,7 +1705,7 @@ struct Laplacian{E} <: Function
     end
 end
 
-Laplacian{E}(vars; check = true) where {E} = Laplacian{E}(Grad{E}(vars; check), Divergence{E}(vars; check); check)
+Laplacian{E}(vars; check = true) where {E} = Laplacian{E}(Grad{E}(vars; check), Divergence{E}(vars; check); check = false)
 Laplacian(vars; check = true) = Laplacian{false}(vars; check)
 
 SU.promote_symtype(lap::Laplacian, T::SU.TypeT) = SU.promote_symtype(lap.div, SU.promote_symtype(lap.grad, T))
@@ -2019,6 +2024,7 @@ function Base.show(io::IO, ::Laplacian)
 end
 Base.nameof(::Laplacian) = Symbol("∇⋅∇")
 Base.:*(lap::Laplacian, D::Differential) = lap ∘ D
+Base.:*(D::Differential, lap::Laplacian) = D ∘ lap
 
 function Base.show(io::IO, ::Curl)
     warn_load_latexify()
