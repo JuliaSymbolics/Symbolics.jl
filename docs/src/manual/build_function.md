@@ -4,8 +4,9 @@ At any time, callable functions can be generated from Symbolics IR by
 using `Symbolics.toexpr`. This performs some cleaning to return an
 expression without extraneous pieces that commonly matches expressions one
 would write in functions like those for differential equation solvers and
-optimization libraries. These functions can be automatically parallelized and
-specialize on Julia types like static arrays and sparse matrices.
+optimization libraries. Generated Julia functions can specialize on types like
+static arrays and sparse matrices. `build_function` generates serial Julia code
+by default and supports opt-in sharding for suitable dense arrays.
 
 The core compilation process of Symbolics IR is `build_function`.
 `build_function` takes an operation or an `AbstractArray` of operations and
@@ -22,6 +23,28 @@ not compile or return a callable.
 
 ```@docs
 build_function
+```
+
+### Sharding a dense array
+
+For the Julia target, sharding a large, materialized dense array of scalar
+expressions can shorten compilation by splitting the generated code into smaller
+functions. Each shard needs to be independent of bindings introduced by
+`postprocess_fbody`, such as observed variables. Symbolic arrays (`Arr`) ignore
+`parallel`. Use serial code generation for sparse vectors.
+
+```jldoctest
+julia> using Symbolics
+
+julia> @variables x;
+
+julia> expressions = [x + i for i in 1:1501];
+
+julia> f, _ = build_function(expressions, x; target = Symbolics.JuliaTarget(),
+           parallel = Symbolics.ShardedForm(), expression = Val(false));
+
+julia> f(3) == [3 + i for i in 1:1501]
+true
 ```
 
 ## Low-Level Code Generation

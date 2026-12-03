@@ -1,5 +1,6 @@
 using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
+using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
 using Symbolics: value
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
 @variables a b c1 c2 c3 d e g
@@ -524,6 +525,52 @@ end
         return @allocated build_function(rhs, args; iip_config = (false, true), checkbounds = true)
     end
     @test generation_bytes(256) <= generation_bytes(32) + 16_384
+end
+
+@testset "Serial and sharded array code generation" begin
+    has_shard_call(x) = false
+    function has_shard_call(x::Expr)
+        return (Meta.isexpr(x, :call) && first(x.args) isa RuntimeGeneratedFunction) ||
+            any(has_shard_call, x.args)
+    end
+
+    @testset "Dense array of scalar expressions" begin
+        @variables x
+        expressions = [x + i for i in 1:1501]
+        expected = [3 + i for i in 1:1501]
+        for (options, sharded) in ((NamedTuple(), false), ((; parallel = Symbolics.ShardedForm()), true))
+            code = build_function(expressions, x; options...)
+            @test map(has_shard_call, code) == (sharded, sharded)
+
+            f, f! = build_function(expressions, x; expression = Val(false), options...)
+            @test f(3) == expected
+            out = zeros(Int, length(expected))
+            f!(out, 3)
+            @test out == expected
+        end
+    end
+
+    @testset "Symbolic array" begin
+        @variables x[1:1501]
+        default = build_function(2 .* x, x)
+        opt_in = build_function(2 .* x, x; parallel = Symbolics.ShardedForm())
+        @test default == opt_in
+        @test !any(has_shard_call, default)
+    end
+
+    @testset "Sparse vector" begin
+        @variables x
+        expressions = sparsevec([1, 1501], [x, 2x], 1501)
+        expected = sparsevec([1, 1501], [3, 6], 1501)
+        for options in (NamedTuple(), (; parallel = Symbolics.SerialForm()))
+            f, f! = build_function(expressions, x; expression = Val(false), options...)
+            @test f(3) == expected
+            out = copy(expected)
+            fill!(nonzeros(out), 0)
+            f!(out, 3)
+            @test out == expected
+        end
+    end
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin
