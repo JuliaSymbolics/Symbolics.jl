@@ -1343,8 +1343,9 @@ function _is_query_free(e, queries)
     haskey(queries, e) && return false
     iscall(e) || return true
     is_derivative(e) && return _is_constant_differential(e, queries)
-    # Integration limits are stored in the operator, outside the argument list.
-    operation(e) isa Integral && return false
+    # A registered derivative can depend on coefficients stored in the callable.
+    op = operation(e)
+    any(f -> op === f, (+, -, *, /, ^)) || return false
     return all(a -> _is_query_free(a, queries), arguments(e))
 end
 

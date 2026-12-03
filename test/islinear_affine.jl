@@ -74,11 +74,31 @@ let
     @test Symbolics.isaffine(x * D(x / 2 - x + t), [x])
 end
 
+struct ReviewScale{T}
+    k::T
+end
+(s::ReviewScale)(z) = s.k * z
+@register_symbolic (s::ReviewScale)(z)
+@register_derivative (s::ReviewScale)(z) 1 Symbolics.unwrap(s.k)
+@register_symbolic opaque(z)
+
 @testset "Differentials in Hessian sparsity" begin
     @variables s t x
     D = Differential(t)
     detector = SymbolicsSparsityDetector()
     point = Dict(x => 2, t => 3)
+
+    @testset "Registered derivative rules" begin
+        expr = exp(D(x + ReviewScale(x)(t)))
+        @test Symbolics.hessian_sparsity(expr, [x]) == [true;;]
+        @test isequal(Symbolics.sparsehessian(expr, [x]), [exp(x);;])
+        @test !Symbolics.isaffine(expr, [x])
+
+        expr = exp(D(x + opaque(t)))
+        @test_throws Symbolics.DerivativeNotDefinedError Symbolics.sparsehessian(
+            expr, [x]; throw_no_derivative = true
+        )
+    end
 
     @testset "Composite query coordinate" begin
         @variables a b
