@@ -447,8 +447,30 @@ end
 end
 
 @testset "`s` must be a variable" begin
-    @variables t
-    for x in (1 / t, 2t, t + 1, t^2, Num(1))
-        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [1], [1], 0, x)
+    @variables t x(t) a[1:2]
+    for v in (1 / t, 2t, t + 1, t^2, Num(1), Num(π), sin(t))
+        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [1], [1], 0, v)
+        @test_throws ArgumentError frequency_response(fill(Num(1), 1, 1), v, [1.0])
     end
+    # a dependent variable or an array element is a variable
+    for v in (x, a[1])
+        G = transfer_function(fill(-1, 1, 1), [1], [1], 0, v)
+        for exact in (true, false)
+            @test only(frequency_response(G, v, [1.0]; exact)) ≈ 1 / (1 + im)
+        end
+    end
+end
+
+@testset "identically zero denominators" begin
+    z = (s + 1)^2 - s^2 - 2s - 1
+    @variables q
+    zq = (s + q)^2 - s^2 - 2q * s - q^2
+    for d in (z, zq), (A, B, C, D) in (
+            (fill(1 / d, 1, 1), [1], [1], 0), (fill(-1, 1, 1), [1 / d], [1], 0),
+            (fill(-1, 1, 1), [1], [1 / d], 0), (fill(-1, 1, 1), [1], [1], 1 / d),
+            (fill(-1 + 1 / (1 + 1 / d), 1, 1), [1], [1], 0), (fill(-1 + d^-2, 1, 1), [1], [1], 0),
+        )
+        @test_throws ArgumentError transfer_function(A, B, C, D, s)
+    end
+    @test_throws ArgumentError frequency_response(fill(1 / z, 1, 1), s, [1.0])
 end

@@ -9,8 +9,8 @@ single input, and `C` an `(ny, nx)` matrix, or a vector of length `nx` for a sin
 output. `D` is an `(ny, nu)` matrix, or a number if `ny == nu == 1`. Other sizes throw a
 `DimensionMismatch`. A system without states (`A` of size `(0, 0)`) returns `D`.
 
-`s` must be a variable, not an expression such as `1/t`, or an `ArgumentError` is thrown.
-It may appear in `B` and `D`, as in `B = B1 + s*B2` and `D = D1 + s*D2` for a system
+`s` must be a variable, such as `s`, `x(t)` or `a[1]`, not a constant or an expression
+such as `1/t` or `sin(t)`, or an `ArgumentError` is thrown. It may appear in `B` and `D`, as in `B = B1 + s*B2` and `D = D1 + s*D2` for a system
 driven by `u` and its derivative `u'`. The formula is applied as written, also if `A` or
 `C` contain `s`; an `ArgumentError` is thrown if `sI - A` is then identically singular.
 For a linearized nonlinear model, the entries contain states and inputs, which must be
@@ -30,8 +30,8 @@ represent, so `0.1` becomes `3602879701896397//36028797018963968`. Coefficients 
 rounded, because rounding the expanded polynomials can move or create poles and zeros.
 They are returned as `Int` or `Rational{Int}` if they fit, and as `BigInt` or
 `Rational{BigInt}` otherwise. An `ArgumentError` is thrown for infinite and `NaN`
-constants, including rational ones such as `1//0`.
-Constants inside other functions, such as `sin`, are left as given.
+constants, including rational ones such as `1//0`, and for denominators which expand to
+zero, such as `(s + 1)^2 - s^2 - 2s - 1`. Constants inside other functions, such as `sin`, are left as given.
 
 Only the explicit form above is supported, not the descriptor form `Ex' = Ax + Bu`. If the
 matrices come from symbolic differentiation (as with ModelingToolkit's
@@ -79,11 +79,9 @@ function transfer_function(
     # converted before concatenation, which would promote rationals to floats
     E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(collect(B))]))
     F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm) Num.(Dm)]))
-    (sp, sden), o = fraction(s), _expand(_Factors())
-    isempty(sden) && MP.nterms(sp) == 1 && MP.maxdegree(sp) == 1 &&
-        isone(MP.leading_coefficient(sp)) ||
-        throw(ArgumentError("`s` must be a variable, got `$s`"))
-    M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
+    _check_variable(s)
+    sp, o = first(fraction(s)), _expand(_Factors())
+    M =DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
     detM = _determinant(M, o)
     iszero(detM) && throw(ArgumentError("`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
@@ -106,6 +104,19 @@ function transfer_function(
         G[i, j] = iszero(num) ? Num(0) : narrow(num * lead) / narrow(den * lead)
     end
     return simplify ? map(simplify_fractions, G) : G
+end
+
+# A variable, a dependent variable such as `x(t)` or an element of a symbolic array, not a
+# constant or an expression
+function _is_variable(x::SymbolicT)
+    SymbolicUtils.issym(x) && return true
+    iscall(x) || return false
+    op = operation(x)
+    return op === getindex ? _is_variable(first(arguments(x))) : SymbolicUtils.issym(op)
+end
+
+function _check_variable(s::Num)
+    _is_variable(unwrap(s)) || throw(ArgumentError("`s` must be a variable, got `$s`"))
 end
 
 # The factors of a denominator, as `polynomial => multiplicity`
@@ -185,7 +196,8 @@ function _inverse!(atoms, x::SymbolicT)
         end
     end
     num, den = _fraction!(atoms, x)
-    MP.isconstant(num) && !iszero(num) &&
+    iszero(num) && throw(ArgumentError("the denominator `$x` is identically zero"))
+    MP.isconstant(num) &&
         return _expand(den) * (1 // MP.leading_coefficient(num)), _Factors()
     return _expand(den), _Factors(num => 1)
 end
@@ -281,13 +293,13 @@ dominates and the exact evaluation can be as fast or faster. The cancellation ca
 correct digits, or give `NaN`, close to a resonance. With `exact = false`, expanded
 coefficients can also overflow or underflow Float64 away from resonance.
 
-`s` must be the only variable in `G`: substitute numeric values for all parameters first,
-otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
+`s` must be a variable, as for `transfer_function`, and the only variable in `G`: substitute
+numeric values for all parameters first, otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
 of the values, so machine integers can wrap around and floating-point numbers round. To
 keep the exact evaluation, substitute `Rational{BigInt}` values, such as
 `Rational{BigInt}(0.1)`. With `exact = true`, an `ArgumentError` is thrown for an infinite
-or `NaN` frequency, and for an infinite or `NaN` constant in an entry which is evaluated
-exactly. At a pole on the grid the entry is not finite (it contains `Inf`
+or `NaN` frequency, and for an infinite or `NaN` constant or a denominator which expands to
+zero in an entry which is evaluated exactly. At a pole on the grid the entry is not finite (it contains `Inf`
 or `NaN`). A common factor of numerator and denominator which vanishes on the grid also
 gives `NaN`.
 
@@ -312,6 +324,7 @@ julia> frequency_response(substitute(G, Dict(T => 2)), s, [0.5, 1.0])
 function frequency_response(
         G::AbstractMatrix{Num}, s::Num, ωs::AbstractVector{<:Real}; exact::Bool = true
     )
+    _check_variable(s)
     free = Set{SymbolicT}()
     for g in G
         union!(free, get_variables(g))
