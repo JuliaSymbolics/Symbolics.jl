@@ -461,16 +461,35 @@ end
     end
 end
 
+@testset "dependent variables with rational arguments" begin
+    @variables x(..)
+    v = x(1 // 3)
+    response = frequency_response(fill((1 // 2) * v + 1 // 4, 1, 1), v, [2]; exact = false)
+    @test only(response) == 0.25 + im
+end
+
+@testset "transfer function exponent range" begin
+    n = big(2)^Sys.WORD_SIZE
+    A, B, C = zeros(0, 0), zeros(0, 1), zeros(1, 0)
+    for e in (n, -n, Float64(n))
+        @test_throws ArgumentError transfer_function(A, B, C, s^e, s)
+    end
+    @test_throws ArgumentError transfer_function(A, B, C, (1 + s^cld(typemax(Int), 2))^2, s)
+end
+
 @testset "identically zero denominators" begin
     z = (s + 1)^2 - s^2 - 2s - 1
     @variables q
     zq = (s + q)^2 - s^2 - 2q * s - q^2
     for d in (z, zq), (A, B, C, D) in (
-            (fill(1 / d, 1, 1), [1], [1], 0), (fill(-1, 1, 1), [1 / d], [1], 0),
-            (fill(-1, 1, 1), [1], [1 / d], 0), (fill(-1, 1, 1), [1], [1], 1 / d),
-            (fill(-1 + 1 / (1 + 1 / d), 1, 1), [1], [1], 0), (fill(-1 + d^-2, 1, 1), [1], [1], 0),
-        )
+                (fill(1 / d, 1, 1), [1], [1], 0), (fill(-1, 1, 1), [1 / d], [1], 0),
+                (fill(-1, 1, 1), [1], [1 / d], 0), (fill(-1, 1, 1), [1], [1], 1 / d),
+                (fill(-1 + 1 / (1 + 1 / d), 1, 1), [1], [1], 0), (fill(-1 + d^-2, 1, 1), [1], [1], 0),
+            )
         @test_throws ArgumentError transfer_function(A, B, C, D, s)
     end
-    @test_throws ArgumentError frequency_response(fill(1 / z, 1, 1), s, [1.0])
+    for g in (1 / z, 1 / ((s / z)^2))
+        @test_throws ArgumentError frequency_response(fill(g, 1, 1), s, [1.0])
+        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [1], [1], g, s)
+    end
 end

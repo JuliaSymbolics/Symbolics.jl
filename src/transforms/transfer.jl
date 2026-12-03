@@ -32,6 +32,7 @@ They are returned as `Int` or `Rational{Int}` if they fit, and as `BigInt` or
 `Rational{BigInt}` otherwise. An `ArgumentError` is thrown for infinite and `NaN`
 constants, including rational ones such as `1//0`, and for denominators which expand to
 zero, such as `(s + 1)^2 - s^2 - 2s - 1`. Constants inside other functions, such as `sin`, are left as given.
+Integer powers must have exponents and resulting polynomial degrees that fit in `Int`.
 
 Only the explicit form above is supported, not the descriptor form `Ex' = Ax + Bu`. If the
 matrices come from symbolic differentiation (as with ModelingToolkit's
@@ -81,7 +82,7 @@ function transfer_function(
     F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm) Num.(Dm)]))
     _check_variable(s)
     sp, o = first(fraction(s)), _expand(_Factors())
-    M =DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
+    M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
     detM = _determinant(M, o)
     iszero(detM) && throw(ArgumentError("`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
@@ -116,7 +117,7 @@ function _is_variable(x::SymbolicT)
 end
 
 function _check_variable(s::Num)
-    _is_variable(unwrap(s)) || throw(ArgumentError("`s` must be a variable, got `$s`"))
+    return _is_variable(unwrap(s)) || throw(ArgumentError("`s` must be a variable, got `$s`"))
 end
 
 # The factors of a denominator, as `polynomial => multiplicity`
@@ -158,7 +159,7 @@ function _degrees(x::SymbolicT, s::SymbolicT)
     isequal(x, s) && return (big(1), big(0))
     SymbolicUtils.isconst(x) &&
         return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat} ? (big(0), big(0)) :
-            nothing
+        nothing
     iscall(x) || return nothing
     op, args = operation(x), arguments(x)
     if op === (^)
@@ -188,18 +189,24 @@ function _inverse!(atoms, x::SymbolicT)
     if iscall(x)
         op, args = operation(x), arguments(x)
         op === (*) && return _product(map(a -> _inverse!(atoms, a), args))
-        op === (/) && return _product([_fraction!(atoms, args[2]), _inverse!(atoms, args[1])])
+        op === (/) &&
+            return _product([_denominator_fraction!(atoms, args[2]), _inverse!(atoms, args[1])])
         if op === (^)
             n = _integer_exponent(args[2])
             n isa Integer && n >= 0 && return _power(_inverse!(atoms, args[1]), n)
-            n isa Integer && return _power(_fraction!(atoms, args[1]), -n)
+            n isa Integer && return _power(_denominator_fraction!(atoms, args[1]), -n)
         end
     end
-    num, den = _fraction!(atoms, x)
-    iszero(num) && throw(ArgumentError("the denominator `$x` is identically zero"))
+    num, den = _denominator_fraction!(atoms, x)
     MP.isconstant(num) &&
         return _expand(den) * (1 // MP.leading_coefficient(num)), _Factors()
     return _expand(den), _Factors(num => 1)
+end
+
+function _denominator_fraction!(atoms, x)
+    num, den = _fraction!(atoms, x)
+    iszero(num) && throw(ArgumentError("the denominator `$x` is identically zero"))
+    return num, den
 end
 
 _is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
@@ -207,16 +214,31 @@ _is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
 # An integer-valued constant exponent, such as `2//1`, as an `Integer`
 function _integer_exponent(x)
     n = unwrap_const(x)
-    return _is_integer(n) ? Integer(n) : nothing
+    _is_integer(n) || return nothing
+    -typemax(Int) <= n <= typemax(Int) ||
+        throw(ArgumentError("the exponent `$n` exceeds the polynomial exponent range"))
+    return Int(n)
 end
 
-_product(fractions) = prod(first, fractions), mergewith(+, _Factors(), map(last, fractions)...)
-_power((num, den), n) = num^n, _Factors(p => n * k for (p, k) in den)
+function _product(fractions)
+    return prod(first, fractions), mergewith(Base.Checked.checked_add, _Factors(), map(last, fractions)...)
+end
+
+function _power((num, den), n)
+    return _polynomial_power(num, n), _Factors(p => Base.Checked.checked_mul(n, k) for (p, k) in den)
+end
+
+function _polynomial_power(p, n)
+    if n > 1 && MP.maxdegree(p) > typemax(Int) ÷ n
+        throw(ArgumentError("the polynomial degree exceeds the exponent range for power `$n`"))
+    end
+    return p^n
+end
 
 # The product of the factors in `common` which are not in `den`
 function _expand(common, den = _Factors())
     return prod(
-        (p^(k - get(den, p, 0)) for (p, k) in common);
+        (_polynomial_power(p, k - get(den, p, 0)) for (p, k) in common);
         init = MP.polynomial(big(1) * one(SymbolicUtils.PolyVarT))
     )
 end
@@ -363,11 +385,13 @@ function frequency_response(
             num, den = _fraction!(atoms, unwrap(g))
             map(p -> _coefficients(p, x), (num, _expand(den)))
         end
-        for (k, ω) in enumerate(ωs), (i, fraction) in zip(exactly, coefficients)
+        for (k, ω) in enumerate(ωs)
             # an irrational frequency, such as `π`, has no exact rational value
             q = Rational{BigInt}(ω isa AbstractIrrational ? Float64(ω) : ω)
-            num, den = map(c -> _horner(c, q), fraction)
-            columns[i, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
+            for (i, fraction) in zip(exactly, coefficients)
+                num, den = map(c -> _horner(c, q), fraction)
+                columns[i, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
+            end
         end
     end
 
@@ -378,7 +402,7 @@ function frequency_response(
         # called.
         fs = map(generated) do i
             g = entries[i]
-            rational[i] ? Num(_float_constants(unwrap(g))) : g
+            rational[i] ? Num(_float_constants(unwrap(g), unwrap(s))) : g
         end
         # NaNMath functions do not accept complex arguments
         _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
@@ -391,7 +415,8 @@ end
 
 # The rational entry `x` with `BigInt`, rational and `BigFloat` constants as `Float64`, except
 # in exponents, where the type selects the power operation and rounding changes the value
-function _float_constants(x::SymbolicT)
+function _float_constants(x::SymbolicT, s::SymbolicT)
+    isequal(x, s) && return x
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
         v isa Union{BigInt, Rational, BigFloat} || return x
@@ -400,7 +425,7 @@ function _float_constants(x::SymbolicT)
     iscall(x) || return x
     op, args = operation(x), arguments(x)
     converted = SymbolicT[
-        op === (^) && i == 2 ? a : _float_constants(a) for (i, a) in enumerate(args)
+        op === (^) && i == 2 ? a : _float_constants(a, s) for (i, a) in enumerate(args)
     ]
     all(i -> args[i] === converted[i], eachindex(converted)) && return x
     return maketerm(SymbolicT, op, converted, metadata(x))
