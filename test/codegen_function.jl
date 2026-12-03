@@ -39,7 +39,11 @@ end
     @test nnz(storage) == 2
 end
 
-@testset "codegen_function with a stored zero in a $wrap of a sparse reshape" for wrap in (transpose, adjoint)
+@testset "codegen_function with a stored zero in a $name" for (name, wrap) in (
+        ("transposed reshape", transpose),
+        ("adjoint reshape", adjoint),
+        ("transposed full view of a reshape", x -> transpose(view(x, :, :))),
+    )
     @variables a
     rhs = wrap(reshape(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2), 4, 1))
     for (skipzeros, expected) in ((false, [7.0 0.0 0.0 0.0]), (true, [7.0 0.0 0.0 NaN]))
@@ -51,6 +55,29 @@ end
         @invokelatest f!(out, [0.0])
         @test isequal(collect(out), expected)
     end
+end
+
+@testset "codegen_function with a sparse adjoint of the compound complex entry $name" for (name, entry, value) in (
+        ("z + w", (z, w) -> z + w, 4.0 + 3.0im),
+        ("z + conj(z)", (z, w) -> z + conj(z), 2.0 + 0.0im),
+    )
+    @variables z::Complex w::Complex
+    vals = [1.0 + 2.0im, 3.0 - 5.0im]
+    M = sparse([1], [1], [entry(z, w)], 2, 2)
+    @testset "in-place, size $(size(rhs))" for rhs in (adjoint(M), adjoint(reshape(M, 4, 1)))
+        _, iip = Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [[z, w]]; iip_config = (false, true)
+        )
+        f! = eval(iip)
+        out = sparse([1], [1], [complex(NaN, NaN)], size(rhs)...)
+        @invokelatest f!(out, vals)
+        @test findnz(out) == ([1], [1], [value])
+    end
+    oop, _ = Symbolics.codegen_function(
+        IRStructure{SymReal}(), adjoint(M), [[z, w]]; iip_config = (true, false)
+    )
+    f = eval(oop)
+    @test findnz(@invokelatest f(vals)) == ([1], [1], [value])
 end
 
 @testset "Multiple arguments" begin

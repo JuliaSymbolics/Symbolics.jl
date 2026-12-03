@@ -551,7 +551,17 @@ function nzmap(f, x::Union{Base.ReshapedArray, LinearAlgebra.Transpose})
     Setfield.@set x.parent = nzmap(f, x.parent)
 end
 
-nzmap(f, x::LinearAlgebra.Adjoint{<:Any, <:AbstractSparseArray}) = nzmap(f, sparse(x))
+# Eager `conj` throws on `complex(re, im)` terms, so apply the scalar adjoint at runtime.
+function _deferred_adjoint(x::BasicSymbolic{T}) where {T}
+    S = symtype(x)
+    (SU.isconst(x) || !(S <: Number) || S <: Real) && return adjoint(x)
+    return term(adjoint, x; vartype = T, type = S)
+end
+_deferred_adjoint(x) = adjoint(x)
+
+function nzmap(f, x::LinearAlgebra.Adjoint{<:Any, <:AbstractSparseArray})
+    return nzmap(f, sparse(transpose(nzmap(_deferred_adjoint, parent(x)))))
+end
 
 function nzmap(f, x::SubArray)
     unview = copy(x)
@@ -687,6 +697,11 @@ function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, ski
 end
 
 function _sparse_output_entries(rhss)
+    # `sparse` of a view drops stored zeros, so read a full view from its parent.
+    if rhss isa SubArray && parentindices(rhss) == axes(parent(rhss)) &&
+            axes(rhss) == axes(parent(rhss))
+        return _sparse_output_entries(parent(rhss))
+    end
     nz = findnz(rhss isa AbstractSparseArray ? rhss : sparse(rhss))
     return CartesianIndex.(nz[1:(end - 1)]...), nz[end]
 end
@@ -702,7 +717,7 @@ function _sparse_output_entries(rhss::Union{LinearAlgebra.Transpose, LinearAlgeb
     indices, values = _sparse_output_entries(storage)
     # A vector parent acts as a single column.
     coords = CartesianIndices((size(storage, 1), size(storage, 2)))[LinearIndices(storage)[indices]]
-    op = rhss isa LinearAlgebra.Adjoint ? adjoint : transpose
+    op = rhss isa LinearAlgebra.Adjoint ? _deferred_adjoint : transpose
     return [CartesianIndex(I[2], I[1]) for I in coords], map(op, values)
 end
 

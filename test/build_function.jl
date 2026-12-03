@@ -528,6 +528,8 @@ end
         ("adjoint reshape", x -> adjoint(reshape(x, 4, 1))),
         ("transposed vector reshape", x -> transpose(reshape(x, 4))),
         ("permuted reshape", x -> PermutedDimsArray(reshape(x, 4, 1), (2, 1))),
+        ("transposed full view of a reshape", x -> transpose(view(reshape(x, 4, 1), :, :))),
+        ("adjoint full view of a reshape", x -> adjoint(view(reshape(x, 4, 1), 1:4, 1:1))),
     )
     @variables a
     rhs = wrap(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2))
@@ -549,6 +551,7 @@ end
         ("reshape", (x, m) -> reshape(x, m * m)),
         ("transposed reshape", (x, m) -> transpose(reshape(x, 2m, m ÷ 2))),
         ("adjoint reshape", (x, m) -> adjoint(reshape(x, 2m, m ÷ 2))),
+        ("transposed full view of a reshape", (x, m) -> transpose(view(reshape(x, 2m, m ÷ 2), :, :))),
     )
     @variables a b
     args = [a, b]
@@ -558,6 +561,23 @@ end
         return @allocated build_function(rhs, args; iip_config = (false, true), checkbounds = true)
     end
     @test generation_bytes(256) <= generation_bytes(32) + 16_384
+end
+
+@testset "sparse adjoint of the compound complex entry $name" for (name, entry, value) in (
+        ("z + w", (z, w) -> z + w, 4.0 + 3.0im),
+        ("z + conj(z)", (z, w) -> z + conj(z), 2.0 + 0.0im),
+    )
+    @variables z::Complex w::Complex
+    vals = [1.0 + 2.0im, 3.0 - 5.0im]
+    M = sparse([1], [1], [entry(z, w)], 2, 2)
+    @testset "in-place, size $(size(rhs))" for rhs in (adjoint(M), adjoint(reshape(M, 4, 1)))
+        _, f! = build_function(rhs, [z, w]; expression = Val{false}, iip_config = (false, true))
+        out = sparse([1], [1], [complex(NaN, NaN)], size(rhs)...)
+        f!(out, vals)
+        @test findnz(out) == ([1], [1], [value])
+    end
+    f, _ = build_function(adjoint(M), [z, w]; expression = Val{false}, iip_config = (true, false))
+    @test findnz(f(vals)) == ([1], [1], [value])
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin
