@@ -1927,9 +1927,10 @@ end
 
 # The `n` components of the vector field `arg`, one-based, with operands paired by position since
 # their axes may differ. Sums, products with a single array factor, divisions of an array by a
-# scalar and slices of a vector are split operand by operand down to a leaf: a variable, a called function or a lazy vector
-# operator, indexed from its own first index, or an array that `scalarize` can split. Anything else
-# would leave an array expression for differentiation, so it is an error.
+# scalar and slices of a vector are split operand by operand down to a leaf: a variable, a called
+# function or a lazy vector operator, indexed from its own first index, or an array that
+# `scalarize` can split. Anything else would leave an array expression for differentiation, so it
+# is an error.
 function _components(arg::SymbolicT, n::Int)
     _is_array(arg) || return fill(arg, n)
     if iscall(arg)
