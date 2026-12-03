@@ -9,7 +9,8 @@ single input, and `C` an `(ny, nx)` matrix, or a vector of length `nx` for a sin
 output. `D` is an `(ny, nu)` matrix, or a number if `ny == nu == 1`. Other sizes throw a
 `DimensionMismatch`. A system without states (`A` of size `(0, 0)`) returns `D`.
 
-`s` may appear in `B` and `D`, as in `B = B1 + s*B2` and `D = D1 + s*D2` for a system
+`s` must be a variable, not an expression such as `1/t`, or an `ArgumentError` is thrown.
+It may appear in `B` and `D`, as in `B = B1 + s*B2` and `D = D1 + s*D2` for a system
 driven by `u` and its derivative `u'`. The formula is applied as written, also if `A` or
 `C` contain `s`; an `ArgumentError` is thrown if `sI - A` is then identically singular.
 For a linearized nonlinear model, the entries contain states and inputs, which must be
@@ -78,7 +79,10 @@ function transfer_function(
     # converted before concatenation, which would promote rationals to floats
     E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(collect(B))]))
     F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm) Num.(Dm)]))
-    sp, o = first(fraction(s)), _expand(_Factors())
+    (sp, sden), o = fraction(s), _expand(_Factors())
+    isempty(sden) && MP.nterms(sp) == 1 && MP.maxdegree(sp) == 1 &&
+        isone(MP.leading_coefficient(sp)) ||
+        throw(ArgumentError("`s` must be a variable, got `$s`"))
     M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
     detM = _determinant(M, o)
     iszero(detM) && throw(ArgumentError("`sI - A` is singular for every `$s`"))
@@ -96,10 +100,10 @@ function transfer_function(
         bordered = DP.Polynomial[M AB[:, nx + j]; -permutedims(CD[i, 1:nx]) CD[i, nx + j]]
         num = _determinant(bordered, o)
         den = F[i] * detM
-        # dividing by a constant after narrowing could overflow `Int`, or give a float
-        G[i, j] = iszero(num) ? Num(0) :
-            MP.isconstant(den) ? narrow(num * (1 // MP.leading_coefficient(den))) :
-            narrow(num) / narrow(den)
+        # `/` divides the coefficients of a monomial denominator and of the numerator in the
+        # arithmetic of their types, which could overflow `Int` after narrowing
+        lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
+        G[i, j] = iszero(num) ? Num(0) : narrow(num * lead) / narrow(den * lead)
     end
     return simplify ? map(simplify_fractions, G) : G
 end
@@ -136,18 +140,36 @@ function _fraction!(atoms, x::SymbolicT)
     return MP.polynomial(big(1) * var), _Factors()
 end
 
-# Whether `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that
-# is whether `_fraction!` gives a fraction of polynomials in `s`, without computing it
-function _is_rational(x::SymbolicT, s::SymbolicT)
-    isequal(x, s) && return true
+# If `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that is
+# if `_fraction!` gives a fraction of polynomials in `s`, bounds on the degrees of its
+# numerator and denominator as `(num, den)`, without computing it; otherwise `nothing`
+function _degrees(x::SymbolicT, s::SymbolicT)
+    isequal(x, s) && return (big(1), big(0))
     SymbolicUtils.isconst(x) &&
-        return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat}
-    iscall(x) || return false
+        return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat} ? (big(0), big(0)) :
+            nothing
+    iscall(x) || return nothing
     op, args = operation(x), arguments(x)
-    # the exponent is not converted: `exact = false` also takes ones too large for `Int`
-    op === (^) && return _is_integer(unwrap_const(args[2])) && _is_rational(args[1], s)
-    return (op === (+) || op === (*) || op === (/)) && all(a -> _is_rational(a, s), args)
+    if op === (^)
+        # not converted to `Int`: `exact = false` also takes exponents too large for it
+        n = unwrap_const(args[2])
+        _is_integer(n) || return nothing
+        base = _degrees(args[1], s)
+        base === nothing && return nothing
+        return n >= 0 ? BigInt(n) .* base : -BigInt(n) .* reverse(base)
+    end
+    op === (+) || op === (*) || op === (/) || return nothing
+    terms = map(a -> _degrees(a, s), args)
+    any(isnothing, terms) && return nothing
+    op === (/) && return terms[1] .+ reverse(terms[2])
+    den = sum(last, terms)
+    # the terms of a sum are brought to a common denominator
+    return (op === (+) ? maximum(first, terms) + den : sum(first, terms)), den
 end
+
+# Entries whose degree in `s` can exceed this are not evaluated exactly: expanding and
+# evaluating them could exhaust time and memory, and exponents beyond `Int` do not fit
+const _EXACT_DEGREE_LIMIT = 1000
 
 # `1 / x` as in `_fraction!`, keeping the factors of a product apart so that they can be
 # shared with other denominators
@@ -241,18 +263,23 @@ for every angular frequency `ω` in `ωs`. Returns an `Array{ComplexF64, 3}` of 
 Each entry of `G` which is a fraction of polynomials in `s`, as those of the result of
 `transfer_function` are for numeric parameters, is evaluated in exact rational arithmetic,
 with `ω` and the constants in the entry taken as the rationals they represent, and rounded
-to `ComplexF64` once. Such an entry is built from `s` and integer, rational and
-floating-point constants by `+`, `*`, `/` and integer powers. The expanded polynomials can
-cancel to far fewer digits than `Float64` holds, for example near a lightly damped
-resonance. This takes tens of microseconds per entry and frequency for a system with six
-states.
+to `ComplexF64` once. An irrational `ω`, such as `π`, is rounded to `Float64` first. Such an
+entry is built from `s` and integer, rational and floating-point constants by `+`, `*`, `/`
+and integer powers. The expanded polynomials can cancel to far fewer digits than `Float64`
+holds, for example near a lightly damped resonance. This takes tens of microseconds per
+entry and frequency for a system with six states. An `ArgumentError` is thrown for an entry
+whose degree in `s` can exceed 1000, counting the exponents as written, such as `s^1e30`.
 
 The other entries, for example a delay `exp(-s)`, are evaluated in `ComplexF64` arithmetic,
-with a function generated once by [`build_function`](@ref). With `exact = false` all
-entries are evaluated this way, as written, without expanding them. This is tens of times
-faster than the exact evaluation, but the cancellation can leave no correct digits, or give
-`NaN`, close to a resonance. With `exact = false`, expanded coefficients can also overflow
-or underflow Float64 away from resonance.
+with a function generated once by [`build_function`](@ref) and called with
+`ComplexF64(0, ω)`. With `exact = false` all entries are evaluated this way, as written,
+without expanding them, and `BigInt`, rational and `BigFloat` constants are rounded to
+`Float64`, except in exponents and in the arguments of other functions, whose types are kept
+and can promote the arithmetic around them. For a grid of many frequencies this is tens of
+times faster than the exact evaluation; for a few frequencies, generating the function
+dominates and the exact evaluation can be as fast or faster. The cancellation can leave no
+correct digits, or give `NaN`, close to a resonance. With `exact = false`, expanded
+coefficients can also overflow or underflow Float64 away from resonance.
 
 `s` must be the only variable in `G`: substitute numeric values for all parameters first,
 otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
@@ -300,11 +327,20 @@ function frequency_response(
         throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
     # `vec` numbers the entries from 1, whatever the axes of `G`
     entries = collect(Num, vec(G))
-    rational = map(g -> _is_rational(unwrap(g), unwrap(s)), entries)
+    degrees = map(g -> _degrees(unwrap(g), unwrap(s)), entries)
+    rational = map(!isnothing, degrees)
     response = Array{ComplexF64}(undef, size(G)..., length(ωs))
     columns = reshape(response, length(entries), length(ωs))
 
     exactly = findall(r -> exact && r, rational)
+    for i in exactly
+        maximum(degrees[i]) <= _EXACT_DEGREE_LIMIT || throw(
+            ArgumentError(
+                "the entry `$(entries[i])` can have a degree up to $(maximum(degrees[i])) in \
+                `$s`, above the $_EXACT_DEGREE_LIMIT of the exact evaluation; pass `exact = false`"
+            )
+        )
+    end
     if !isempty(exactly)
         # Cancellation in the expanded polynomials can leave far fewer correct digits than
         # `ComplexF64` has.
@@ -315,15 +351,18 @@ function frequency_response(
             map(p -> _coefficients(p, x), (num, _expand(den)))
         end
         for (k, ω) in enumerate(ωs), (i, fraction) in zip(exactly, coefficients)
-            num, den = map(c -> _horner(c, Rational{BigInt}(ω)), fraction)
+            # an irrational frequency, such as `π`, has no exact rational value
+            q = Rational{BigInt}(ω isa AbstractIrrational ? Float64(ω) : ω)
+            num, den = map(c -> _horner(c, q), fraction)
             columns[i, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
         end
     end
 
     generated = findall(r -> !(exact && r), rational)
     if !isempty(generated)
-        # `BigInt` and rational constants would make the generated function compute in
-        # `BigFloat`. In other functions, converting them could change the method called.
+        # `BigInt`, rational and `BigFloat` constants would make the generated function
+        # compute in `BigFloat`. In other functions, converting them could change the method
+        # called.
         fs = map(generated) do i
             g = entries[i]
             rational[i] ? Num(_float_constants(unwrap(g))) : g
@@ -331,18 +370,18 @@ function frequency_response(
         # NaNMath functions do not accept complex arguments
         _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
         for (k, ω) in enumerate(ωs)
-            evaluate!(view(columns, generated, k), complex(0.0, ω))
+            evaluate!(view(columns, generated, k), ComplexF64(0, ω))
         end
     end
     return response
 end
 
-# The rational entry `x` with `BigInt` and rational constants as `Float64`, except in
-# exponents, where the type selects the power operation and rounding changes the value
+# The rational entry `x` with `BigInt`, rational and `BigFloat` constants as `Float64`, except
+# in exponents, where the type selects the power operation and rounding changes the value
 function _float_constants(x::SymbolicT)
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
-        v isa Union{BigInt, Rational} || return x
+        v isa Union{BigInt, Rational, BigFloat} || return x
         return SymbolicUtils.Const{SymbolicUtils.SymReal}(Float64(v))
     end
     iscall(x) || return x

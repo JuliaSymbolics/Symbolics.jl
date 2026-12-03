@@ -28,8 +28,10 @@ is a fraction of polynomials in `s` in exact rational arithmetic before rounding
 holds near a lightly damped resonance. Other entries of the same matrix, for example a delay
 `exp(-s)`, are evaluated in `ComplexF64` arithmetic and do not change how the rational
 entries are evaluated. `frequency_response(G, s, ωs; exact = false)` evaluates all entries in
-`ComplexF64` arithmetic, as written, which is tens of times faster for a rational entry, but
-can give `NaN` or inaccurate values close to such a resonance. With `exact = false`, expanded
+`ComplexF64` arithmetic, as written, which is tens of times faster for a rational entry on a
+grid of many frequencies (about as fast for a single frequency, where generating the
+evaluation function dominates), but can give `NaN` or inaccurate values close to such a
+resonance. With `exact = false`, expanded
 coefficients can also overflow or underflow Float64 away from resonance.
 `substitute` folds constants in the arithmetic of the values it is given, so floating-point
 values round there. Substitute rational values to keep the evaluation exact:

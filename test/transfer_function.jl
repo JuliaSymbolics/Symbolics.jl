@@ -246,6 +246,10 @@ end
     @test value(G[1]) == 1 // big(16_000_000_000_000_000_000)
     G = transfer_function(fill(s - 3, 1, 1), [1 // typemax(Int)], [1], 0, s)
     @test value(G[1]) == 1 // (3 * big(typemax(Int)))
+    # `/` divides the coefficients of monomials in the arithmetic of their types
+    m = typemax(Int64)
+    G = transfer_function(fill(-2s, 1, 1), [1 // m], [1], 0, s)
+    @test only(frequency_response(G, s, [1])) == ComplexF64(0, -1 // (3 * big(m)))
 end
 
 @testset "integer-valued rational exponents" begin
@@ -313,6 +317,33 @@ _integer_power(x, n::Integer) = x^n
     for exact in (true, false)
         @test frequency_response(G, s, [2.0]; exact)[1] ≈ -4 + 1 / 3
     end
+end
+
+_complex_only(x::ComplexF64) = exp(-x)
+@register_symbolic _complex_only(x)
+
+@testset "irrational and `BigFloat` frequencies" begin
+    # an irrational frequency is rounded to `Float64` first
+    @test only(frequency_response(fill(s, 1, 1), s, [π])) == ComplexF64(0, π)
+    @test only(frequency_response(fill(s, 1, 1), s, [π]; exact = false)) == ComplexF64(0, π)
+    # `BigFloat` frequencies and constants are exact with `exact = true` and rounded otherwise
+    w = BigFloat(1) + BigFloat(2)^(-60)
+    response(g, ω; exact) = only(frequency_response(fill(g, 1, 1), s, [ω]; exact))
+    @test response(s^2 + 1, w; exact = true) == ComplexF64(1 - Rational{BigInt}(w)^2)
+    @test response(s^2 + 1, w; exact = false) == 0
+    @test response(s^2 + w, 1.0; exact = true) == 2.0^-60
+    @test response(s^2 + w, 1.0; exact = false) == 0
+    # other functions are called with a `ComplexF64`
+    @test response(_complex_only(s), BigFloat(1); exact = true) == exp(-im)
+end
+
+@testset "degree limit of the exact evaluation" begin
+    for g in (s^typemax(Int64), s^1.0e30, (1 + s)^1.0e30, ((1 + s)^200)^200)
+        @test_throws "pass `exact = false`" frequency_response(fill(g, 1, 1), s, [0])
+    end
+    @test only(frequency_response(fill((1 + s)^1.0e30, 1, 1), s, [0]; exact = false)) == 1
+    # many terms of low degree are within the limit
+    @test only(frequency_response(fill(sum(k -> s^k, 1:200), 1, 1), s, [0])) == 0
 end
 
 @testset "infinite frequencies" begin
@@ -413,4 +444,11 @@ end
     @test_throws DimensionMismatch transfer_function(A, B, C, zeros(3, 1), s)
     @test_throws DimensionMismatch transfer_function(A, B, C, zeros(3), s)
     @test_throws DimensionMismatch transfer_function(A, B, C, 0, s)
+end
+
+@testset "`s` must be a variable" begin
+    @variables t
+    for x in (1 / t, 2t, t + 1, t^2, Num(1))
+        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [1], [1], 0, x)
+    end
 end
