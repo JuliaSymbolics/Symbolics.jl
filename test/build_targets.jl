@@ -196,8 +196,8 @@ end
     end
 end
 
-symbolics_cardano_cbrt_cubic_root_1(a) = a + 3
-@register_symbolic symbolics_cardano_cbrt_cubic_root_1(a)
+symbolics_cardano_1(a) = a + 3
+@register_symbolic symbolics_cardano_1(a)
 
 @testset "CTarget parametric cubic roots" begin
     @variables x a
@@ -207,14 +207,14 @@ symbolics_cardano_cbrt_cubic_root_1(a) = a + 3
         end)
     end
     first_code = build_function(
-        [realroot(x^3 + a * x + 1), symbolics_cardano_cbrt_cubic_root_1(a)], a;
+        [realroot(x^3 + a * x + 1), symbolics_cardano_1(a)], a;
         target = Symbolics.CTarget(), fname = :cubic_root,
-        rhsnames = [:symbolics_cardano_cbrt], lhsname = :symbolics_cardano_cbrt_cubic_root_0
+        rhsnames = [:symbolics_cardano_2], lhsname = :symbolics_cardano_3
     )
     second_code = build_function(
         [realroot(x^3 + a * x + 2)], a; target = Symbolics.CTarget(), fname = :symbolics_cardano_cbrt
     )
-    external = "static double symbolics_cardano_cbrt_cubic_root_1(double a) { return a + 3; }\n"
+    external = "static double symbolics_cardano_1(double a) { return a + 3; }\n"
     driver = """
     #include <stdio.h>
     #include <stdlib.h>
@@ -240,6 +240,68 @@ symbolics_cardano_cbrt_cubic_root_1(a) = a + 3
             @test abs(r^3 + A * r + 2) < 1.0e-12
         end
         @test parse(Float64, readchomp(`$executable -3.0 boundary`)) == -2
+    end
+end
+
+@testset "CTarget Cardano functions in one translation unit" begin
+    @variables x a
+    function code(p, fname)
+        root = only(filter(symbolic_solve(p, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
+        end)
+        build_function([root], a; target = Symbolics.CTarget(), fname)
+    end
+    first_code = code(x^3 + a * x + 1, :first)
+    second_code = code(x^3 + a * x + 2, :symbolics_cardano_cbrt_first_0)
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r, s;
+        first(&r, 3.0);
+        symbolics_cardano_cbrt_first_0(&s, 3.0);
+        printf("%.17g %.17g\\n", r, s);
+        return 0;
+    }
+    """
+    with_compiled_c(first_code, second_code, driver) do executable
+        r, s = parse.(Float64, split(readchomp(`$executable`)))
+        @test abs(r^3 + 3r + 1) < 1.0e-12
+        @test abs(s^3 + 3s + 2) < 1.0e-12
+    end
+end
+
+@testset "CTarget Cardano radicals and root derivatives" begin
+    @variables x a b
+    radical(k) = Symbolics.term(Symbolics.cardano_cbrt, a, b, k; type = Real)
+    root = only(filter(symbolic_solve(x^3 + a * x + b, x)) do r
+        isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0, b => 2.0)))))
+    end)
+    droot = [expand_derivatives(Differential(v)(root)) for v in (a, b)]
+    nested = Symbolics.term(Symbolics.cardano_root, radical(1), b; type = Real)
+    code = build_function(
+        [radical(1), radical(2), droot..., nested], a, b; target = Symbolics.CTarget()
+    )
+    driver = """
+    #include <stdio.h>
+    #include <stdlib.h>
+    int main(int argc, char **argv) {
+        double r[5];
+        diffeqf(r, strtod(argv[1], NULL), strtod(argv[2], NULL));
+        for (int i = 0; i < 5; i++)
+            printf("%.17g ", r[i]);
+        return 0;
+    }
+    """
+    with_compiled_c(code, driver) do executable
+        run_c(A, B) = parse.(Float64, split(readchomp(`$executable $A $B`)))
+        for (A, B) in ((3.0, 2.0), (3.0, -2.0), (-1.0, 4.0))
+            S, T = Symbolics.cardano_cbrt.(A, B, (1, 2))
+            r = run_c(A, B)
+            @test r[1:2] ≈ [S, T]
+            y = r[5]
+            @test abs(y^3 + 3 * S * y - 2B) < 1.0e-12
+        end
+        @test run_c(-3.0, 2.0)[3:4] ≈ [2 / 9, -1 / 9] rtol = 1.0e-14
     end
 end
 

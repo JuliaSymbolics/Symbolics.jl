@@ -798,20 +798,15 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
-function coperators(expr, cardano_name)
+function coperators(expr)
     expr isa Expr || return expr
     for e in expr.args
         if e isa Expr
-            coperators(e, cardano_name)
+            coperators(e)
         end
     end
-    if expr.head == :call
-        op = expr.args[1]
-        if op === cardano_cbrt
-            expr.args[1] = cardano_name
-        elseif op isa Symbol
-            expr.args[1] = get(c_safe_function_renames, op, op)
-        end
+    if expr.head == :call && expr.args[1] isa Symbol
+        expr.args[1] = get(c_safe_function_renames, expr.args[1], expr.args[1])
     end
     for i in eachindex(expr.args)
         if expr.args[i] isa Rational
@@ -843,7 +838,7 @@ function coperators(expr, cardano_name)
                     term = x
                 else
                     term = :( ($(x)) ^ ($(-n)))
-                    coperators(term, cardano_name)
+                    coperators(term)
                 end
                 append!(expr.args, [:/, 1., term])
             end
@@ -853,6 +848,32 @@ function coperators(expr, cardano_name)
         end
     end
     expr
+end
+
+# Replaces Cardano calls with local variables, appending their declarations to `statements`.
+function lower_cardano!(statements, expr, used_names, counter)
+    expr isa Expr || return expr
+    args = Any[lower_cardano!(statements, a, used_names, counter) for a in expr.args]
+    op = expr.head === :call ? args[1] : nothing
+    op === cardano_cbrt || op === cardano_root || return Expr(expr.head, args...)
+
+    function declare(rhs, type = "double")
+        name = Symbol("symbolics_cardano_", counter[] += 1)
+        while name in used_names
+            name = Symbol("symbolics_cardano_", counter[] += 1)
+        end
+        push!(statements, "const $type $name = $rhs;")
+        return name
+    end
+    cval(x) = x isa Rational ? float(x) : coperators(x)
+    Q = declare(cval(args[2]))
+    R = declare(cval(args[3]))
+    sqrtD = declare("sqrt($Q * $Q * $Q + $R * $R)")
+    swap = declare("fabs($R - $sqrtD) > fabs($R + $sqrtD)", "int")
+    larger = declare("cbrt($swap ? $R - $sqrtD : $R + $sqrtD)")
+    smaller = declare("$larger == 0.0 ? 0.0 : -$Q / $larger")
+    op === cardano_root && return declare("$larger + $smaller")
+    return declare("($swap ? 2 : 1) == $(args[4]) ? $larger : $smaller")
 end
 
 function _check_ctarget_expression(expression)
@@ -967,12 +988,8 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
     varnumbercache = buildvarnumbercache(args...)
     used_names = Set{Symbol}(Symbol.(rhsnames))
     push!(used_names, Symbol(fname), Symbol(lhsname))
-    uses_cardano_cbrt = Ref(false)
     function c_call_head(op)
-        if op === cardano_cbrt
-            uses_cardano_cbrt[] = true
-            return op
-        end
+        (op === cardano_cbrt || op === cardano_root) && return op
         name = Symbol(op)
         push!(used_names, name)
         return name
@@ -982,40 +999,18 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
                        rhsnames = rhsnames, offset = -1, call_head = c_call_head
                    ) for col in 1:size(ex, 2) for row in 1:size(ex, 1)]
 
-    cardano_name = nothing
-    if uses_cardano_cbrt[]
-        suffix = 0
-        cardano_name = Symbol("symbolics_cardano_cbrt_", fname, "_", suffix)
-        while cardano_name in used_names
-            suffix += 1
-            cardano_name = Symbol("symbolics_cardano_cbrt_", fname, "_", suffix)
-        end
+    equations = String[]
+    counter = Ref(0)
+    for (i, expression) in enumerate(expressions)
+        rhs = lower_cardano!(equations, expression, used_names, counter)
+        push!(equations, string(lhsname, "[", i - 1, "] = ", coperators(rhs), ";"))
     end
-    equations = [string(lhsname, "[", i - 1, "] = ", coperators(rhs, cardano_name), ";")
-                 for (i, rhs) in enumerate(expressions)]
 
     argstrs = join(vcat("double* $(lhsname)",[typeof(args[i])<:AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]),", ")
 
-    cardano_helper = if cardano_name !== nothing
-        """
-        static double $cardano_name(double Q, double R, int k) {
-            const double sqrtD = sqrt(Q * Q * Q + R * R);
-            const double U = R + sqrtD;
-            const double V = R - sqrtD;
-            const int swap = fabs(V) > fabs(U);
-            const double larger = cbrt(swap ? V : U);
-            if (k == (swap ? 2 : 1))
-                return larger;
-            return larger == 0.0 ? 0.0 : -Q / larger;
-        }
-
-        """
-    else
-        ""
-    end
     ccode = """
     #include <math.h>
-    $(cardano_helper)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
+    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode

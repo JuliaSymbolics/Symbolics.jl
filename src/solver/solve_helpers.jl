@@ -137,6 +137,40 @@ end
     end
 end
 
+"""
+    cardano_root(Q, R)
+
+The root `y = S + T` of the depressed cubic `y^3 + 3Q*y - 2R = 0`, with `S` and `T`
+given by [`cardano_cbrt`](@ref). Returns a symbolic term unless `Q` and `R` are both
+numbers.
+"""
+function cardano_root(Q, R)
+    Q, R = unwrap(Q), unwrap(R)
+    if !(Q isa Number && R isa Number)
+        return term(cardano_root, Q, R)
+    end
+    return cardano_cbrt(Q, R, 1) + cardano_cbrt(Q, R, 2)
+end
+
+function SymbolicUtils.promote_symtype(::typeof(cardano_root), ::Type{A}, ::Type{B}) where {
+        A, B}
+    promote_type(A, B)
+end
+function SymbolicUtils.promote_shape(::typeof(cardano_root), @nospecialize(shapes::SymbolicUtils.ShapeT...))
+    shapes[1]
+end
+
+# Differentiating the cubic itself stays finite on a simple root where `∂S` and `∂T`
+# are both singular (`Q^3 + R^2 = 0`).
+@register_derivative cardano_root(Q, R) I begin
+    y = cardano_root(Q, R)
+    if I == 1
+        -y / (y^2 + Q)
+    else
+        2 / (3 * (y^2 + Q))
+    end
+end
+
 function slog(n)
     n = unwrap(n)
 
@@ -164,6 +198,7 @@ const RootsOf = (SymbolicUtils.@syms roots_of(poly,var))[1]
 Base.show(io::IO, f::typeof(ssqrt)) = print(io, "√")
 Base.show(io::IO, r::typeof(scbrt)) = print(io, "∛")
 Base.show(io::IO, ::typeof(cardano_cbrt)) = print(io, "cardano_cbrt")
+Base.show(io::IO, ::typeof(cardano_root)) = print(io, "cardano_root")
 Base.show(io::IO, r::typeof(slog)) = print(io, "slog")
 
 function check_expr_validity(expr)

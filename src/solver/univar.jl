@@ -54,14 +54,16 @@ function get_roots_deg3(expression, x)
     if Q isa Real && R isa Real
         S = term(scbrt, (R + term(ssqrt, (Q^3 + R^2))))
         T = term(scbrt, (R - term(ssqrt, (Q^3 + R^2))))
+        y = S + T
     else
         # Independent principal cube roots break `S * T == -Q` for complex values,
         # including complex values substituted for symbolic coefficients later.
         S = term(cardano_cbrt, Q, R, 1)
         T = term(cardano_cbrt, Q, R, 2)
+        y = term(cardano_root, Q, R)
     end
 
-    root1 = S + T - (b / (3 * a))
+    root1 = y - (b / (3 * a))
     root2 = -((S + T) / 2) - exact_div(b, 3 * a) + (im * (term(ssqrt, 3)) / 2) * (S - T)
     root3 = -((S + T) / 2) - exact_div(b, 3 * a) - (im * (term(ssqrt, 3)) / 2) * (S - T)
 
