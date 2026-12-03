@@ -39,6 +39,20 @@ end
     @test nnz(storage) == 2
 end
 
+@testset "codegen_function with a stored zero in a $wrap of a sparse reshape" for wrap in (transpose, adjoint)
+    @variables a
+    rhs = wrap(reshape(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2), 4, 1))
+    for (skipzeros, expected) in ((false, [7.0 0.0 0.0 0.0]), (true, [7.0 0.0 0.0 NaN]))
+        _, iip = Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros
+        )
+        f! = eval(iip)
+        out = sparse([1, 1], [1, 4], [NaN, NaN], 1, 4)
+        @invokelatest f!(out, [0.0])
+        @test isequal(collect(out), expected)
+    end
+end
+
 @testset "Multiple arguments" begin
     h = [
         a + b + c1 + c2,

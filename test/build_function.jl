@@ -523,11 +523,37 @@ end
     end
 end
 
-@testset "sparse reshape in-place generation allocations" begin
+@testset "stored numeric zero in a $name of a sparse matrix" for (name, wrap) in (
+        ("transposed reshape", x -> transpose(reshape(x, 4, 1))),
+        ("adjoint reshape", x -> adjoint(reshape(x, 4, 1))),
+        ("transposed vector reshape", x -> transpose(reshape(x, 4))),
+        ("permuted reshape", x -> PermutedDimsArray(reshape(x, 4, 1), (2, 1))),
+    )
+    @variables a
+    rhs = wrap(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2))
+    for (kwargs, expected) in (
+            ((;), [7.0 0.0 0.0 0.0]),
+            ((; skipzeros = true), [7.0 0.0 0.0 NaN]),
+        )
+        _, f! = build_function(
+            rhs, [a]; expression = Val{false}, iip_config = (false, true), kwargs...
+        )
+        out = sparse([1, 1], [1, 4], [NaN, NaN], 1, 4)
+        f!(out, [0.0])
+        @test isequal(collect(out), expected)
+        @test nnz(out) == 2
+    end
+end
+
+@testset "sparse $name in-place generation allocations" for (name, wrap) in (
+        ("reshape", (x, m) -> reshape(x, m * m)),
+        ("transposed reshape", (x, m) -> transpose(reshape(x, 2m, m ÷ 2))),
+        ("adjoint reshape", (x, m) -> adjoint(reshape(x, 2m, m ÷ 2))),
+    )
     @variables a b
     args = [a, b]
     function generation_bytes(m)
-        rhs = reshape(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m * m)
+        rhs = wrap(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m)
         build_function(rhs, args; iip_config = (false, true), checkbounds = true)
         return @allocated build_function(rhs, args; iip_config = (false, true), checkbounds = true)
     end

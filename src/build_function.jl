@@ -697,6 +697,21 @@ function _sparse_output_entries(rhss::Base.ReshapedArray)
     return LinearIndices(storage)[indices], values
 end
 
+function _sparse_output_entries(rhss::Union{LinearAlgebra.Transpose, LinearAlgebra.Adjoint})
+    storage = parent(rhss)
+    indices, values = _sparse_output_entries(storage)
+    # A vector parent acts as a single column.
+    coords = CartesianIndices((size(storage, 1), size(storage, 2)))[LinearIndices(storage)[indices]]
+    op = rhss isa LinearAlgebra.Adjoint ? adjoint : transpose
+    return [CartesianIndex(I[2], I[1]) for I in coords], map(op, values)
+end
+
+function _sparse_output_entries(rhss::PermutedDimsArray{<:Any, <:Any, perm}) where {perm}
+    storage = parent(rhss)
+    indices, values = _sparse_output_entries(storage)
+    return [CartesianIndex(map(d -> I[d], perm)) for I in CartesianIndices(storage)[indices]], values
+end
+
 function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
     if parent(rhss) !== rhss
         if _issparse(rhss)
