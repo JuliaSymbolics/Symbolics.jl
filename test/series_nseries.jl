@@ -214,6 +214,53 @@ end
         @test isequal(nc(f, 132, 133), Symbolics.term(sqrt, 11//6))
     end
 
+    @testset "atan and conditional branch boundaries" begin
+        for order in (1, 3)
+            @test_throws ArgumentError _nseries(atan(x, -1), x, order)
+            @test_throws ArgumentError _nseries(atan(x, x), x, order)
+            @test_throws ArgumentError _nseries(atan(-x^2, -1), x, order)
+        end
+        @test nc(atan(x^2, -1), 2, 3) == -1
+        @test nc(atan(sqrt(x), 1), 1//2, 1) == 1
+        @test nc(atan(1, sqrt(x)), 1//2, 1) == -1
+        @test nc(atan(1.0 + x, 1.0), 0, 2) == atan(1.0, 1.0)
+        @test_throws ArgumentError _nseries(atan(1/x, 1), x, 2)
+        for c in (1e-200, 1e200)
+            @test nc(atan(c + x, c), 0, 1) === atan(c, c)
+            @test nc(atan(c + x, c), 1, 2) === (0.5 / c)
+        end
+        for r in (1e-320, 1e308)
+            @test nc(atan(r + r*x, r), 1, 2) === 0.5
+            @test nc(atan(r, r + r*x), 1, 2) === -0.5
+        end
+        r = Rational{BigInt}(1e-320)
+        for (expr, slope) in ((atan(r + Float64(r)*x, r), 0.5),
+            (atan(r, r + Float64(r)*x), -0.5))
+            @test nc(expr, 1, 2) === slope
+            @test isequal(nc(expr, 0, 2), nc(atan(r + x, r), 0, 2))
+        end
+        for z in (3, big(1)//big(10)^320), order in (2, 3)
+
+            c1 = nc(atan(x + 0.5x^2, z), 1, order)
+            @test c1 isa Union{Integer, Rational} && c1 == inv(big(z)//1)
+        end
+        z = big(1)//big(10)^320
+        f = atan(x + 1e-320x^2, z)
+        @test nc(f, 1, 3) == inv(z)
+        @test nc(f, 2, 3) === Float64(Rational{BigInt}(1e-320) / z)
+        c = Int64(4_000_000_000)
+        @test nc(atan(c + x, c), 1, 2) == 1//(2c)
+        for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+            @test_throws ArgumentError _nseries(op(x < 0, -x, x), x, 3)
+            @test_throws ArgumentError _nseries(op(x^2 <= 0, 1, x), x, 3)
+            @test nc(op(x < 1, x^2, -x), 2, 3) == 1
+            @test nc(op(x^2 > 0, x, -x), 1, 3) == 1
+            @test nc(op((x < 0) | (x < 1), x, x^2), 1, 3) == 1
+            @test nc(op((x < 0) & (x > 1), x, x^2), 2, 3) == 1
+            @test_throws ArgumentError _nseries(op((x < 0) & (x < 1), -x, x), x, 3)
+        end
+    end
+
     @testset "non-analytic and non-real expansions are rejected" begin
         @test_throws ArgumentError _nseries(asin(1 + x), x, 2)   # branch point of asin at 1
         @test_throws ArgumentError _nseries(atan(1/x), x, 2)     # pole inside the function
@@ -245,10 +292,33 @@ end
         @test_throws ArgumentError expand_series(sin(x), x, 2; x0 = x)
     end
 
+    @testset "piecewise series at symbolic and floating-point boundaries" begin
+        for g in (min, max)
+            @test_throws ArgumentError expand_series(g(a + x, a - x), x, 3)
+            @test nc(g(a + x^2, a - x^2), 2, 3) == (g === max ? 1 : -1)
+        end
+        held_trunc(y) = Symbolics.term(trunc, y)
+        for c in (Symbolics.term(sqrt, 4), 2.0^60), g in (floor, ceil, held_trunc)
+
+            @test_throws ArgumentError expand_series(g(c + x), x, 3)
+            s = g === ceil ? -1 : 1
+            @test nc(g(c + s * x^2), 0, 3) == (c isa Float64 ? c : 2)
+        end
+        @test nc(held_trunc(x), 0, 3) == 0
+        @test nc(held_trunc(-2 - x^2), 0, 3) == -2
+        @test_throws ArgumentError expand_series(held_trunc(-2 + x^2), x, 3)
+        for c in (1//2, 3//2)
+            side = sign(round(c) - c)
+            @test nc(Symbolics.term(round, c + side * x^2), 0, 3) == round(c)
+            @test_throws ArgumentError expand_series(Symbolics.term(round, c + x), x, 3)
+        end
+    end
+
     @testset "principal fractional powers" begin
         for f in (
             sqrt(x^2), sqrt(x^2 + x^3), (x^2 + x^3)^(3//2), (x^2 + x^3)^(-1//2),
-            sqrt(x^2 * (1 + cbrt(x)))
+            sqrt(x^2 * (1 + cbrt(x))), (x^2 + x^4)^(1//6),
+            (x^2 + x^4)^(1//4), sqrt(cbrt(x)^2)
         )
             @test_throws ArgumentError expand_series(f, x, 4)
         end
@@ -256,6 +326,8 @@ end
         @test_throws ArgumentError expand_series(x * sqrt(x^2 + x^3), x, 1)
         @test expand_series(sqrt(x^4), x, 3).coeffs == Dict(2//1 => 1)
         @test expand_series(sqrt(x), x, 2).coeffs == Dict(1//2 => 1)
+        @test expand_series(sqrt(x^3), x, 2).coeffs == Dict(3//2 => 1)
+        @test expand_series((x^4 + x^6)^(1//6), x, 1).coeffs == Dict(2//3 => 1)
         @test expand_series((x^4 + x^5)^(-1//2), x, 0).coeffs ==
               Dict(-2//1 => 1, -1//1 => -1//2)
         @test expand_series(sqrt(x^2 + x^(5//2)), x, 3).coeffs ==
@@ -277,6 +349,24 @@ end
         n = big(10)^40
         nearby_root = Symbolics.term(sqrt, n^2 + 1)
         @test_throws ArgumentError expand_series(log(n - nearby_root + x), x, 2)
+    end
+
+    @testset "real domains beyond the initial valuation cutoff" begin
+        for r in (1 - cos(x^128), x^88 - sin(x^88))
+            @test isempty(expand_series(sqrt(r), x, 1))
+            @test_throws ArgumentError expand_series(sqrt(-r), x, 1)
+            @test_throws ArgumentError expand_series(x * sqrt(-r), x, 2)
+        end
+        r = sin(x^200) - x^200
+        @test_throws ArgumentError expand_series(sqrt(r), x, 1)
+
+        r = 1 - cos(x^256)
+        nested = sqrt(sqrt(r))
+        c = Symbolics.term(sqrt, Symbolics.term(sqrt, 1//2))
+        @test isequal(expand_series(nested, x, 129).coeffs, Dict(128//1 => value(c)))
+        @test isequal(expand_series(1 / nested, x, -127).coeffs, Dict(-128//1 =>
+            value(1 / c)))
+        @test_throws ArgumentError expand_series(1 / sqrt(r), x, -255)
     end
 
     @testset "leading exponents beyond a nested root's search cap" begin

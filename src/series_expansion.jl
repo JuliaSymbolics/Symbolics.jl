@@ -177,9 +177,9 @@ function _series_mul(a::TruncatedSeries, b::TruncatedSeries, omax::Rational{Int}
     return TruncatedSeries(_ts_clean(d, o), o, a.var, a.x0)
 end
 
-function _series_scale(c, s::TruncatedSeries)
+function _series_scale(c, s::TruncatedSeries, mul = _ts_mul)
     _iszero(c) && return TruncatedSeries(SeriesDict(), s.order, s.var, s.x0)
-    d = SeriesDict(e => _ts_mul(c, cc) for (e, cc) in s.coeffs)
+    d = SeriesDict(e => mul(c, cc) for (e, cc) in s.coeffs)
     return TruncatedSeries(_ts_clean(d, s.order), s.order, s.var, s.x0)
 end
 
@@ -357,6 +357,9 @@ function _nseries_impl(expr, x, order::Rational{Int})
         args = arguments(u)
         if length(args) != 1
             op in (max, min) && return _nseries_extremum(op, u, x, order)
+            op === atan && return _nseries_atan2(u, x, order)
+            op in (ifelse, ifelse_eager, ifelse_branching) &&
+                return _nseries_ifelse(u, x, order)
             return _nseries_diff(expr, x, order)
         end
         a = only(args)
@@ -474,11 +477,33 @@ end
 
 function _lead_exp_power(base, q, x; start, cap)
     iszero(q) && return _LeadingExponent(0//1, true, 1)
-    lead = _lead_exp(base, x; start, cap = q < 0 ? 256//1 : cap, exact = q < 0)
-    e = lead.exponent
-    _check_real_pow(lead.sign, q, e, base, x)
-    s = lead.sign == -1 && iseven(numerator(q)) ? 1 : lead.sign
-    return _LeadingExponent(q * e, lead.found, s)
+    base_cap = q < 0 ? 256//1 : cap
+    if 0 < q < 1
+        if _small_exp(cap) && _small_exp(q)
+            base_cap = cap / q
+        else
+            required = _narrow_exp(Rational{BigInt}(cap) / q)
+            required isa Rational{Int} && (base_cap = required)
+        end
+    end
+    lead = _lead_exp(base, x; start, cap = base_cap, exact = q < 0)
+    checked = q > 0 && denominator(q) != 1 ?
+              _power_domain_lead(base, x, lead, start, base_cap) : lead
+    _check_real_pow(checked.sign, q, checked.exponent, base, x)
+    s = checked.sign == -1 && iseven(numerator(q)) ? 1 : checked.sign
+    e = q * checked.exponent
+    return _LeadingExponent(e, lead.found || (checked.found && e < cap), s)
+end
+
+function _power_domain_lead(base, x, lead, start, cap)
+    lead.found && return lead
+    bound = max(513//1, cap)
+    if lead.exponent < bound
+        lead = _probe_lead_exp(base, x, max(start, lead.exponent), bound)
+    end
+    lead.found || throw(ArgumentError(
+        lazy"could not determine the real domain of the fractional power of $base from terms below $x^$(_fmt_exp(bound))"))
+    return lead
 end
 
 function _nseries_div(num, den, x, order::Rational{Int})
@@ -542,8 +567,11 @@ function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int}; real_root
         end
         return _series_truncate(res, order)
     end
-    lead = q < 0 ? _lead_exp(base, x; exact = true) :
-           _lead_exp(base, x; cap = max(256//1, order / q))
+    cap = q < 0 ? 256//1 : max(256//1, order / q)
+    lead = _lead_exp(base, x; cap, exact = q < 0)
+    if q > 0 && !real_root
+        lead = _power_domain_lead(base, x, lead, 4//1, cap)
+    end
     e0 = lead.exponent
     base_s = nothing
     if !lead.found
@@ -612,9 +640,9 @@ function _check_real_pow(
     denominator(q) == 1 && return nothing
     s == -1 && throw(ArgumentError(
         "series expansion is only supported for real expressions as of now"))
-    if s == 1 && iseven(denominator(q)) && isinteger(e) && iseven(numerator(e))
+    if s == 1 && iseven(denominator(q)) && isodd(denominator(e)) && iseven(numerator(e))
         v = e * q
-        isinteger(v) && isodd(numerator(v)) && !_requires_positive_x(base, x) &&
+        isodd(numerator(v)) && !_requires_positive_x(base, x) &&
             throw(ArgumentError(
                 "the principal fractional power requires an absolute value at the expansion point"))
     end
@@ -750,6 +778,91 @@ function _side_signs(d, x, e::Rational{Int})
     return (s, isodd(numerator(e)) ? -s : s)
 end
 
+function _exact_float_increments(s::TruncatedSeries)
+    d = SeriesDict(e => (c isa AbstractFloat && isfinite(c) ? Rational{BigInt}(c) : c)
+    for (e, c) in s.coeffs)
+    return TruncatedSeries(d, s.order, s.var, s.x0)
+end
+
+function _atan_scale(w, c)
+    if w isa _Exact && c isa AbstractFloat && isfinite(c)
+        return Float64(w * Rational{BigInt}(c))
+    end
+    return _ts_mul(w, c)
+end
+
+function _nseries_atan2(u, x, order)
+    y, z = arguments(u)
+    y0, dy = _split_const(atan, y, x, order)
+    z0, dz = _split_const(atan, z, x, order)
+    sy, sz = _certified_sign(y0), _certified_sign(z0)
+    if !(sy in (-1, 1)) && sz !== 1
+        (sy === 0 && sz === -1) || throw(_not_smooth(u, x))
+        if _series_has_var(y, x)
+            lead = _lead_exp(y, x; exact = true)
+            signs = _side_signs(y, x, lead.exponent)
+            (signs !== nothing && all(>(0), signs)) || throw(_not_smooth(u, x))
+        end
+    end
+    angle0 = _fold_exact_numeric(Symbolics.term(atan, y0, z0))
+    floating = y0 isa AbstractFloat || z0 isa AbstractFloat
+    if floating && y0 isa _Real && z0 isa _Real
+        dy, dz = _exact_float_increments(dy), _exact_float_increments(dz)
+    end
+    y0 = y0 isa _Real ? Rational{BigInt}(y0) : y0
+    z0 = z0 isa _Real ? Rational{BigInt}(z0) : z0
+    norm2 = y0^2 + z0^2
+    wy, wz = _ts_div(y0, norm2), _ts_div(z0, norm2)
+    cross = _series_scale(wz, dy, _atan_scale) + _series_scale(-wy, dz, _atan_scale)
+    dot = _series_scale(wy, dy, _atan_scale) + _series_scale(wz, dz, _atan_scale)
+    # The normalized dot product is 1 + dot, positive near the center.
+    tangent = _series_mul(cross, _compose(k -> (-1)^k, dot, order), order)
+    change = _compose(k -> isodd(k) ? (-1)^(k ÷ 2)//k : 0, tangent, order)
+    return _series_monomial(angle0, 0, order) + (floating ? _series_float(change) : change)
+end
+
+function _predicate_sides(cond, x)
+    if !iscall(cond)
+        truth = value(cond)
+        return ntuple(_ -> truth isa Bool ? truth : missing, 3)
+    end
+    cmp = operation(cond)
+    if cmp === (&) || cmp === (|)
+        lhs, rhs = arguments(cond)
+        sides = zip(_predicate_sides(lhs, x), _predicate_sides(rhs, x))
+        return Tuple(cmp(a, b) for (a, b) in sides)
+    elseif cmp === (!)
+        return map(!, _predicate_sides(only(arguments(cond)), x))
+    end
+    cmp in (<, <=, >, >=, ==, !=) || return (missing, missing, missing)
+    lhs, rhs = arguments(cond)
+    d = wrap(lhs) - wrap(rhs)
+    center = _certified_sign(first(_split_const(cmp, d, x, 1//1)))
+    center === nothing && return (missing, missing, missing)
+    chosen = cmp(center, 0)
+    if iszero(center) && !_iszero(d)
+        lead = _lead_exp(d, x)
+        signs = lead.found ? _side_signs(d, x, lead.exponent) : nothing
+        signs === nothing && return (chosen, missing, missing)
+        return (chosen, map(s -> cmp(s, 0), signs)...)
+    end
+    return (chosen, chosen, chosen)
+end
+
+function _nseries_ifelse(u, x, order)
+    cond, yes, no = arguments(u)
+    _series_has_var(cond, x) || return _nseries_diff(u, x, order)
+    center, nearby... = _predicate_sides(cond, x)
+    chosen = first(nearby)
+    (chosen isa Bool && all(t -> t === chosen, nearby)) || throw(_not_smooth(u, x))
+    if center !== chosen
+        gap = wrap(yes) - wrap(no)
+        gap0 = first(_split_const(ifelse, gap, x, 1//1))
+        _certified_sign(gap0) === 0 || throw(_not_smooth(u, x))
+    end
+    return _nseries(chosen ? yes : no, x, order)
+end
+
 function _not_smooth(ex, x)
     ArgumentError("$(ex) is not smooth at $x = 0 and has no series expansion there")
 end
@@ -764,9 +877,14 @@ difference, and `u` is rejected if that ordering changes at `x = 0`.
 function _nseries_extremum(op, u, x, order::Rational{Int})
     args = arguments(u)
     cs = [value(first(_split_const(op, a, x, order))) for a in args]
-    all(c -> c isa Real, cs) || return _nseries_diff(u, x, order)
-    best = op === max ? maximum(cs) : minimum(cs)
-    tied = [a for (a, c) in zip(args, cs) if c == best]
+    if all(c -> c isa Real, cs)
+        best = op === max ? maximum(cs) : minimum(cs)
+        tied = [a for (a, c) in zip(args, cs) if c == best]
+    elseif all(c -> isequal(c, first(cs)), cs)
+        tied = args
+    else
+        return _nseries_diff(u, x, order)
+    end
     for w in tied
         all(v -> v === w || _dominates(op, w, v, x, order), tied) &&
             return _nseries(w, x, order)
@@ -790,27 +908,36 @@ function _on_boundary(g, c)
     c isa Real || return false
     g in (abs, sign) && return iszero(c)
     g in (floor, ceil, trunc) && return isinteger(c)
-    g === round && return isinteger(c - 1//2)
+    g === round && return abs(rem(c, 1)) == 1//2
     return false
 end
 
 """
-    _nseries_piecewise(g, arg, c, x, order)
+    _nseries_piecewise(g, arg, c, center, x, order)
 
 Series of `g(arg)` for a function `g` with a kink or a jump at `c = arg(0)`. The sign of
 `arg - c` on each side of `x = 0` selects the piece of `g` there; `g(arg)` is rejected
 unless the piece is the same on both sides and, for a jump, agrees with the value at `x = 0`.
 """
-function _nseries_piecewise(g, arg, c, x, order::Rational{Int})
+function _nseries_piecewise(g, arg, c, center, x, order::Rational{Int})
+    g === trunc && iszero(center) && return _series_monomial(g(center), 0, order)
     d = wrap(arg) - c
     signs = _side_signs(d, x, _lead_exp(d, x; exact = true).exponent)
     signs === nothing && throw(_not_smooth("$(g)($(arg))", x))
     if g === abs
         all(==(signs[1]), signs) && return _series_scale(signs[1], _nseries(arg, x, order))
-    else
-        # jumps of floor, ceil, trunc and round are at least 1//2 apart
-        near = map(s -> g === sign ? s : g(c + s // 4), signs)
-        all(==(g(c)), near) && return _series_monomial(g(c), 0, order)
+    elseif g !== sign
+        at_center = g(center)
+        side = if g === floor
+            1
+        elseif g === ceil
+            -1
+        elseif g === trunc
+            sign(center)
+        else
+            sign(at_center - center)
+        end
+        all(==(side), signs) && return _series_monomial(at_center, 0, order)
     end
     throw(_not_smooth("$(g)($(arg))", x))
 end
@@ -848,7 +975,11 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
             return _nseries_pow(arg, 1 // k, x, order; real_root = true)
     end
     c0, delta = _split_const(g, arg, x, order)
-    _on_boundary(g, value(c0)) && return _nseries_piecewise(g, arg, value(c0), x, order)
+    if g in (abs, sign, floor, ceil, trunc, round)
+        center = _fold_exact_numeric(c0)
+        _on_boundary(g, center) &&
+            return _nseries_piecewise(g, arg, value(c0), center, x, order)
+    end
     y = Symbolics.variable(:__series_y)
     cs = _taylor_coeffs(g(y), unwrap(y), c0, _compose_terms(delta, order))
     if !all(_is_finite_coeff, cs)

@@ -66,12 +66,15 @@ the limits are explicit rather than silently wrong:
     particular branch, no tracking of branch cuts, and no directional (one-sided)
     expansion. Fractional powers of a *negative or complex* constant are therefore not
     supported. For example, `sqrt(x^2)` raises an `ArgumentError` because its real
-    expansion would require an absolute value.
+    expansion would require an absolute value. A domain check can inspect leading terms
+    beyond the requested output order. If bounded probing cannot find the radicand's
+    leading term, a principal fractional power raises an `ArgumentError`.
   * **Kinks and jumps** are rejected. `abs`, `sign`, `floor`, `ceil`, `trunc`, `round`,
     `max` and `min` expand only when the leading term of their argument (or of the
     difference of tied `max`/`min` arguments) shows that the same piece applies on both
     sides of the point, as in `max(x^2, 0)` or `floor(1 + x^2)`; `abs(x)` or `floor(1 + x)`
-    raise an `ArgumentError`.
+    raise an `ArgumentError`. This also applies to an `atan(x, -1)` branch cut or an
+    `ifelse(x < 0, -x, x)` kink at the expansion point.
   * **Denominators and negative powers must have a nonzero term below `x^256`.** The
     leading exponent of a denominator is found by expanding it to increasing orders up to
     `x^256`; a denominator with no term below that, e.g. `1/(sin(x^86) - x^86)`, raises an
