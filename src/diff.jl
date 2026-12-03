@@ -1922,24 +1922,24 @@ _expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad)
 function _scalarized(arg::SymbolicT)
     shape = SU.shape(arg)
     (shape isa SU.ShapeVecT && isone(length(shape))) || return arg
-    return _components(arg, length(only(shape)))
+    return _components(arg, 1:length(only(shape)))
 end
 
-# The `n` components of the vector field `arg`, one-based, with operands paired by position since
-# their axes may differ. Sums, products with a single array factor, divisions of an array by a
-# scalar and slices of a vector are split operand by operand down to a leaf: a variable, a called
-# function or a lazy vector operator, indexed from its own first index, or an array that
-# `scalarize` can split. Anything else would leave an array expression for differentiation, so it
-# is an error.
-function _components(arg::SymbolicT, n::Int)
-    _is_array(arg) || return fill(arg, n)
+# The components of the vector field `arg` at the one-based `positions`, with operands paired by
+# position since their axes may differ. Sums, products with a single array factor, divisions of an
+# array by a scalar and slices of such expressions are split operand by operand down to a leaf: a
+# variable, a called function or a lazy vector operator, indexed from its own first index, or an
+# array that `scalarize` can split. Anything else would leave an array expression for
+# differentiation, so it is an error.
+function _components(arg::SymbolicT, positions)
+    _is_array(arg) || return fill(arg, length(positions))
     if iscall(arg)
         f = operation(arg)
         operands = arguments(arg)
         if f === (+) || f === (*) && count(_is_array, operands) == 1
-            parts = [_components(operand, n) for operand in operands]
+            parts = [_components(operand, positions) for operand in operands]
             buffer = SymbolicT[]
-            for k in 1:n
+            for k in eachindex(positions)
                 terms = SArgsT()
                 for part in parts
                     push!(terms, part[k])
@@ -1948,15 +1948,14 @@ function _components(arg::SymbolicT, n::Int)
             end
             return buffer
         elseif f === (/) && !_is_array(operands[2])
-            return SymbolicT[c / operands[2] for c in _components(operands[1], n)]
-        elseif f === getindex && length(operands) == 2
+            return SymbolicT[c / operands[2] for c in _components(operands[1], positions)]
+        elseif f === getindex && length(operands) == 2 && _is_arithmetic(operands[1])
             # scalarizing a slice of a computed vector leaves the whole vector in each element
             parent_shape = SU.shape(operands[1])
             if parent_shape isa SU.ShapeVecT && isone(length(parent_shape))
-                parent_axis = only(parent_shape)
-                parts = _components(operands[1], length(parent_axis))
                 idxs = unwrap_const(operands[2])
-                return idxs isa Colon ? parts : parts[idxs .- (first(parent_axis) - 1)]
+                selected = idxs isa Colon ? positions : (idxs .- (first(only(parent_shape)) - 1))[positions]
+                return _components(operands[1], selected)
             end
         end
     end
@@ -1964,16 +1963,17 @@ function _components(arg::SymbolicT, n::Int)
     known = shape isa SU.ShapeVecT && isone(length(shape))
     if _is_indexable_leaf(arg)
         offset = known ? first(only(shape)) - 1 : 0
-        return SymbolicT[arg[k + offset] for k in 1:n]
+        return SymbolicT[arg[k + offset] for k in positions]
     end
     if known
         scalarized = SU.scalarize(arg)
-        scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in scalarized]
+        scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in scalarized[positions]]
     end
     throw(ArgumentError(lazy"Cannot split the vector field $arg into components."))
 end
 
 _is_array(x::SymbolicT) = SU.is_array_shape(SU.shape(x))
+_is_arithmetic(x::SymbolicT) = iscall(x) && operation(x) in (+, *, /)
 
 function _is_indexable_leaf(x::SymbolicT)
     @match x begin

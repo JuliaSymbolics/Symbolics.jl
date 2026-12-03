@@ -1621,6 +1621,19 @@ end
     end
 end
 
+@testset "Splitting a slice does not build the rest of its parent" begin
+    @variables x s[1:10] t[1:10_000]
+    split_bytes(field) = (Symbolics._scalarized(field); @allocated Symbolics._scalarized(field))
+    for slice_of in (v -> v[2:3], v -> (x * v)[2:3])
+        @test split_bytes(unwrap(slice_of(t))) < 10 * split_bytes(unwrap(slice_of(s)))
+    end
+    # slices of a plain array variable, including `Colon` and offset axes
+    @variables u[1:3] w[0:2]
+    for (slice, components) in ((u[:], [u[1], u[2], u[3]]), (w[1:2], [w[1], w[2]]))
+        @test isequal(Symbolics._scalarized(unwrap(slice)), unwrap.(components))
+    end
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]
