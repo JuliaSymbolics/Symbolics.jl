@@ -2025,6 +2025,7 @@ end
 Base.nameof(::Laplacian) = Symbol("∇⋅∇")
 Base.:*(lap::Laplacian, D::Differential) = lap ∘ D
 Base.:*(D::Differential, lap::Laplacian) = D ∘ lap
+Base.broadcastable(lap::Laplacian) = Ref(lap)
 
 function Base.show(io::IO, ::Curl)
     warn_load_latexify()

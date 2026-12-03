@@ -1347,11 +1347,10 @@ end
     @test isequal(scalarize(expand_derivatives(Dx(Curl([x, y, z])([x^2, x * y, x^3])))), [0, -6x, 0])
 end
 
-@testset "Laplacian composes with `Differential`" begin
+@testset "Laplacian broadcasts as a scalar and composes with `Differential`" begin
     @variables x y
     for E in (false, true), L in (Laplacian{E}([x, y]), dot(Grad{E}([x, y]), Grad{E}([x, y])))
-        @test isequal(expand_derivatives((L ∘ Differential(x))(x^4 + y^4)), 24x)
-        @test isequal(expand_derivatives((Differential(x) ∘ L)(x^4 + y^4)), 24x)
+        @test isequal(broadcast((op, f) -> expand_derivatives(op(f)), L, [x^2, y^3]), [2, 6y])
         @test isequal(expand_derivatives((L * Differential(x))(x^4 + y^4)), 24x)
         @test isequal(expand_derivatives((Differential(x) * L)(x^4 + y^4)), 24x)
     end
