@@ -1584,6 +1584,43 @@ end
     end
 end
 
+@testset "`derivative` applies a `Laplacian` to the variable" begin
+    @variables x y
+    for E in (false, true), L in (Laplacian{E}([x]), Laplacian{E}([x, y])), v in (x, unwrap(x))
+        res = Symbolics.derivative(L, v)
+        @test res isa Num && isequal(res, 0)
+    end
+    @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1)
+end
+
+@testset "Slices of computed vector fields are split through their parent" begin
+    @variables x y z u[1:3] w[0:2]
+    A = x * Symbolics.Arr([x^2, y^2, x^3, y^3])
+    # each field with its components
+    cases = [
+        (A[1:2], [x^3, x * y^2]),
+        (A[2:3], [x * y^2, x^4]),
+        ((x * u)[2:3], [x * u[2], x * u[3]]),
+        ((y * w)[1:2], [y * w[1], y * w[2]]),
+        (2 * A[1:3][2:3], [2x * y^2, 2x^4]),
+    ]
+    Dx, Dy = Differential(x), Differential(y)
+    lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+    for (field, c) in cases, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+    end
+    # whole-vector slices and the 3-component curl
+    c = [x^3, x * y^2, x^4]
+    for field in (A[1:3], (x * Symbolics.Arr([x^2, y^2, x^3]))[:]), E in (false, true)
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y, z])(field))), [6x, 2x, 12x^2])
+        curl = expand_derivatives(Curl{E}([x, y, z])(E ? unwrap(field) : field))
+        @test isequal(expand_derivatives.(scalarize(curl)), [0, -4x^3, y^2])
+    end
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]

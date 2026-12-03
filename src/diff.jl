@@ -1763,6 +1763,10 @@ function (lap::Laplacian)(x::AbstractArray)
     return [lap(x[i]) for i in firstindex(x):lastindex(x)]
 end
 
+# `Laplacian` is not a `Function`, so it needs its own methods to be applied by `derivative`
+derivative(lap::Laplacian, var::Union{SymbolicT, Num}) = derivative(lap(var), var)
+derivative(::Laplacian, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1922,8 +1926,8 @@ function _scalarized(arg::SymbolicT)
 end
 
 # The `n` components of the vector field `arg`, one-based, with operands paired by position since
-# their axes may differ. Sums, products with a single array factor and divisions of an array by a
-# scalar are split operand by operand down to a leaf: a variable, a called function or a lazy vector
+# their axes may differ. Sums, products with a single array factor, divisions of an array by a
+# scalar and slices of a vector are split operand by operand down to a leaf: a variable, a called function or a lazy vector
 # operator, indexed from its own first index, or an array that `scalarize` can split. Anything else
 # would leave an array expression for differentiation, so it is an error.
 function _components(arg::SymbolicT, n::Int)
@@ -1944,6 +1948,15 @@ function _components(arg::SymbolicT, n::Int)
             return buffer
         elseif f === (/) && !_is_array(operands[2])
             return SymbolicT[c / operands[2] for c in _components(operands[1], n)]
+        elseif f === getindex && length(operands) == 2
+            # scalarizing a slice of a computed vector leaves the whole vector in each element
+            parent_shape = SU.shape(operands[1])
+            if parent_shape isa SU.ShapeVecT && isone(length(parent_shape))
+                parent_axis = only(parent_shape)
+                parts = _components(operands[1], length(parent_axis))
+                idxs = unwrap_const(operands[2])
+                return idxs isa Colon ? parts : parts[idxs .- (first(parent_axis) - 1)]
+            end
         end
     end
     shape = SU.shape(arg)
