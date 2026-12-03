@@ -1684,8 +1684,8 @@ The Laplacian operator `∇ ⋅ ∇` with respect to the independent variables
 `Laplacian{E}(vars)` stores a `Grad{E}(vars)` and a `Divergence{E}(vars)` and is also
 produced by `LinearAlgebra.dot(∇, ∇)`. Applied to a scalar field it produces the sum of
 second partial derivatives; applied to a vector field it acts componentwise and returns a
-one-based vector, whatever the axes of the field. A `Laplacian` is a `Function`, so it
-broadcasts as a scalar and composes with a [`Differential`](@ref) through `*` or `∘`.
+one-based vector, whatever the axes of the field. A `Laplacian` composes with a
+[`Differential`](@ref) through `*` or `∘`.
 
 `Laplacian{E}(grad, div; check = true)` throws an `ArgumentError` unless `grad` and `div` have
 identical ordered variables; `check = false` skips this validation. Composing a `Divergence`
