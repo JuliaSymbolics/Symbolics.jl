@@ -32,7 +32,7 @@ SUITE["_solve"]   = @benchmarkable Symbolics._solve(X, X, true)
 
 let args = [a, b]
     for m in (32, 256, 1024)
-        rhs = reshape(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m * m)
+        rhs = reshape(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m, 1, m)
         SUITE["sparse_reshape/m=$m"] = @benchmarkable build_function(
             $rhs, $args; iip_config = (false, true), checkbounds = true
         )

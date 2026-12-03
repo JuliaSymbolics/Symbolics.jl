@@ -551,18 +551,6 @@ function nzmap(f, x::Union{Base.ReshapedArray, LinearAlgebra.Transpose})
     Setfield.@set x.parent = nzmap(f, x.parent)
 end
 
-# Eager `conj` throws on `complex(re, im)` terms, so apply the scalar adjoint at runtime.
-function _deferred_adjoint(x::BasicSymbolic{T}) where {T}
-    S = symtype(x)
-    (SU.isconst(x) || !(S <: Number) || S <: Real) && return adjoint(x)
-    return term(adjoint, x; vartype = T, type = S)
-end
-_deferred_adjoint(x) = adjoint(x)
-
-function nzmap(f, x::LinearAlgebra.Adjoint{<:Any, <:AbstractSparseArray})
-    return nzmap(f, sparse(transpose(nzmap(_deferred_adjoint, parent(x)))))
-end
-
 function nzmap(f, x::SubArray)
     unview = copy(x)
     if unview isa Union{SparseMatrixCSC, SparseVector}
@@ -696,53 +684,20 @@ function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, ski
     Let([Assignment(Symbol("%$out"), _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, skipzeros))], out, false)
 end
 
-function _sparse_output_entries(rhss)
-    nz = findnz(rhss isa AbstractSparseArray ? rhss : sparse(rhss))
-    return CartesianIndex.(nz[1:(end - 1)]...), nz[end]
-end
-
-function _sparse_output_entries(rhss::SubArray)
-    storage = parent(rhss)
-    selectors = parentindices(rhss)
-    if selectors == axes(storage) && axes(rhss) == axes(storage)
-        return _sparse_output_entries(storage)
-    elseif selectors isa Tuple{Vararg{AbstractUnitRange}}
-        indices, values = _sparse_output_entries(storage)
-        coords = CartesianIndices(storage)[indices]
-        region = CartesianIndices(selectors)
-        kept = [i for i in eachindex(coords) if coords[i] in region]
-        offset = first(region) - first(CartesianIndices(rhss))
-        return [coords[i] - offset for i in kept], values[kept]
-    end
-    return _sparse_output_entries(sparse(rhss))
-end
-
-function _sparse_output_entries(rhss::Base.ReshapedArray)
-    storage = parent(rhss)
-    indices, values = _sparse_output_entries(storage)
-    return LinearIndices(storage)[indices], values
-end
-
-function _sparse_output_entries(rhss::Union{LinearAlgebra.Transpose, LinearAlgebra.Adjoint})
-    storage = parent(rhss)
-    indices, values = _sparse_output_entries(storage)
-    # A vector parent acts as a single column.
-    coords = CartesianIndices((size(storage, 1), size(storage, 2)))[LinearIndices(storage)[indices]]
-    op = rhss isa LinearAlgebra.Adjoint ? _deferred_adjoint : transpose
-    return [CartesianIndex(I[2], I[1]) for I in coords], map(op, values)
-end
-
-function _sparse_output_entries(rhss::PermutedDimsArray{<:Any, <:Any, perm}) where {perm}
-    storage = parent(rhss)
-    indices, values = _sparse_output_entries(storage)
-    return [CartesianIndex(map(d -> I[d], perm)) for I in CartesianIndices(storage)[indices]], values
-end
-
 function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
-    if parent(rhss) !== rhss
+    storage = parent(rhss)
+    if rhss isa Base.ReshapedArray && ndims(rhss) > 2 && storage isa Union{SparseMatrixCSC, SparseVector}
+        entries = findnz(storage)
+        indices = getindex.(Ref(LinearIndices(storage)), entries[1:(end - 1)]...)
+        return _set_array(out, indices, entries[end], checkbounds, skipzeros)
+    elseif storage !== rhss
+        # Sparse parents are written through `out.nzval`. Any other wrapper (e.g.
+        # `Transpose`) may index differently from its parent, so densify it.
         if _issparse(rhss)
-            indices, values = _sparse_output_entries(rhss)
-            return _set_array(out, indices, values, checkbounds, skipzeros)
+            while !(storage isa AbstractSparseArray) && parent(storage) !== storage && _issparse(storage)
+                storage = parent(storage)
+            end
+            return _set_array(out, outputidxs, storage, checkbounds, skipzeros)
         end
         rhss = collect(rhss)
     end

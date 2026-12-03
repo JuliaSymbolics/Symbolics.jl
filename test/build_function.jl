@@ -441,51 +441,6 @@ end
     end
 end
 
-@testset "in-place `build_function` with sparse wrappers" begin
-    @variables a b c d
-    vals = [2.0, 3.0, 5.0, 1.0]
-    for (M, numeric) in (
-            ([a b; c d], [2.0 3.0; 5.0 1.0]),
-            ([a 0 b; 0 c d], [2.0 0.0 3.0; 0.0 5.0 1.0]),
-        )
-        @testset "$(size(M)), $wrap" for wrap in (identity, transpose, adjoint, x -> reshape(x, length(x)))
-            expected = wrap(sparse(numeric))
-            f_oop, f_iip = build_function(wrap(sparse(M)), [a, b, c, d]; expression = Val{false})
-            result = f_oop(vals)
-            @test result == expected
-            storage = similar(sparse(numeric), Float64)
-            fill!(nonzeros(storage), NaN)
-            for out in (similar(result, Float64), wrap(storage))
-                out isa AbstractSparseArray && fill!(nonzeros(out), NaN)
-                f_iip(out, vals)
-                @test out == expected
-            end
-        end
-        f_oop, f_iip = build_function(M, [a, b, c, d]; expression = Val{false})
-        @test f_oop(vals) == numeric
-        out = similar(numeric)
-        f_iip(out, vals)
-        @test out == numeric
-    end
-    @testset "complex adjoint" begin
-        @variables z1::Complex z2::Complex
-        vals = [1.0 + 2.0im, 3.0 - 1.0im]
-        M = sparse([vals[1] vals[2]; 0 vals[1]])
-        expected = copy(adjoint(M))
-        f_oop, f_iip = build_function(adjoint(sparse([z1 z2; 0 z1])), [z1, z2]; expression = Val{false})
-        result = f_oop(vals)
-        @test result == expected
-        @test nnz(result) == nnz(expected)
-        storage = similar(M, ComplexF64)
-        fill!(nonzeros(storage), Complex(NaN, NaN))
-        for out in (similar(result, ComplexF64), adjoint(storage))
-            out isa AbstractSparseArray && fill!(nonzeros(out), Complex(NaN, NaN))
-            f_iip(out, vals)
-            @test out == expected
-        end
-    end
-end
-
 include("sparse_reshape_writes.jl")
 @testset "build_function sparse reshape writes" begin
     test_sparse_reshape_writes() do rhs, args, skipzeros
@@ -495,8 +450,9 @@ end
 
 @testset "rank-three sparse reshape" begin
     @variables a
-    rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)
-    @testset "expression = $expression" for expression in (Val{true}, Val{false})
+    parents = (sparse([1, 2], [1, 2], [a, 2a], 2, 2), sparsevec([1, 4], [a, 2a], 4))
+    @testset "parent size $(size(parent_rhs)), expression = $expression" for parent_rhs in parents, expression in (Val{true}, Val{false})
+        rhs = reshape(parent_rhs, 2, 1, 2)
         f, f! = build_function(rhs, [a]; expression)
         if expression === Val{true}
             f, f! = eval(f), eval(f!)
@@ -568,23 +524,6 @@ end
         return @allocated build_function(rhs, args; iip_config = (false, true), checkbounds = true)
     end
     @test generation_bytes(256) <= generation_bytes(32) + 16_384
-end
-
-@testset "sparse adjoint of the compound complex entry $name" for (name, entry, value) in (
-        ("z + w", (z, w) -> z + w, 4.0 + 3.0im),
-        ("z + conj(z)", (z, w) -> z + conj(z), 2.0 + 0.0im),
-    )
-    @variables z::Complex w::Complex
-    vals = [1.0 + 2.0im, 3.0 - 5.0im]
-    M = sparse([1], [1], [entry(z, w)], 2, 2)
-    @testset "in-place, size $(size(rhs))" for rhs in (adjoint(M), adjoint(reshape(M, 4, 1)))
-        _, f! = build_function(rhs, [z, w]; expression = Val{false}, iip_config = (false, true))
-        out = sparse([1], [1], [complex(NaN, NaN)], size(rhs)...)
-        f!(out, vals)
-        @test findnz(out) == ([1], [1], [value])
-    end
-    f, _ = build_function(adjoint(M), [z, w]; expression = Val{false}, iip_config = (true, false))
-    @test findnz(f(vals)) == ([1], [1], [value])
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin

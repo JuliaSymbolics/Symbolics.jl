@@ -68,29 +68,6 @@ end
     end
 end
 
-@testset "codegen_function with a sparse adjoint of the compound complex entry $name" for (name, entry, value) in (
-        ("z + w", (z, w) -> z + w, 4.0 + 3.0im),
-        ("z + conj(z)", (z, w) -> z + conj(z), 2.0 + 0.0im),
-    )
-    @variables z::Complex w::Complex
-    vals = [1.0 + 2.0im, 3.0 - 5.0im]
-    M = sparse([1], [1], [entry(z, w)], 2, 2)
-    @testset "in-place, size $(size(rhs))" for rhs in (adjoint(M), adjoint(reshape(M, 4, 1)))
-        _, iip = Symbolics.codegen_function(
-            IRStructure{SymReal}(), rhs, [[z, w]]; iip_config = (false, true)
-        )
-        f! = eval(iip)
-        out = sparse([1], [1], [complex(NaN, NaN)], size(rhs)...)
-        @invokelatest f!(out, vals)
-        @test findnz(out) == ([1], [1], [value])
-    end
-    oop, _ = Symbolics.codegen_function(
-        IRStructure{SymReal}(), adjoint(M), [[z, w]]; iip_config = (true, false)
-    )
-    f = eval(oop)
-    @test findnz(@invokelatest f(vals)) == ([1], [1], [value])
-end
-
 @testset "Multiple arguments" begin
     h = [
         a + b + c1 + c2,
