@@ -295,8 +295,13 @@ end
 _series_has_var(expr, x) = SymbolicUtils.query(isequal(unwrap(x)), unwrap(expr))
 
 _nseries(expr, x, order::Integer) = _nseries(expr, x, Rational{Int}(order))
+_drop_exact_zeros!(s; leading_only = true) = s
 
 function _nseries(expr, x, order::Rational{Int})
+    return _drop_exact_zeros!(_nseries_impl(expr, x, order))
+end
+
+function _nseries_impl(expr, x, order::Rational{Int})
     u = unwrap(expr)
     ux = unwrap(x)
 
@@ -395,7 +400,11 @@ function _lead_exp(expr, x; start = 4//1, cap = 256//1, exact = false)
     u = unwrap(expr)
     ux = unwrap(x)
     isequal(u, ux) && return 1//1
-    _series_has_var(u, ux) || return 0//1
+    if !_series_has_var(u, ux)
+        _exact_sign(u) === 0 || return 0//1
+        exact && throw(ArgumentError(lazy"$expr is identically zero"))
+        return Rational{Int}(cap)
+    end
     if SymbolicUtils.ismul(u)
         return sum(_lead_exp(a, x; start, cap, exact) for a in arguments(u))
     elseif SymbolicUtils.isdiv(u)
@@ -829,11 +838,17 @@ end
 """
     _certified_sign(c)
 
-The sign (`-1`, `0` or `1`) of the constant `c` when it follows exactly from its structure
-(numbers, multiples of `π`, and products, quotients, sums of terms of one sign, roots,
-powers and `exp` of such values), else `nothing`. No floating-point evaluation is used.
+The sign (`-1`, `0` or `1`) of the constant `c` when it follows from its structure
+or an exact calculation in the Nemo extension, else `nothing`.
 """
 function _certified_sign(c)
+    s = _structural_sign(c)
+    return s === nothing ? _exact_sign(unwrap_const(unwrap(c))) : s
+end
+
+_exact_sign(c) = nothing
+
+function _structural_sign(c)
     u = unwrap_const(unwrap(c))
     u isa Real && return u > 0 ? 1 : u < 0 ? -1 : iszero(u) ? 0 : nothing
     k = _pi_multiple(u)
@@ -843,10 +858,10 @@ function _certified_sign(c)
     if op === exp
         return 1
     elseif op === sqrt || op === cbrt
-        sa = _certified_sign(only(args))
+        sa = _structural_sign(only(args))
         return op === sqrt && sa == -1 ? nothing : sa
     end
-    ss = map(_certified_sign, args)
+    ss = map(_structural_sign, args)
     any(isnothing, ss) && return nothing
     if op === *
         return prod(ss)
@@ -948,7 +963,7 @@ function expand_series(expr, x, order; x0 = 0)
     if !iszero(x0)
         e = substitute_in_deriv(e, xu => xu + unwrap(x0))
     end
-    s = _nseries(e, x, Rational{Int}(order))
+    s = _drop_exact_zeros!(_nseries(e, x, Rational{Int}(order)); leading_only = false)
     return TruncatedSeries(s.coeffs, s.order, xu, unwrap_const(unwrap(x0)))
 end
 

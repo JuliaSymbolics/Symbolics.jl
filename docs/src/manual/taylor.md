@@ -21,6 +21,9 @@ truncated expansion of an expression, automatically selecting:
 
 Coefficients are kept **exact**, including irrational ones (`sqrt(2)`, `sin(1)`, `exp(1)`
 are preserved symbolically rather than approximated as floating-point numbers).
+When Nemo is loaded, `expand_series` can use exact arithmetic to determine the sign or
+vanishing of coefficients built from integers, rationals, `π`, and supported elementary
+functions.
 
 ```@docs
 expand_series

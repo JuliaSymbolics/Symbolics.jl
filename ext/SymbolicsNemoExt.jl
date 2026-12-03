@@ -60,6 +60,62 @@ function Symbolics.factor_use_nemo(poly::Num)
     return sym_unit, sym_factors
 end
 
+function Symbolics._exact_sign(c::Symbolics.SymbolicT)
+    Symbolics.iscall(c) || return nothing
+    try
+        a = _calcium_constant(Nemo.CalciumField(), c)
+        (a === nothing || !isreal(a)) && return nothing
+        iszero(a) && return 0
+        return isless(a, zero(a)) ? -1 : 1
+    catch err
+        # Calcium signals undecidable predicates and non-numeric results with exceptions.
+        err isa Union{ErrorException, DomainError} || rethrow()
+        return nothing
+    end
+end
+
+function Symbolics._drop_exact_zeros!(s::Symbolics.TruncatedSeries; leading_only = true)
+    if !leading_only
+        filter!(p -> Symbolics._exact_sign(last(p)) !== 0, s.coeffs)
+        return s
+    end
+    while !isempty(s)
+        e = Symbolics._series_valuation(s)
+        Symbolics._exact_sign(s.coeffs[e]) === 0 || break
+        delete!(s.coeffs, e)
+    end
+    return s
+end
+
+function _calcium_constant(C, expr)
+    u = Symbolics.unwrap_const(Symbolics.unwrap(expr))
+    u === π && return Nemo.const_pi(C)
+    u isa Int && return C(u)
+    u isa Integer && return C(Nemo.ZZ(u))
+    u isa Rational && return isfinite(u) ? C(Nemo.QQ(u)) : nothing
+    u isa Symbolics.SymbolicT && Symbolics.iscall(u) || return nothing
+
+    op, args = Symbolics.operation(u), Symbolics.arguments(u)
+    nargs = length(args)
+    if op in (+, *)
+        nargs >= 1 || return nothing
+    elseif op === (-)
+        nargs in (1, 2) || return nothing
+    elseif op in (/, ^)
+        nargs == 2 || return nothing
+    elseif op in (identity, exp, log, sqrt, sin, cos, tan, atan, asin, acos)
+        nargs == 1 || return nothing
+    else
+        return nothing
+    end
+
+    vals = map(a -> _calcium_constant(C, a), args)
+    any(isnothing, vals) && return nothing
+    op in (+, *) && return foldl(op, vals)
+    r = op === (/) ? (//)(vals...) : op(vals...)
+    return op in (log, sqrt, ^, asin, acos) && !isreal(r) ? nothing : r
+end
+
 # Helps with precompilation time
 # PrecompileTools.@setup_workload begin
 #     @variables a b c x y z
