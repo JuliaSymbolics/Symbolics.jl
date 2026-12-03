@@ -1695,7 +1695,7 @@ with a `Grad` over different variables, or in a different order, does not produc
 See [`Grad`](@ref) for the meaning of `E`, the `check` keyword and the
 interaction with [`expand_derivatives`](@ref).
 """
-struct Laplacian{E} <: Function
+struct Laplacian{E}
     grad::Grad{E}
     div::Divergence{E}
 
