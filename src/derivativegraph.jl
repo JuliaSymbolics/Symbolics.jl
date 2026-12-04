@@ -55,13 +55,14 @@ Postorder numbers refer to the indices of nodes in the graph, where the lowest n
 struct DerivativeGraph{T <: Integer}
     symbols::Vector{SymbolicT} # postorder number -> symbolic expression
     definitions::IdDict{SymbolicT, T} # symbolic expression -> postorder number
+    resolved_differentials::Dict{SymbolicT, SymbolicT}
     roots::Vector{SymbolicT} # root index -> root symbolic expression
     vars::Vector{SymbolicT} # variable index -> variable symbolic expression
     varset::Set{SymbolicT} # for fast checking if an expression is a variable
     var_idx_to_postorder::Dict{Int, T}
     postorder_to_var_idx::Dict{T, T}
     root_idx_to_postorder::Dict{Int, T}
-    postorder_to_root_idx::Dict{T, T}
+    postorder_to_root_idxs::Dict{T, Vector{Int}}
     parent_edges::Dict{T, Vector{Edge{T}}} # node -> parent edges
     child_edges::Dict{T, Vector{Edge{T}}} # node -> child edges
     dirty_roots::BitVector # roots touched by factoring a subgraph that need to have doms/pdoms recomputed
@@ -85,13 +86,14 @@ function DerivativeGraph(roots::AbstractVector{SymbolicT}, vars::AbstractVector{
     dg = DerivativeGraph{idx_type}(
         SymbolicT[],
         IdDict{SymbolicT, idx_type}(),
+        Dict{SymbolicT, SymbolicT}(),
         roots,
         vars,
         Set(vars),
         Dict{Int, idx_type}(),
         Dict{idx_type, idx_type}(),
         Dict{Int, idx_type}(),
-        Dict{idx_type, idx_type}(),
+        Dict{idx_type, Vector{Int}}(),
         Dict{idx_type, Vector{Edge{idx_type}}}(),
         Dict{idx_type, Vector{Edge{idx_type}}}(),
         trues(length(roots)),
@@ -212,9 +214,8 @@ function reachable_roots(dg::DerivativeGraph{T}, node::T) where {T}
         roots_mask .|= reachable_roots(edge)
     end
 
-    if haskey(dg.postorder_to_root_idx, node)
-        roots_mask[dg.postorder_to_root_idx[node]] = 1
-    end
+    root_idxs = get(dg.postorder_to_root_idxs, node, nothing)
+    root_idxs !== nothing && (roots_mask[root_idxs] .= true)
 
     return roots_mask
 end
@@ -324,13 +325,12 @@ function _expand_array_term(ex)
     end
 end
 
-# called in `DerivativeGraph` constructor to recursively iterate through the graph to fill out edges + reachabilities
 function populate_dergraph!(dg::DerivativeGraph)
     for (root_idx, root) in enumerate(dg.roots)
         post_idx = _populate_dispatch(dg, root, root_idx)
         isnothing(post_idx) && continue
         dg.root_idx_to_postorder[root_idx] = post_idx
-        dg.postorder_to_root_idx[post_idx] = root_idx
+        push!(get!(Vector{Int}, dg.postorder_to_root_idxs, post_idx), root_idx)
     end
     return
 end
@@ -427,6 +427,7 @@ function _populate_differential!(dg::DerivativeGraph{T}, expr::SymbolicT, root_i
     is_var = expr in dg.varset
     expanded = expand_derivatives(expr)
     if !isequal(expanded, expr)
+        dg.resolved_differentials[expr] = expanded
         expanded_post = _populate_dispatch(dg, expanded, root_idx)
         if !isnothing(expanded_post)
             is_var && return _populate_var_alias!(dg, expr, expanded_post, root_idx)
@@ -1058,8 +1059,8 @@ function bypass_mask(dg::DerivativeGraph{T}, sub::FactorableSubgraph{T, PostDomi
         node = pop!(stack)
         (node == sub.top_vertex || seen[node]) && continue
         seen[node] = true
-        root_idx = get(dg.postorder_to_root_idx, node, nothing)
-        root_idx !== nothing && (reach[root_idx] = true)
+        root_idxs = get(dg.postorder_to_root_idxs, node, nothing)
+        root_idxs !== nothing && (reach[root_idxs] .= true)
         for parent_edge in parent_edges(dg, node)
             push!(stack, parent_edge.top_vertex)
         end
@@ -1273,7 +1274,7 @@ function factor_subgraphs!(dg::DerivativeGraph{T}) where {T}
 end
 
 # evaluate the derivative of root w.r.t. var using a fully factored DerivativeGraph
-function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Vector{Dict{Edge{T}, SymbolicT}}) where {T}
+function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Vector{Dict{Tuple{Int, Edge{T}}, SymbolicT}}) where {T}
     haskey(dg.root_idx_to_postorder, root) || return COMMON_ZERO
     haskey(dg.var_idx_to_postorder, var) || return COMMON_ZERO
     root_postorder = dg.root_idx_to_postorder[root]
@@ -1291,17 +1292,11 @@ function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cach
     return isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)
 end
 
-function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Vector{Dict{Edge{T}, SymbolicT}}) where {T}
+function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Vector{Dict{Tuple{Int, Edge{T}}, SymbolicT}}) where {T}
     edge.bott_vertex == dg.var_idx_to_postorder[var] && return edge.edge_value # reached var
-    # `cache[var]` is keyed by edge only, not (root, edge): an edge reachable
-    # from several roots computes its downward path-sum once and shares it.
-    # That is sound because factoring only ever partitions an edge's
-    # root/var *coverage* — split copies keep the original `edge_value` and
-    # endpoints, and collapsed subgraph edges carry exactly the sum of the
-    # path products they replace — so for a given `var`, every root in
-    # `reachable_roots(edge)` sees the same path-product sum below it, even if
-    # the edge objects differ per root.
-    haskey(cache[var], edge) && return cache[var][edge]
+    # Factoring can retain downstream edges for only a subset of the current edge's roots.
+    key = (Int(root), edge)
+    haskey(cache[var], key) && return cache[var][key]
 
     terms = SymbolicT[]
     for e in dg.child_edges[edge.bott_vertex]
@@ -1309,7 +1304,7 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
     result = (isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)) * edge.edge_value
-    cache[var][edge] = result
+    cache[var][key] = result
 
     return result
 end
@@ -1473,7 +1468,7 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
 
     result = Matrix{SymbolicT}(undef, length(unique_roots), length(unique_vars))
     idx_type = keytype(dg.child_edges)
-    cache = [Dict{Edge{idx_type}, SymbolicT}() for _ in eachindex(unique_vars)]
+    cache = [Dict{Tuple{Int, Edge{idx_type}}, SymbolicT}() for _ in eachindex(unique_vars)]
 
     has_ifelse = any(dg.symbols) do s
         iscall(s) || return false
@@ -1485,6 +1480,21 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
         for var in eachindex(unique_vars)
             r = evaluate_path(dg, root, var, cache)
             result[root, var] = has_ifelse ? _fold_ifelse_guards(r) : r
+        end
+    end
+
+    if !isempty(dg.resolved_differentials)
+        substitute_primals = SymbolicUtils.Substituter{false}(dg.resolved_differentials)
+        for (var, target) in enumerate(unique_vars)
+            substitute_column = substitute_primals
+            if iscall(target)
+                rules = copy(dg.resolved_differentials)
+                # The identity rule also stops substitution inside a compound target.
+                rules[target] = target
+                substitute_column = SymbolicUtils.Substituter{false}(rules)
+            end
+            column = view(result, :, var)
+            map!(substitute_column, column, column)
         end
     end
     simplify && (result = SymbolicUtils.simplify.(result))
