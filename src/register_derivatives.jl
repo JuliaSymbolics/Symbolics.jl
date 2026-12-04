@@ -125,6 +125,8 @@ end
 
 # Fallback
 @register_derivative (f::Any)(args...) I nothing
+@register_derivative exact_complex(r, i) 1 COMMON_ONE
+@register_derivative exact_complex(r, i) 2 Const{VartypeT}(im)
 
 """
     SymbolicCallable{T}
