@@ -2,6 +2,17 @@ using Symbolics
 
 const SAFE_ALTERNATIVES = Dict(log => slog, sqrt => ssqrt, cbrt => scbrt)
 
+# Inverse trig ops kept unevaluated for real arguments, so that exact inputs stay exact.
+# Other inverses (e.g. acosbypi → acos(x)/π) expand into differentiable expressions.
+const EXACT_INV_TRIG = (asin, acos, atan, NaNMath.asin, NaNMath.acos)
+
+function apply_isolate_inverse(invop, sol)
+    if symtype(unwrap(sol)) <: Real && any(isequal(invop, o) for o in EXACT_INV_TRIG)
+        return Symbolics.term(invop, sol; type = Real)
+    end
+    return invop(sol)
+end
+
 function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, periodic_roots = true)
     rhs = Vector{Any}([0])
     original_lhs = deepcopy(lhs)
@@ -134,14 +145,14 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
             if is_periodic(oper) && periodic_roots
                 new_var = gensym()
                 new_var = (@variables $new_var)[1]
-                period = fundamental_period(oper)
+                period = isolation_period(oper)
                 rhs = map(
-                    sol -> invop(sol) +
+                    sol -> apply_isolate_inverse(invop, sol) +
                            *(period, new_var),
                     rhs)
                 @info string(new_var) * " ϵ" * " Ζ"
             else
-                rhs = map(sol -> invop(sol), rhs)
+                rhs = map(sol -> apply_isolate_inverse(invop, sol), rhs)
             end
         end
 

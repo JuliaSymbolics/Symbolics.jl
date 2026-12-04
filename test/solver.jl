@@ -738,6 +738,7 @@ using LambertW
     root = Symbolics.ssubs(root, Dict(var=>0))
     @test correctAns([root],[asin(1.0/3.0)-3.0])
 
+    # Still broken: composed sin+cos goes through attract_trig, not isolate.
     @test_broken correctAns(symbolic_solve(sin(x+2//5)+cos(x+2//5)~1//2 , x, warns=false), [acos(0.5/sqrt(2.0))+pi/4.0-(2.0/5.0)])
 
     #product
@@ -749,6 +750,180 @@ end
     @test x isa Real && isnan(x)
     x = fn(NaN + NaN * im)
     @test x isa Complex && isnan(x)
+end
+
+function has_no_float_literals(expr)
+    expr = Symbolics.unwrap(expr)
+    expr isa AbstractFloat && return false
+    if expr isa Complex
+        ((real(expr) isa AbstractFloat) || (imag(expr) isa AbstractFloat)) && return false
+    end
+    if SymbolicUtils.iscall(expr)
+        return all(has_no_float_literals, SymbolicUtils.arguments(expr))
+    end
+    v = value(expr)
+    v isa AbstractFloat && return false
+    if v isa Complex
+        ((real(v) isa AbstractFloat) || (imag(v) isa AbstractFloat)) && return false
+    end
+    return true
+end
+
+# The single solution family of `f(x) ~ v`, evaluated at integer values of its parameter.
+function solution_family(f, v, x)
+    sol = only(symbolic_solve(f(x) ~ v, x, warns = false))
+    n = only(filter(!isequal(Symbolics.unwrap(x)), Symbolics.get_variables(sol)))
+    return sol, k -> Symbolics.symbolic_to_float(Symbolics.substitute(sol, Dict(n => k)))
+end
+
+function inverse_arguments(sol, finv)
+    found = Any[]
+    SymbolicUtils.query(Symbolics.unwrap(sol)) do node
+        SymbolicUtils.iscall(node) && operation(node) === finv &&
+            push!(found, value(only(arguments(node))))
+        false
+    end
+    return found
+end
+
+function check_exact_periodic_solve(f, finv, v, principal, period, x)
+    sol, at = solution_family(f, v, x)
+    @test has_no_float_literals(sol)
+    @test isempty(inverse_arguments(sol, finv))
+    @test isapprox(at(0), principal; atol = 4eps(float(pi)))
+    @test isapprox(at(1) - at(0), period; atol = 4eps(period))
+    return
+end
+
+function check_preserved_inverse(f, finv, v, period, x)
+    sol, at = solution_family(f, v, x)
+    @test isequal(inverse_arguments(sol, finv), Any[v])
+    @test at(0) == finv(v)
+    @test isapprox(at(1) - at(0), period; atol = 4eps(period))
+    return
+end
+
+@testset "Exact transcendental solve (#1842)" begin
+    r2, r3 = Symbolics.ssqrt(2), Symbolics.ssqrt(3)
+    s2, s3 = Symbolics.term(sqrt, 2), Symbolics.term(sqrt, 3)
+
+    @testset "canonical sin values" begin
+        @variables x
+        for (v, angle) in (
+                (0, 0.0), (1 // 2, pi / 6), (-1 // 2, -pi / 6), (0.5, pi / 6),
+                (1, pi / 2), (-1, -pi / 2),
+                (r2 / 2, pi / 4), (-r2 / 2, -pi / 4), (r3 / 2, pi / 3), (-r3 / 2, -pi / 3),
+                (s2 / 2, pi / 4), (-s2 / 2, -pi / 4), (s3 / 2, pi / 3), (1 / s2, pi / 4),
+                (Float32(sqrt(2) / 2), pi / 4),
+            )
+            check_exact_periodic_solve(sin, asin, v, angle, 2pi, x)
+        end
+    end
+
+    @testset "canonical cos values" begin
+        @variables x
+        for (v, angle) in (
+                (0, pi / 2), (1 // 2, pi / 3), (-1 // 2, 2pi / 3), (1, 0.0), (-1, 1pi),
+                (r2 / 2, pi / 4), (-r2 / 2, 3pi / 4), (r3 / 2, pi / 6), (-r3 / 2, 5pi / 6),
+                (s2 / 2, pi / 4), (-s2 / 2, 3pi / 4), (-s3 / 2, 5pi / 6),
+            )
+            check_exact_periodic_solve(cos, acos, v, angle, 2pi, x)
+        end
+    end
+
+    @testset "canonical tan values" begin
+        @variables x
+        for (v, angle) in (
+                (0, 0.0), (1, pi / 4), (-1, -pi / 4),
+                (1 / r3, pi / 6), (-1 / r3, -pi / 6), (r3 / 3, pi / 6),
+                (r3, pi / 3), (-r3, -pi / 3),
+                (1 / s3, pi / 6), (-1 / s3, -pi / 6), (s3 / 3, pi / 6), (s3, pi / 3),
+            )
+            check_exact_periodic_solve(tan, atan, v, angle, 1pi, x)
+        end
+    end
+
+    @testset "powers of trig functions give both canonical families" begin
+        @variables x
+        for (f, v, angles) in (
+                (sin, 1 // 4, (-pi / 6, pi / 6)), (sin, 3 // 4, (-pi / 3, pi / 3)),
+                (cos, 1 // 4, (pi / 3, 2pi / 3)), (tan, 3, (-pi / 3, pi / 3)),
+                (tan, 1 // 3, (-pi / 6, pi / 6)),
+            )
+            sols = symbolic_solve(f(x)^2 - v, x; warns = false)
+            @test all(has_no_float_literals, sols)
+            principal = map(sols) do sol
+                n = only(filter(!isequal(Symbolics.unwrap(x)), Symbolics.get_variables(sol)))
+                Symbolics.symbolic_to_float(Symbolics.substitute(sol, Dict(n => 0)))
+            end
+            @test sort(principal) ≈ collect(angles)
+        end
+        @test_throws DomainError symbolic_solve(sin(x) - 2, x; warns = false)
+    end
+
+    @testset "non-canonical and near-canonical values keep the inverse" begin
+        @variables x
+        for (f, finv, v, period) in (
+                (cos, acos, 1 // 3, 2pi), (sin, asin, 1 // 7, 2pi), (tan, atan, 2 // 5, 1pi),
+                (cos, acos, 500000001 // 1000000000, 2pi),
+                (cos, acos, -35355339 // 50000000, 2pi),
+                (cos, acos, -0.707f0, 2pi),
+                (sin, asin, 0.5 + 1.0e-9, 2pi),
+                (cos, acos, prevfloat(1.0), 2pi),
+                (tan, atan, 10^9, 1pi),
+            )
+            check_preserved_inverse(f, finv, v, period, x)
+        end
+    end
+
+    @testset "fundamental_period is numeric" begin
+        consume(p::Real) = p
+        @test consume(Symbolics.fundamental_period(cos)) === 2.0 * pi
+        @test consume(Symbolics.fundamental_period(tan)) === 1.0 * pi
+    end
+
+    @testset "complex roots keep their imaginary parts" begin
+        @variables x
+        expected = sort([imag(atan(cispi(2 / 3))), imag(atan(cispi(4 / 3)))])
+        for solve in (ia_solve, symbolic_solve)
+            sols = Symbolics.unwrap.(solve(tan(x)^3 - 1, x; warns = false))
+            complex_sols = filter(s -> SymbolicUtils.symtype(s) <: Complex, sols)
+            @test length(complex_sols) == 2
+            imags = map(complex_sols) do sol
+                n = only(filter(!isequal(Symbolics.unwrap(x)), Symbolics.get_variables(sol)))
+                part = imag(Symbolics.wrap(sol))
+                Symbolics.symbolic_to_float(Symbolics.substitute(part, Dict(n => 0)))
+            end
+            @test sort(imags) ≈ expected
+        end
+    end
+end
+
+@testset "Parameterized algebraic inverses remain differentiable" begin
+    @variables x y
+    # Hand-derived: d/dy (y^2) = 2y, d/dy (y^3) = 3y^2.
+    sol_sqrt = only(symbolic_solve(sqrt(x) ~ y, x; warns = false))
+    @test isequal(sol_sqrt, y^2)
+    @test isequal(Symbolics.derivative(sol_sqrt, y), 2y)
+
+    sol_cbrt = only(symbolic_solve(cbrt(x) ~ y, x; warns = false))
+    @test isequal(sol_cbrt, y^3)
+    @test isequal(Symbolics.derivative(sol_cbrt, y), 3(y^2))
+end
+
+@testset "cospi inverse expands and differentiates" begin
+    @variables x y
+    # Principal root is acos(y)/π; d/dy at y=0 is -1/π (period term independent of y).
+    sol = only(symbolic_solve(cospi(x) ~ y, x; warns = false))
+    contains_acosbypi = SymbolicUtils.query(Symbolics.unwrap(sol)) do n
+        SymbolicUtils.iscall(n) && isequal(operation(n), Symbolics.acosbypi)
+    end
+    @test !contains_acosbypi
+    deriv = Symbolics.derivative(sol, y)
+    @test isapprox(
+        Symbolics.symbolic_to_float(Symbolics.substitute(deriv, Dict(y => 0))),
+        -1 / pi; rtol = 1.0e-14
+    )
 end
 
 @testset "exact_div keeps `//` for numbers and accepts symbolics" begin
