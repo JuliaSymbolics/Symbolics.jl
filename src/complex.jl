@@ -48,9 +48,12 @@ function complex_parts(x)
 end
 
 function SymbolicUtils.unwrap(a::Complex{<:Num})
-    re, img = real(unwrap(real(a))), real(unwrap(imag(a)))
+    return unwrap_complex(unwrap(real(a)), unwrap(imag(a)), complex)
+end
+
+function unwrap_complex(re, img, combine)
     if SymbolicUtils.isconst(re) && SymbolicUtils.isconst(img)
-        return Const{VartypeT}(exact_complex(unwrap_const(re), unwrap_const(img)))
+        return Const{VartypeT}(combine(unwrap_const(re), unwrap_const(img)))
     end
     if iscall(re) && operation(re) === real && iscall(img) && operation(img) === imag && isequal(arguments(re)[1], arguments(img)[1])
         return arguments(re)[1]

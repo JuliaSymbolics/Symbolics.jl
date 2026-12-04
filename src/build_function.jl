@@ -142,23 +142,6 @@ end
 # Scalar output
 
 unwrap_nometa(x) = unwrap(x)
-
-function prepare_codegen_output(output, args)
-    bound = Set{SymbolicT}()
-    for arg in args, elem in (arg isa DestructuredArgs ? arg.elems : (arg,))
-        is_cartesian_call(elem) && push!(bound, elem)
-    end
-    function unwrap_leaf(x)
-        side = unwrap(x)
-        x isa Complex{Num} || return side
-        if is_cartesian_call(side) && !(side in bound)
-            return exact_complex_side(side)
-        end
-        return term(cartesian_output_value, side; type = symtype(side), shape = shape(side))
-    end
-    return _recursive_unwrap(output, unwrap_leaf)
-end
-
 function destructure_arg(arg::Union{AbstractArray, Tuple,NamedTuple}, inbounds, name)
     if !(arg isa Arr)
         DestructuredArgs(map(unwrap_nometa, arg), name, inbounds=inbounds, create_bindings=false)
@@ -176,7 +159,7 @@ const DEFAULT_OUTSYM = Symbol("ˍ₋out")
 
 _tuple_codegen(x::Tuple) = Code.MakeTuple(map(_tuple_codegen, x))
 _tuple_codegen(x::NamedTuple{names}) where {names} = term(NamedTuple{names}, _tuple_codegen(Tuple(x)))
-_tuple_codegen(x::AbstractArray) = _has_tuple(x) || is_cartesian_output(x) ? _make_array(x, typeof(x)) : x
+_tuple_codegen(x::AbstractArray) = _has_tuple(x) ? _make_array(x, typeof(x)) : x
 _tuple_codegen(x) = x
 _has_tuple(x) = x isa Union{Tuple, NamedTuple} || (x isa AbstractArray && any(_has_tuple, x))
 
@@ -200,8 +183,7 @@ function _build_function(target::JuliaTarget, op, args...;
                          cse = false,
                          nanmath = true,
                          kwargs...)
-    dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
-    op = prepare_codegen_output(op, dargs)
+    op = _recursive_unwrap(op)
     op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     if symtype(op) <: AbstractArray
         if wrap_code === nothing
@@ -210,6 +192,7 @@ function _build_function(target::JuliaTarget, op, args...;
         return _build_function(target, wrap(op), args...; conv, expression, expression_module, checkbounds, states, linenumbers, cse, nanmath, wrap_code, kwargs...)
     end
     states.rewrites[:nanmath] = nanmath
+    dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
     fun = Func(dargs, [], op)
     if wrap_code !== nothing
         fun = wrap_code(fun)
@@ -247,8 +230,8 @@ function _build_function(target::JuliaTarget, op::Arr, args...;
                          wrap_code = (identity, identity),
                          iip_config = (true, true),
                          kwargs...)
+    op = _recursive_unwrap(op)
     dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
-    op = prepare_codegen_output(op, dargs)
     states.rewrites[:nanmath] = nanmath
     if iip_config[1]
         oop_expr = wrap_code[1](Func(dargs, [], op))
@@ -313,8 +296,11 @@ end
 toexpr(n::Num, st) = toexpr(value(n), st)
 
 function fill_array_with_zero!(x::AbstractArray)
-    T = eltype(x)
-    T <: Number && fill!(x, zero(T))
+    if eltype(x) <: AbstractArray
+        foreach(fill_array_with_zero!, x)
+    else
+        fill!(x, false)
+    end
     return x
 end
 
@@ -330,7 +316,7 @@ end
                        skipzeros = false,
                        force_SA = false,
                        wrap_code = (nothing, nothing),
-                       fillzeros = false,
+                       fillzeros = skipzeros && !(rhss isa SparseMatrixCSC),
                        states = LazyState(),
                        iip_config = (true, true),
                        parallel=nothing, cse = false, kwargs...)
@@ -345,8 +331,8 @@ _build_function(target::JuliaTarget, rhss, args...;
                 linenumbers = false,
                 headerfun = addheader, outputidxs=nothing,
                 convert_oop = true, force_SA = false,
-                skipzeros = false,
-                fillzeros = false,
+                skipzeros = outputidxs===nothing,
+                fillzeros = skipzeros && !(typeof(rhss)<:SparseMatrixCSC),
                 parallel=nothing, kwargs...)
 ```
 
@@ -392,9 +378,8 @@ Special Keyword Arguments:
   returned array for the OOP version. If provided, it ignores the value of `force_SA`.
 - `skipzeros`: Whether to skip filling zeros in the in-place version if the
   filling function is 0.
-- `fillzeros`: Whether to write structural zeros to the in-place output before
-  evaluating the other assignments. For a destination with numeric element type,
-  this also clears entries outside the assigned output indices. Defaults to `false`.
+- `fillzeros`: Whether to perform `fill(out,0)` before the calculations to ensure
+  safety with `skipzeros`.
 - `iip_config`: A 2-tuple of `Bool`s `(oop, iip)` selecting whether the out-of-place
   and in-place functions are generated. Defaults to `(true, true)`. A variant that
   is turned off is still returned as a stub so that the 2-tuple shape is kept, and
@@ -413,7 +398,7 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
                        force_SA = false,
                        similarto = nothing,
                        wrap_code = (nothing, nothing),
-                       fillzeros = false,
+                       fillzeros = skipzeros && !(rhss isa SparseMatrixCSC),
                        states = LazyState(),
                        iip_config = (true, true),
                        nanmath = true,
@@ -423,11 +408,11 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
     if rhss isa SubArray
         rhss = copy(rhss)
     end
+    rhss = _recursive_unwrap(rhss)
     states.rewrites[:nanmath] = nanmath
     # Bindings introduced by postprocess_fbody are local to the outer function.
     dargs = map((x) -> destructure_arg(x[2], !checkbounds,
                                   Symbol("ˍ₋arg$(x[1])")), enumerate([args...]))
-    rhss = prepare_codegen_output(rhss, dargs)
     i = findfirst(x->x isa DestructuredArgs, dargs)
     if similarto === nothing
         similarto = force_SA ? SArray : i === nothing ? Array : dargs[i].name
@@ -446,14 +431,13 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
 
     if iip
         out = Sym{VartypeT}(DEFAULT_OUTSYM; type = Any, shape = SymbolicUtils.Unknown(-1))
-        should_write = output_filter(skipzeros)
-        body = set_array(parallel, dargs, out, outputidxs, rhss, checkbounds, should_write)
-        if fillzeros
-            clear = Assignment(out, term(fill_array_with_zero!, out; type = Any, shape = shape(out)))
-            zeros = Assignment(out, _set_array(out, outputidxs, rhss, checkbounds, is_codegen_zero, lower_array_zero))
-            body = Let([clear, zeros], body, false)
-        end
-        iip_expr = Func(vcat(out, dargs), [], postprocess_fbody(body))
+        iip_expr = Func(vcat(out, dargs), [], postprocess_fbody(set_array(parallel,
+                                    dargs,
+                                    out,
+                                    outputidxs,
+                                    rhss,
+                                    checkbounds,
+                                    skipzeros)))
         if wrap_code[2] !== nothing
             iip_expr = wrap_code[2](iip_expr)
         end
@@ -507,19 +491,12 @@ function make_array(s::ShardedForm, closed_args, arr, similarto)
     end
     per_task = ceil(Int, length(arr) / s.ncalls)
     slices = collect(Iterators.partition(arr, per_task))
-    preserve_components = any(is_cartesian_output, arr)
     arrays = map(slices) do slice
-        # Keep the evaluated elements intact until the result type is selected across all shards.
-        body = if preserve_components
-            Code.MakeTuple(map(x -> _make_array(x, similarto), Tuple(slice)))
-        else
-            _make_array(slice, similarto)
-        end
-        Func(closed_args, [], body), closed_args
+        Func(closed_args, [], _make_array(slice, similarto)), closed_args
     end
     return SpawnFetch{typeof(s)}(
         first.(arrays), last.(arrays),
-        VcatReshape(size(arr), preserve_components)
+        VcatReshape(size(arr))
     )
 end
 
@@ -532,15 +509,9 @@ end
 
 struct VcatReshape{Dims}
     dims::Dims
-    preserve_components::Bool
 end
 
-function (c::VcatReshape)(xs...)
-    c.preserve_components || return reshape(vcat(xs...), c.dims)
-    values = Iterators.flatten(xs)
-    T = cartesian_array_eltype(values, typejoin(map(eltype, xs)...))
-    return reshape(T[v for v in values], c.dims)
-end
+(c::VcatReshape)(xs...) = reshape(vcat(xs...), c.dims)
 
 function toexpr(p::SpawnFetch{MultithreadedForm}, st)
     args = isnothing(p.args) ?
@@ -636,54 +607,10 @@ function _make_array(rhs::LowerTriangular, similarto)
     return term(LowerTriangular, _make_array(parent(rhs), similarto))
 end
 
-cartesian_output_value(x) = x
-function is_cartesian_output_marker(x)
-    return x isa BasicSymbolic && iscall(x) && operation(x) === cartesian_output_value
-end
-is_cartesian_output(x) = is_exact_complex(x) || is_cartesian_output_marker(x)
-is_cartesian_output(x::Union{AbstractArray, Tuple, NamedTuple}) = any(is_cartesian_output, x)
-is_codegen_zero(x) = _iszero(is_cartesian_output_marker(x) ? only(arguments(x)) : x)
-output_filter(skipzeros) = skipzeros ? !is_codegen_zero : Returns(true)
-
-array_zero(::AbstractArray{T}, literal) where {T} = T <: Number ? zero(T) : literal
-lower_array_zero(out, rhs) = LiteralExpr(:($array_zero($out, $rhs)))
-lower_array_value(_, rhs) = _tuple_codegen(rhs)
-
-const BuiltinCartesianValue = Union{
-    BuiltinComplexComponent, Complex{<:BuiltinComplexComponent},
-}
-
-function preserves_cartesian_components(::Type{T}, x) where {T}
-    converted = try
-        convert(T, x)
-    catch err
-        err isa Union{InexactError, OverflowError} || rethrow()
-        return false
-    end
-    return isequal(real(converted), real(x)) && isequal(imag(converted), imag(x))
-end
-
-function cartesian_array_eltype(values, joined)
-    isconcretetype(joined) && return joined
-    # A custom numeric type may compare values by promoting both operands.
-    all(x -> x isa BuiltinCartesianValue, values) || return joined
-    promoted = mapfoldl(typeof, promote_type, values)
-    isconcretetype(promoted) || return joined
-    return all(x -> preserves_cartesian_components(promoted, x), values) ? promoted : joined
-end
-
-function create_cartesian_array(template, nd, dims, elems...)
-    A = template isa Type ? template : typeof(template)
-    T = cartesian_array_eltype(elems, eltype(elems))
-    return Code.create_array(A, T, nd, dims, elems...)
-end
-
 function _make_array(rhss::AbstractArray, similarto, output_eltype = nothing)
     arr = nzmap(x->_make_array(x, similarto), rhss)
     if _issparse(arr)
         _make_sparse_array(arr, similarto)
-    elseif output_eltype === nothing && is_cartesian_output(rhss)
-        term(create_cartesian_array, similarto, Val(ndims(arr)), Val(size(arr)), arr...; type = Any, shape = shape(arr))
     else
         MakeArray(arr, similarto, output_eltype)
     end
@@ -724,7 +651,7 @@ function recursive_split(leaf_f, s, out, args, outputidxs, xs)
     end
 end
 
-function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkbounds, should_write)
+function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkbounds, skipzeros)
     if rhss isa AbstractSparseArray
         return set_array(s,
                          closed_args,
@@ -732,7 +659,7 @@ function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkboun
                          nothing,
                          rhss.nzval,
                          checkbounds,
-                         should_write)
+                         skipzeros)
     end
 
     outvar = !(out isa Sym) ? gensym("out") : out
@@ -743,7 +670,7 @@ function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkboun
     all_args = [outvar, closed_args...]
     ex = recursive_split(s, outvar, all_args, outputidxs, rhss) do idxs, xs
         Func(all_args, [],
-             _set_array(outvar, idxs, xs, checkbounds, should_write),
+             _set_array(outvar, idxs, xs, checkbounds, skipzeros),
              [])
     end.body
 
@@ -753,17 +680,16 @@ function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkboun
     end)
 end
 
-function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, should_write, lower_value = lower_array_value)
-    values = _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, should_write, lower_value)
-    return Let([Assignment(Symbol("%$out"), values)], out, false)
+function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, skipzeros)
+    Let([Assignment(Symbol("%$out"), _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, skipzeros))], out, false)
 end
 
-function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, should_write, lower_value = lower_array_value)
+function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
     if parent(rhss) !== rhss
         # Sparse parents are written through `out.nzval`. Any other wrapper (e.g.
         # `Transpose`) may index differently from its parent, so densify it.
         if _issparse(rhss)
-            return _set_array(out, outputidxs, parent(rhss), checkbounds, should_write, lower_value)
+            return _set_array(out, outputidxs, parent(rhss), checkbounds, skipzeros)
         end
         rhss = collect(rhss)
     end
@@ -772,18 +698,16 @@ function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, should_wr
     end
     indexes = AtIndex[]
     for (i, outi) in enumerate(outputidxs)
-        rhs = rhss[i]
-        if rhs isa AbstractArray
-            nested = _set_array(LiteralExpr(:($out[$outi])), nothing, rhs, checkbounds, should_write, lower_value)
-            push!(indexes, AtIndex(outi, nested))
-        elseif should_write(rhs)
-            push!(indexes, AtIndex(outi, lower_value(out, rhs)))
+        if !(rhss[i] isa AbstractArray) && !(skipzeros && _iszero(rhss[i]))
+            push!(indexes, AtIndex(outi, _tuple_codegen(rhss[i])))
+        elseif rhss[i] isa AbstractArray
+            push!(indexes, AtIndex(outi, _set_array(LiteralExpr(:($out[$outi])), nothing, rhss[outi], checkbounds, skipzeros)))
         end
     end
     return SetArray(!checkbounds, out, indexes, true)
 end
 
-_set_array(out, outputidxs, rhs, checkbounds, should_write, lower_value = lower_array_value) = rhs
+_set_array(out, outputidxs, rhs, checkbounds, skipzeros) = rhs
 
 
 function vars_to_pairs(name,vs::Union{Tuple, AbstractArray}, symsdict=Dict())

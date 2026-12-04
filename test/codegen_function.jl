@@ -17,60 +17,6 @@ RuntimeGeneratedFunctions.init(@__MODULE__)
 
 ir = IRStructure{SymReal}()
 
-@testset "mixed complex codegen_function outputs" begin
-    @variables x y z
-    complex_vector(::AbstractVector{<:Complex}) = true
-    zeros_output = Any[complex(Num(0), Num(0)), complex(x, y)]
-    for skipzeros in (true, false)
-        _, write_expr = Symbolics.codegen_function(ir, zeros_output, [x, y]; skipzeros)
-        dest = ComplexF64[5 + 6im, 7 + 8im]
-        @invokelatest eval(write_expr)(dest, 1.0, 2.0)
-        @test dest == ComplexF64[skipzeros ? 5 + 6im : 0, 1 + 2im]
-    end
-
-    expr, _ = Symbolics.codegen_function(ir, Any[complex(x, y), x], [x, y])
-    evaluate = eval(expr)
-    result = @invokelatest evaluate(1.0, 2.0)
-    @test result isa Vector{ComplexF64}
-    @test applicable(complex_vector, result)
-    @test result == ComplexF64[1 + 2im, 1]
-    signed_zeros = [complex(-0.0, -0.0), complex(-0.0, 0.0)]
-    @test isequal(@invokelatest(evaluate(-0.0, -0.0)), signed_zeros)
-
-    expr, _ = Symbolics.codegen_function(ir, Any[complex(x, y), z], [x, y, z])
-    large = Int64(2)^53 + 1
-    @test (@invokelatest eval(expr)(1.0, 0.5, large))[2] === large
-end
-
-@testset "wrapped complex outputs" begin
-    @variables x y
-    h = Int64(2)^53 + 1
-    eq = split_complex_equation(complex(Num(h), y), complex(x, Num(0.5))).original
-    sides = Symbolics.wrap.([eq.lhs, eq.rhs])
-    for (s, expected) in zip(sides, (h, h - 1))
-        oop, _ = Symbolics.codegen_function(ir, s, [x, y])
-        result = Base.invokelatest(eval(oop), h - 1, 0.5)
-        @test real(result) == expected
-        @test imag(result) == 0.5
-    end
-    oop, iip = Symbolics.codegen_function(ir, sides, [x, y])
-    result = Base.invokelatest(eval(oop), h - 1, 0.5)
-    dest = Vector{Complex{Real}}(undef, 2)
-    Base.invokelatest(eval(iip), dest, h - 1, 0.5)
-    for output in (result, dest)
-        @test real(output[1]) == h
-        @test real(output[2]) == h - 1
-        @test imag(output[1]) == imag(output[2]) == 0.5
-    end
-    @test real(first(Base.invokelatest(eval(oop), h - 1, 0))) == h
-    u = complex(x, y)
-    payload = Complex{Real}(h, 0.5)
-    identity_fn, _ = Symbolics.codegen_function(ir, u, [u])
-    @test Base.invokelatest(eval(identity_fn), payload) === payload
-    identity_array, _ = Symbolics.codegen_function(ir, [u], [[u, x]])
-    @test only(Base.invokelatest(eval(identity_array), Any[payload, 1])) === payload
-end
-
 @testset "NaNMath" begin
     oop, iip = Symbolics.codegen_function(ir, [sqrt(a), sin(b)], [[a, b]]; nanmath = true, sort_addmul = true)
     oop = eval(oop)

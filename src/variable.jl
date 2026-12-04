@@ -371,48 +371,48 @@ end
 
 function SymbolicIndexingInterface.symbolic_evaluate(ex::Union{Num, Arr, BasicSymbolic, Equation, Inequality}, d::Dict; kwargs...)
     val = fixpoint_sub(ex, d; fold = Val(true), kwargs...)
-    return _recursive_unwrap(val, value)
+    return _recursive_unwrap(val, Val(true))
 end
 
 for T in [LinearAlgebra.UpperTriangular, LinearAlgebra.LowerTriangular]
-    @eval function _recursive_unwrap(val::$T, unwrap_leaf = unwrap)
-        return $T(_recursive_unwrap(collect(val), unwrap_leaf))
+    @eval function _recursive_unwrap(val::$T, ::Val{eval} = Val(false)) where {eval}
+        $T(_recursive_unwrap(collect(val), Val{eval}()))
     end
 end
 
 for T in [LinearAlgebra.Symmetric, LinearAlgebra.Hermitian, LinearAlgebra.Diagonal]
-    @eval function _recursive_unwrap(val::$T, unwrap_leaf = unwrap)
-        return _recursive_unwrap(collect(val), unwrap_leaf)
+    @eval function _recursive_unwrap(val::$T, ::Val{eval} = Val(false)) where {eval}
+        return _recursive_unwrap(collect(val), Val{eval}())
     end
 end
 
-function _recursive_unwrap(val, unwrap_leaf = unwrap)
+function _recursive_unwrap(val, ::Val{eval} = Val(false)) where {eval}
     if symbolic_type(val) == NotSymbolic() && val isa Union{AbstractArray, Tuple}
         if val isa AbstractArray && parent(val) !== val && hasfield(typeof(val), :parent)
-            return Setfield.@set val.parent = _recursive_unwrap(parent(val), unwrap_leaf)
+            return Setfield.@set val.parent = _recursive_unwrap(parent(val), Val{eval}())
         end
-        return _recursive_unwrap.(val, Ref(unwrap_leaf))
+        return _recursive_unwrap.(val, Val{eval}())
     else
-        return unwrap_leaf(val)
+        return eval ? value(val) : unwrap(val)
     end
 end
 
-function _recursive_unwrap(val::NamedTuple, unwrap_leaf = unwrap)
-    return map(v -> _recursive_unwrap(v, unwrap_leaf), val)
+function _recursive_unwrap(val::NamedTuple, ::Val{eval} = Val(false)) where {eval}
+    return map(v -> _recursive_unwrap(v, Val{eval}()), val)
 end
 
-function _recursive_unwrap(val::StaticArraysCore.SizedVector, unwrap_leaf = unwrap)
-    return _recursive_unwrap.(val, Ref(unwrap_leaf))
+function _recursive_unwrap(val::StaticArraysCore.SizedVector, ::Val{eval} = Val(false)) where {eval}
+    return _recursive_unwrap.(val, Val{eval}())
 end
 
-function _recursive_unwrap(val::AbstractSparseArray, unwrap_leaf = unwrap)
+function _recursive_unwrap(val::AbstractSparseArray, ::Val{eval} = Val(false)) where {eval}
     if val isa AbstractSparseVector
         (Is, Vs) = findnz(val)
-        Vs = _recursive_unwrap.(Vs, Ref(unwrap_leaf))
+        Vs = _recursive_unwrap.(Vs, Val{eval}())
         return SparseVector(length(val), Is, Vs)
     else
         (Is, Js, Vs) = findnz(val)
-        Vs = _recursive_unwrap.(Vs, Ref(unwrap_leaf))
+        Vs = _recursive_unwrap.(Vs, Val{eval}())
         return sparse(Is, Js, Vs, size(val)...) 
     end
 end

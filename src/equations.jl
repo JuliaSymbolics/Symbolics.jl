@@ -10,6 +10,13 @@ const NAMESPACE_SEPARATOR = '₊'
 
 hide_lhs(_) = false
 
+unwrap_equation_side(side) = unwrap(side)
+function unwrap_equation_side(side::Complex{Num})
+    r = real(unwrap(real(side)))
+    i = real(unwrap(imag(side)))
+    return unwrap_complex(r, i, exact_complex)
+end
+
 function pack_complex_source(source, meta; type = Number)
     packed = Term{VartypeT}(exact_complex, arguments(source); type, shape = SymbolicUtils.ShapeVecT(), metadata = meta)
     return SymbolicUtils.setmetadata(packed, typeof(exact_complex), source)
@@ -43,7 +50,7 @@ struct Equation
     """The expression on the right-hand side of the equation."""
     rhs::BasicSymbolic{VartypeT}
     function Equation(lhs, rhs)
-        new(unwrap(lhs), unwrap(rhs))
+        return new(unwrap_equation_side(lhs), unwrap_equation_side(rhs))
     end
 end
 function source_side(side::SymbolicT)
@@ -97,8 +104,9 @@ Unlike the plain `Vector{Equation}` returned by a complex [`~`](@ref), a
 `SplitComplexEquation` records that its two equations came from splitting one
 complex equation, so it can be told apart from a user-written pair of real
 equations with `x isa SplitComplexEquation`. `eqs.original` recovers the
-unsplit complex equation. Its Cartesian components retain their values when
-substituted or compiled. The stored equation and an equation using Julia's
+unsplit complex equation. Substitution and scalar compilation of the stored
+`.lhs` and `.rhs` preserve their Cartesian component values. The stored
+equation and an equation using Julia's
 promoting `complex` operation form distinct dictionary keys when their
 operations differ. For packed sides, the source expression used for substitution
 also participates in equation equality and hashing.
@@ -220,7 +228,7 @@ true
 ```
 """
 function split_complex_equation(a::Union{Number, BasicSymbolic, AbstractArray}, b::Union{Number, BasicSymbolic, AbstractArray})
-    a, b = unwrap(a), unwrap(b)
+    a, b = unwrap_equation_side(a), unwrap_equation_side(b)
     if a isa AbstractArray || b isa AbstractArray || isarraysymbolic(a) || isarraysymbolic(b)
         throw(ArgumentError("split_complex_equation requires scalar operands"))
     end

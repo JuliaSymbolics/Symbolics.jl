@@ -286,7 +286,7 @@ Base.promote_rule(::Type{HalfIntegerComponent}, ::Type{Float64}) = Float64
     end
 end
 
-@testset "wrapped Cartesian complex outputs and equation cache keys" begin
+@testset "stored complex equation cache keys" begin
     @variables x y
     h = Int64(2)^53 + 1
     source = Equation(complex(Num(h), y), complex(x, Num(0.5)))
@@ -303,43 +303,6 @@ end
             @test real(cache[stored][2](xv, 0.5)) == xv
         end
     end
-
-    sides = [Symbolics.wrap(stored.lhs), Symbolics.wrap(stored.rhs)]
-    rules = Dict{Any, Real}(unwrap(x) => h - 1, unwrap(y) => 0.5)
-    values = [Symbolics.value(substitute(s, rules; fold = Val(true))) for s in sides]
-    @test real.(values) == [h, h - 1]
-    @test imag.(values) == [0.5, 0.5]
-    @test [compile(side)(h - 1, 0.5) for side in sides] == values
-    oop, iip = build_function(sides, x, y; expression = Val{false})
-    @test oop(h - 1, 0.5) == values
-    dest = Vector{Complex{Real}}(undef, 2)
-    iip(dest, h - 1, 0.5)
-    @test dest == values
-    narrow = Vector{ComplexF64}(undef, 2)
-    iip(narrow, h - 1, 0.5)
-    @test narrow == ComplexF64.(values)
-    for parallel in (Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2))
-        make, _ = build_function(sides, x, y; expression = Val{false}, parallel)
-        @test real(make(h - 1, 0)[1]) == h
-        nested, _ = build_function([[s] for s in sides], x, y; expression = Val{false}, parallel, iip_config = (true, false))
-        @test real(nested(h - 1, 0)[1][1]) == h
-        homogeneous, _ = build_function([complex(x, y), complex(y, x)], x, y; expression = Val{false}, parallel)
-        @test homogeneous(1.0, 2.0) isa Vector{ComplexF64}
-    end
-    named = build_function((sides = sides,), x, y; expression = Val{false})
-    @test real(named(h - 1, 0).sides[1]) == h
-
-    constants = [complex(Num(h), Num(0)), complex(Num(0.5), Num(0.5))]
-    const_output, _ = build_function(constants; expression = Val{false})
-    @test real(first(const_output())) == h
-    native_output, _ = build_function([Equation(1 + 2im, x).lhs, unwrap(x)], x; expression = Val{false})
-    @test native_output(1.0) isa Vector{ComplexF64}
-
-    u = complex(x, y)
-    payload = Complex{Real}(h, 0.5)
-    @test build_function(u, u; expression = Val{false})(payload) === payload
-    ref_output, _ = build_function([u], [u, x]; expression = Val{false})
-    @test only(ref_output(Any[payload, 1])) === payload
 
     typed(T) = Equation(Symbolics.term(complex, unwrap(x), unwrap(y); type = T), 0)
     a, b = typed(ComplexF64), typed(ComplexF32)

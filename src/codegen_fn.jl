@@ -154,9 +154,6 @@ function codegen_function(
         scalarize_single_element_regions, fuse_broadcasts, fuse_unalias,
         fuse_output_eltype, use_literal_pow) = opts
     args = canonicalize_args(args, !checkbounds)
-    if expr isa Complex{Num}
-        expr = prepare_codegen_output(expr, args)
-    end
     rewrites = Dict()
     if nanmath
         rewrites[:nanmath] = true
@@ -234,7 +231,7 @@ function codegen_function(
     rewrites[Code.FUSE_OUTPUT_ELTYPE_KEY] = fuse_output_eltype
     rewrites[Code.USE_LITERAL_POW_KEY] = use_literal_pow
 
-    expr = prepare_codegen_output(expr, args)
+    expr = _recursive_unwrap(expr)
 
     ir, expr = Code.apply_optimization_rules(ir, expr, optimize)
 
@@ -266,7 +263,7 @@ function codegen_function(
                     outputidxs,
                     expr,
                     checkbounds,
-                    output_filter(skipzeros)
+                    skipzeros
                 )
             )
         )
