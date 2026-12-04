@@ -1412,6 +1412,30 @@ function _fold_ifelse_guards(ex)
     end
 end
 
+function _resolve_dstar_primals(expr::SymbolicT, target, expansions, resolved)::SymbolicT
+    iscall(expr) && !isequal(expr, target) || return expr
+    return get!(resolved, expr) do
+        op = operation(expr)
+        if op isa Differential
+            return get!(expansions, expr) do
+                try
+                    return expand_derivatives(expr; throw_no_derivative = true)
+                catch err
+                    err isa DerivativeNotDefinedError || rethrow()
+                    return expr
+                end
+            end
+        end
+
+        args = arguments(expr)
+        new_args = map(args) do arg
+            return _resolve_dstar_primals(arg, target, expansions, resolved)
+        end
+        all(i -> new_args[i] === args[i], eachindex(args)) && return expr
+        return maketerm(SymbolicT, op, new_args, metadata(expr); type = symtype(expr))
+    end
+end
+
 """
 $(SIGNATURES)
 
@@ -1476,25 +1500,16 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
         o === ifelse || o === ifelse_eager || o === ifelse_branching
     end
 
-    for root in eachindex(unique_roots)
-        for var in eachindex(unique_vars)
+    resolved_primals = IdDict{SymbolicT, SymbolicT}()
+    for (var, target) in enumerate(unique_vars)
+        resolved = iscall(target) ? IdDict{SymbolicT, SymbolicT}() : resolved_primals
+        for root in eachindex(unique_roots)
             r = evaluate_path(dg, root, var, cache)
-            result[root, var] = has_ifelse ? _fold_ifelse_guards(r) : r
-        end
-    end
-
-    if !isempty(dg.resolved_differentials)
-        substitute_primals = SymbolicUtils.Substituter{false}(dg.resolved_differentials)
-        for (var, target) in enumerate(unique_vars)
-            substitute_column = substitute_primals
-            if iscall(target)
-                rules = copy(dg.resolved_differentials)
-                # The identity rule also stops substitution inside a compound target.
-                rules[target] = target
-                substitute_column = SymbolicUtils.Substituter{false}(rules)
+            r = has_ifelse ? _fold_ifelse_guards(r) : r
+            if recursive_hasoperator(Differential, r)
+                r = _resolve_dstar_primals(r, target, dg.resolved_differentials, resolved)
             end
-            column = view(result, :, var)
-            map!(substitute_column, column, column)
+            result[root, var] = r
         end
     end
     simplify && (result = SymbolicUtils.simplify.(result))

@@ -567,6 +567,32 @@ end
     end
 end
 
+@testset "Differentials in conditional guards" begin
+    @variables x y f(..)
+    e = Differential(x)(x^2)
+    opaque = Differential(x)(f(x))
+    unknown = Differential(x)(unregistered_fn(x^2))
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        r = op(e > 0, y, 2y)
+        sensitivities = (
+            dstar_derivative(r, y),
+            dstar_jacobian([r], [x, y])[1, 2],
+            dstar_jacobian([r, e], [x, y])[1, 2],
+            dstar_jacobian([e, r], [x, y])[2, 2],
+        )
+        for sensitivity in sensitivities
+            f_y = build_function(sensitivity, x; expression = Val{false})
+            @test f_y(3) == 1
+            @test f_y(-2) == 2
+        end
+
+        target = e^2
+        @test isequal(dstar_derivative(op(target > 1, target, 0), target), op(target > 1, 1, 0))
+        @test isequal(dstar_derivative(op(e + opaque > 0, y, 0), y), op(2x + opaque > 0, 1, 0))
+        @test isequal(dstar_derivative(op(unknown > 0, y, 0), y), op(unknown > 0, 1, 0))
+    end
+end
+
 @testset "requested expressions that expand" begin
     @variables x y v[1:2] a f(..)
     n = norm(v)
