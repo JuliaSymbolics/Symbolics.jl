@@ -6,6 +6,10 @@ using SparseArrays
 using LinearAlgebra
 using RuntimeGeneratedFunctions
 
+if VERSION >= v"1.11"
+    @test Base.ispublic(Symbolics, :FunctionUnimplementedError)
+end
+
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 @variables a b c1 c2 c3 d e g
