@@ -13,9 +13,11 @@ function Base.showerror(io::IO, err::FunctionUnimplementedError)
 end
 
 function get_unimplemented_fn(nargs, type)
-    expr = :(function unimplemented()
-        throw($FunctionUnimplementedError($type))
-     end)
+    expr = :(
+        function ()
+            throw($FunctionUnimplementedError($type))
+        end
+    )
 
     for i in 1:nargs
         push!(expr.args[1].args, Symbol(:x, i))
