@@ -1344,6 +1344,42 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
+# For symbolic leaf queries, `D(arg)` is query-free if `D.x` is outside the queries
+# and `arg` is affine in them with numeric coefficients.
+function _is_constant_differential(e, queries)
+    is_derivative(e) || return false
+    D = operation(e)
+    isinteger(D.order) || return false
+    haskey(queries, D.x) && return false
+    return _is_affine_numeric(only(arguments(e)), queries)
+end
+
+function _is_query_free(e, queries)
+    haskey(queries, e) && return false
+    iscall(e) || return true
+    is_derivative(e) && return _is_constant_differential(e, queries)
+    # A registered derivative can depend on coefficients stored in the callable.
+    op = operation(e)
+    any(f -> op === f, (+, -, *, /, ^)) || return false
+    return all(a -> _is_query_free(a, queries), arguments(e))
+end
+
+function _is_affine_numeric(e, queries)
+    (haskey(queries, e) || _is_query_free(e, queries)) && return true
+    iscall(e) || return false
+    op = operation(e)
+    args = arguments(e)
+    op === (+) && return all(a -> _is_affine_numeric(a, queries), args)
+    if op === (*)
+        nonnumeric = filter(a -> !(unwrap_const(a) isa Number), args)
+        return length(nonnumeric) == 1 && _is_affine_numeric(only(nonnumeric), queries)
+    end
+    if op === (/) && unwrap_const(args[2]) isa Number
+        return _is_affine_numeric(args[1], queries)
+    end
+    return false
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1379,7 +1415,11 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
         ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
+    prune_differentials = all(issym, u)
+    substitute_leaves(x) = get(dict, x) do
+        prune_differentials && _is_constant_differential(x, dict) ? _scalar : x
+    end
+    f = Rewriters.Prewalk(substitute_leaves; maketerm = basic_mkterm)(expr)
     lp = unwrap_const(linearity_propagator(f))
     S = _sparse(lp, length(u))
     S = full ? S : tril(S)
