@@ -347,19 +347,62 @@ end
             isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
         end
     )
-    code = build_function([substitute(root, Dict(a => p - q))], p, q; target = Symbolics.CTarget())
-    driver = """
-    #include <stdio.h>
-    int main(void) {
-        double r;
-        diffeqf(&r, 1000003.0, 1000000.0);
-        printf("%.17g\\n", r);
-        return 0;
-    }
-    """
-    with_compiled_c(code, driver) do executable
-        r = parse(Float64, readchomp(`$executable`))
-        @test abs(r^3 + 3r + 1) <= 32eps(Float64) * (abs(r)^3 + 3abs(r) + 1)
+    @testset "$coefficient" for (coefficient, inputs, A) in (
+            (p - q, (1000003.0, 1000000.0), 3.0),
+            (p^q, (2.0, 3.0), 8.0),
+            ((1 + p)^q, (1.0, 3.0), 8.0),
+            (p^sin(q), (8.0, π / 2), 8.0),
+        )
+        code = build_function([substitute(root, Dict(a => coefficient))], p, q; target = Symbolics.CTarget())
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            diffeqf(&r, $(join(inputs, ", ")));
+            printf("%.17g\\n", r);
+            return 0;
+        }
+        """
+        with_compiled_c(code, driver) do executable
+            r = parse(Float64, readchomp(`$executable`))
+            @test abs(r^3 + A * r + 1) <= 32eps(Float64) * (abs(r)^3 + A * abs(r) + 1)
+        end
+    end
+end
+
+@testset "CTarget Cardano zero discriminant" begin
+    @variables x a b c d
+    @testset "$polynomial" for (polynomial, parameters, sample, cases) in (
+            (
+                a * x^3 + b * x^2 + c * x + d, (a, b, c, d), (2, 1, 3, 2),
+                (((3.0, -12.0, -33.0, -18.0), 6.0),),
+            ),
+            (
+                x^3 + b * x^2 + c * x + d, (b, c, d), (1, 3, 2),
+                (((2.0, -15.0, -36.0), 4.0), ((5.0, 8.0, 4.0), -1.0)),
+            ),
+        )
+        root = only(
+            filter(symbolic_solve(polynomial, x)) do r
+                isreal(eval(Symbolics.toexpr(substitute(r, Dict(parameters .=> sample)))))
+            end
+        )
+        code = build_function([root], parameters...; target = Symbolics.CTarget())
+        calls = join(["diffeqf(&r, $(join(inputs, ", "))); printf(\"%.17g\\n\", r);" for (inputs, _) in cases], "\n")
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            $calls
+            return 0;
+        }
+        """
+        with_compiled_c(code, driver) do executable
+            actual = parse.(Float64, split(readchomp(`$executable`)))
+            for (r, (_, expected)) in zip(actual, cases)
+                @test isfinite(r) && isapprox(r, expected; rtol = sqrt(eps(Float64)))
+            end
+        end
     end
 end
 

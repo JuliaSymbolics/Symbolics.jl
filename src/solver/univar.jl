@@ -58,6 +58,10 @@ function get_roots_deg3(expression, x)
     else
         # Independent principal cube roots break `S * T == -Q` for complex values,
         # including complex values substituted for symbolic coefficients later.
+        if isequal(a, 1) && !isequal(b, 0)
+            # The monic discriminant needs the individual coefficient expressions after substitution.
+            R = term(cardano_monic_r, b, c, d; type = symtype(R))
+        end
         S = term(cardano_cbrt, Q, R, 1)
         T = term(cardano_cbrt, Q, R, 2)
         y = term(cardano_root, Q, R)

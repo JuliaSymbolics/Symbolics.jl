@@ -754,7 +754,13 @@ function numbered_expr(
         end
     end
     if iscall(O)
-        O = rewrite_call(O)
+        rewritten = rewrite_call(O)
+        if rewritten !== O
+            return numbered_expr(
+                rewritten, varnumbercache, args...; offset = offset, lhsname = lhsname,
+                rhsnames = rhsnames, varordering = varordering, states = states, rewrite_call = rewrite_call
+            )
+        end
         op = operation(O)
         if op === getindex
             args = arguments(O)
@@ -797,21 +803,34 @@ numbered_expr(c::Num,args...;kwargs...) = error("Num found")
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
 
-# `^` of a sum, quotient or higher-degree monomial can lower to a `pow` call, which a
-# parameter of that name shadows. Spell those as products, since expanding them cancels
-# catastrophically for substituted coefficients.
-function cardano_power(x, n)
-    isadd(x) || isdiv(x) || abs(degree(x)) > 1 || return x^n
-    return term(*, fill(x, n)...; type = symtype(x))
+function cardano_power(x, n, pow_available)
+    if !pow_available
+        return term(*, fill(x, n)...; type = symtype(x))
+    end
+    if !iscall(x) || (ismul(x) && count(issym, arguments(x)) == 1 && all(arg -> !iscall(arg), arguments(x)))
+        return x^n
+    end
+    return term(^, x, n; type = symtype(x))
 end
 
-# Rewrite the Cardano operations while their arguments are still symbolic.
-function expand_cardano_for_c(O)
+function expand_cardano_for_c(O, pow_available)
     op = operation(O)
+    op === cardano_monic_r && return cardano_monic_r(arguments(O)...)
     op === cardano_cbrt || op === cardano_root || return O
     args = arguments(O)
     Q, R = args[1], args[2]
-    sqrtD = term(ssqrt, cardano_power(Q, 3) + cardano_power(R, 2))
+    power(x, n) = cardano_power(x, n, pow_available)
+    D = if iscall(R) && operation(R) === cardano_monic_r
+        b, c, d = arguments(R)
+        # Keep the common numerator intact so the monic discriminant can cancel exactly.
+        (
+            27 * power(d, 2) - 18 * b * c * d + 4 * power(c, 3) +
+                4 * power(b, 3) * d - power(b, 2) * power(c, 2)
+        ) / 108
+    else
+        power(Q, 3) + power(R, 2)
+    end
+    sqrtD = term(ssqrt, D)
     S = term(scbrt, R + sqrtD)
     T = term(scbrt, R - sqrtD)
     op === cardano_root && return S + T
@@ -982,12 +1001,14 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
 
     varnumbercache = buildvarnumbercache(args...)
+    pow_available = string(lhsname) != "pow" && all(i -> string(rhsnames[i]) != "pow", 1:length(args))
+    rewrite_call(O) = expand_cardano_for_c(O, pow_available)
     equations = String[]
     for col in 1:size(ex, 2), row in 1:size(ex, 1)
         lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
         rhs = numbered_expr(
             value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
-            rhsnames = rhsnames, offset = -1, rewrite_call = expand_cardano_for_c
+            rhsnames = rhsnames, offset = -1, rewrite_call
         )
         push!(equations, string(lhs, " = ", coperators(rhs), ";"))
     end
