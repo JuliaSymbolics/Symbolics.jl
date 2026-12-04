@@ -452,6 +452,9 @@ eval_subs(ex, subs) = eval(Symbolics.toexpr(substitute(Symbolics.unwrap(ex), sub
     )
 end
 
+domainlog(t) = t > 0 ? log(t) : throw(DomainError(t))
+@register_symbolic domainlog(t)
+
 @testset "lazy scalar branch derivatives" begin
     b = Symbolics.ifelse_branching
     c = x > 0
@@ -465,6 +468,12 @@ end
     @test f(product, dstar_derivative).(points) == [0.0, 0.0, 1.0]
     @test f(nested, jac_entry).(points) == [0.0, 0.0, 0.25]
     @test f(product, jac_entry).(points) == [0.0, 0.0, 1.0]
+
+    g = domainlog(x) > 0
+    guarded_sum = b(x > 0, b(g, 0, x), 0) + b(x > 1, b(g, 0, 2x), 0)
+    for diff in (dstar_derivative, jac_entry)
+        @test f(guarded_sum, diff).((-1.0, 0.5, 2.0)) == (0, 1, 0)
+    end
 end
 
 # Array symbolics
@@ -582,6 +591,9 @@ end
     end
 end
 
+cubic(t) = t^3
+@register_symbolic cubic(t)
+
 @testset "Differentials in conditional guards" begin
     @variables x y f(..)
     e = Differential(x)(x^2)
@@ -605,6 +617,33 @@ end
         @test isequal(dstar_derivative(op(target > 1, target, 0), target), op(target > 1, 1, 0))
         @test isequal(dstar_derivative(op(e + opaque > 0, y, 0), y), op(2x + opaque > 0, 1, 0))
         @test isequal(dstar_derivative(op(unknown > 0, y, 0), y), op(unknown > 0, 1, 0))
+    end
+
+    D = Differential(x)
+    e = D(x^2 + cubic(x))
+    p = D(cubic(x))
+    r = Symbolics.ifelse_branching(e > 0, y, 2y)
+    for sensitivity in (
+            dstar_derivative(r, y),
+            only(dstar_jacobian([r], [y])),
+            dstar_jacobian([r, e], [y])[1, 1],
+            dstar_jacobian([e, r], [y])[2, 1],
+        )
+        f_y = build_function(sensitivity, x, p; expression = Val{false})
+        @test map(args -> f_y(args...), ((3, 27), (-1, 3), (-0.25, 0.1875))) == (1, 1, 2)
+    end
+end
+
+@testset "formal partials of opaque calls" begin
+    @variables x f(..)
+    e = Differential(x)(x^2)
+    p = Differential(e)(f(e))
+    partial = dstar_derivative(f(e), e)
+    @test isequal(partial, p)
+    @test build_function(partial, p; expression = Val{false})(6) == 6
+    for s in (dstar_derivative(f(e), x), dstar_jacobian([f(e), e], [e, x])[1, 2])
+        @test isequal(s, 2p)
+        @test build_function(s, p, x; expression = Val{false})(6, 3) == 12
     end
 end
 
