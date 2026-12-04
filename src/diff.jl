@@ -1058,7 +1058,7 @@ function _normalize_jacobian_args(ops, vars)
     return ops, vars
 end
 
-function jacobian(ops, vars; simplify=false, kwargs...)
+function jacobian(ops, vars; simplify = false, kwargs...)
     ops, vars = _normalize_jacobian_args(ops, vars)
     _res = jacobian(ops, vars; simplify=simplify, scalarize=Val(false), kwargs...)
     res = similar(_res, Num)
