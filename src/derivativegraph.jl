@@ -233,6 +233,10 @@ function reachable_vars(dg::DerivativeGraph{T}, node::T) where {T}
     return vars_mask
 end
 
+# a literal integer index, as opposed to a symbolic index or a range
+_is_scalar_literal(idx::SymbolicT) =
+    SymbolicUtils.isconst(idx) && unwrap_const(idx) isa Integer
+
 # handles terms with >2 arguments (e.g. multiplication of 3+ things)
 function nary_derivative_idx(expr::SymbolicT, arg_idx::Integer)
     return @match expr begin
