@@ -651,7 +651,7 @@ include("despecialize.jl")
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op
 @public value
-@public CodegenFunctionOptions, codegen_function
+@public CodegenFunctionOptions, codegen_function, FunctionUnimplementedError
 @public diff2term, map_subscripts
 @public fixpoint_sub
 @public symbolic_zero, is_zeroable, SymbolicZero

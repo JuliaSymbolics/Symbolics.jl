@@ -54,6 +54,7 @@ expressions directly with `codegen_function`.
 
 ```@docs
 Symbolics.CodegenFunctionOptions
+Symbolics.FunctionUnimplementedError
 Symbolics.codegen_function
 ```
 
