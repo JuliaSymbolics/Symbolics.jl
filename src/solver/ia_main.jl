@@ -37,6 +37,24 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                 end
             end
 
+            if !isempty(polynomial_assumptions)
+                filter!(rhs) do branch
+                    replacements = Dict(new_var => branch)
+                    resolved = map(polynomial_assumptions) do condition
+                        substitute(condition, replacements; fold = Val(true))
+                    end
+                    if any(c -> unwrap_const(c) === false, resolved)
+                        # The generic formula is singular here. Keep the branch's multiplicities.
+                        append!(roots, solve_univar(lhs - branch, var; dropmultiplicity = false))
+                        return false
+                    end
+                    for condition in resolved
+                        unwrap_const(condition) === true || record_assumption(condition)
+                    end
+                    return true
+                end
+            end
+
             for i in eachindex(lhs_roots)
                 for j in eachindex(rhs)
                     if iscall(lhs_roots[i]) && operation(lhs_roots[i]) === RootsOf
@@ -51,11 +69,6 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                         push!(roots, substitute(lhs_roots[i], Dict(new_var=>rhs[j]), fold=Val(false)))
                     end
                 end
-            end
-            for branch in rhs, condition in polynomial_assumptions
-
-                resolved = substitute(condition, Dict(new_var => branch); fold = Val(true))
-                unwrap_const(resolved) === true || record_assumption(resolved)
             end
             return roots, conditions
         end

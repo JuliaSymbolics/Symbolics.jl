@@ -208,12 +208,11 @@ julia> length(Symbolics.symbolic_to_float.(roots))
 ```
 """
 function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true, return_assumptions = false) where {T}
-    return_assumptions || return _symbolic_solve(expr, x; dropmultiplicity, warns)
-    assumptions = Any[]
+    assumptions = return_assumptions ? Any[] : nothing
     sols = task_local_storage(SOLVE_ASSUMPTIONS_KEY, assumptions) do
         _symbolic_solve(expr, x; dropmultiplicity, warns)
     end
-    return (sols, assumptions)
+    return return_assumptions ? (sols, assumptions) : sols
 end
 
 # Task-local key under which `symbolic_solve(...; return_assumptions = true)`

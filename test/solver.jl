@@ -911,3 +911,35 @@ end
         @test seen === false
     end
 end
+
+reentrant_warp(x) = x - 1
+@register_symbolic reentrant_warp(x)
+
+function reentrant_warp_inverse(x)
+    @variables y
+    symbolic_solve(cos(y) ~ 1 // 2, y)
+    return x + 1
+end
+@register_inverse reentrant_warp reentrant_warp_inverse :left
+
+@testset "branch assumptions and reentrant solves" begin
+    @variables x
+
+    @testset "composed quartic recomputes a zero resolvent branch" begin
+        eq = log(1 + (x - 1)^4) ~ 0
+        default_roots = symbolic_solve(eq, x)
+        roots, assumptions = @test_logs symbolic_solve(eq, x; return_assumptions = true)
+        @test unwrap_const.(default_roots) == fill(1, 4)
+        @test unwrap_const.(roots) == fill(1, 4)
+        @test isempty(assumptions)
+    end
+
+    @testset "a reentrant public solve keeps its default logging" begin
+        eq = reentrant_warp(x) ~ 4
+        default_roots = @test_logs (:info, r"Ζ") symbolic_solve(eq, x)
+        roots, assumptions = @test_logs (:info, r"Ζ") symbolic_solve(eq, x; return_assumptions = true)
+        @test unwrap_const.(default_roots) == [5]
+        @test unwrap_const.(roots) == [5]
+        @test isempty(assumptions)
+    end
+end
