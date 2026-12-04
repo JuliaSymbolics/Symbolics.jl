@@ -800,17 +800,27 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 # Extra factors of 1 are hopefully eliminated by the C compiler
 function coperators(expr)
     expr isa Expr || return expr
-    for e in expr.args
-        if e isa Expr
-            coperators(e)
+    if expr.head === :call
+        op = expr.args[1]
+        if op === cardano_cbrt || op === cardano_root
+            Q, R = expr.args[2], expr.args[3]
+            sqrtD = :(sqrt($Q^3 + $R^2))
+            S = :(cbrt($R + $sqrtD))
+            T = :(cbrt($R - $sqrtD))
+            if op === cardano_root
+                return coperators(:($S + $T))
+            end
+            return coperators(expr.args[4] == 1 ? S : T)
+        elseif op isa Symbol
+            expr.args[1] = get(c_safe_function_renames, op, op)
         end
     end
-    if expr.head == :call && expr.args[1] isa Symbol
-        expr.args[1] = get(c_safe_function_renames, expr.args[1], expr.args[1])
-    end
     for i in eachindex(expr.args)
-        if expr.args[i] isa Rational
-            expr.args[i] = float(expr.args[i]) # Evaluate rational numbers to floating-point
+        arg = expr.args[i]
+        if arg isa Expr
+            expr.args[i] = coperators(arg)
+        elseif arg isa Rational
+            expr.args[i] = float(arg)
         end
     end
     # Introduce another factor 1 to prevent contraction of terms like "5 * t" to "5t" (not valid C code)
@@ -848,32 +858,6 @@ function coperators(expr)
         end
     end
     expr
-end
-
-# Replaces Cardano calls with local variables, appending their declarations to `statements`.
-function lower_cardano!(statements, expr, used_names, counter)
-    expr isa Expr || return expr
-    args = Any[lower_cardano!(statements, a, used_names, counter) for a in expr.args]
-    op = expr.head === :call ? args[1] : nothing
-    op === cardano_cbrt || op === cardano_root || return Expr(expr.head, args...)
-
-    function declare(rhs, type = "double")
-        name = Symbol("symbolics_cardano_", counter[] += 1)
-        while name in used_names
-            name = Symbol("symbolics_cardano_", counter[] += 1)
-        end
-        push!(statements, "const $type $name = $rhs;")
-        return name
-    end
-    cval(x) = x isa Rational ? float(x) : coperators(x)
-    Q = declare(cval(args[2]))
-    R = declare(cval(args[3]))
-    sqrtD = declare("sqrt($Q * $Q * $Q + $R * $R)")
-    swap = declare("$R < 0.0 && $sqrtD > 0.0", "int")
-    larger = declare("cbrt($swap ? $R - $sqrtD : $R + $sqrtD)")
-    smaller = declare("$larger == 0.0 ? 0.0 : -$Q / $larger")
-    op === cardano_root && return declare("$larger + $smaller")
-    return declare("($swap ? 2 : 1) == $(args[4]) ? $larger : $smaller")
 end
 
 function _check_ctarget_expression(expression)
@@ -986,32 +970,18 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
 
     varnumbercache = buildvarnumbercache(args...)
-    used_names = Set{Symbol}(Symbol.(rhsnames))
-    push!(used_names, Symbol(fname), Symbol(lhsname))
     function c_call_head(op)
         return (op === cardano_cbrt || op === cardano_root) ? op : Symbol(op)
     end
-    function reserve_identifiers!(expression)
-        if expression isa Symbol
-            push!(used_names, expression)
-        elseif expression isa Expr
-            foreach(reserve_identifiers!, expression.args)
-        end
-        return
-    end
-    expressions = [
-        numbered_expr(
-            value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
-            rhsnames = rhsnames, offset = -1, call_head = c_call_head
-        ) for col in 1:size(ex, 2) for row in 1:size(ex, 1)
-    ]
-    foreach(reserve_identifiers!, expressions)
 
     equations = String[]
-    counter = Ref(0)
-    for (i, expression) in enumerate(expressions)
-        rhs = lower_cardano!(equations, expression, used_names, counter)
-        push!(equations, string(lhsname, "[", i - 1, "] = ", coperators(rhs), ";"))
+    for col in 1:size(ex, 2), row in 1:size(ex, 1)
+        lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
+        rhs = numbered_expr(
+            value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
+            rhsnames = rhsnames, offset = -1, call_head = c_call_head
+        )
+        push!(equations, string(lhs, " = ", coperators(rhs), ";"))
     end
 
     argstrs = join(vcat("double* $(lhsname)",[typeof(args[i])<:AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]),", ")

@@ -178,6 +178,44 @@ function with_compiled_c(f, sources...)
     end
 end
 
+safe_if(a, b) = a > 0 ? 42.0 : b
+cubic_coefficient(a) = a
+@register_symbolic safe_if(a, b)
+@register_symbolic cubic_coefficient(a)
+
+@testset "CTarget guarded Cardano root" begin
+    @variables x a b
+    root = only(
+        filter(symbolic_solve(x^3 + b * x + 1, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(b => 3.0)))))
+        end
+    )
+    guarded = safe_if(a, substitute(root, Dict(b => cubic_coefficient(a))))
+    code = build_function([guarded], a; target = Symbolics.CTarget())
+    external = """
+    #define safe_if(a, b) ((a) > 0 ? 42.0 : (b))
+    static int calls = 0;
+    static double cubic_coefficient(double a) {
+        ++calls;
+        return a;
+    }
+    """
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r;
+        diffeqf(&r, 3.0);
+        printf("%.17g %d\\n", r, calls);
+        return 0;
+    }
+    """
+    with_compiled_c(external, code, driver) do executable
+        result, calls = split(readchomp(`$executable`))
+        @test parse(Float64, result) == 42
+        @test parse(Int, calls) == 0
+    end
+end
+
 @testset "CTarget unrelated cardano_cbrt operation" begin
     @variables a
     code = build_function([cardano_cbrt(a, 1, 2)], a; target = Symbolics.CTarget())
