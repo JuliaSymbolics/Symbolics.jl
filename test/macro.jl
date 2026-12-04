@@ -192,6 +192,45 @@ end
     end
 end
 
+@wrapped wrapped_five(a::Real, b::Real, c::Real, d::Real, e::Real) = a + 2b + 3c + 4d + 5e
+@register_symbolic registered_five(a, b, c, d, e) false
+@register_array_symbolic registered_array_five(a, b, c, d, e) begin
+    size = (2,)
+    eltype = Real
+end false
+
+@testset "Five-argument symbolic overloads" begin
+    for f in (wrapped_five, registered_five, registered_array_five)
+        signatures = [method.sig for method in methods(f)]
+        @test length(signatures) == length(Set(signatures)) == 242
+        @test !applicable(f, 1, 2, 3, 4, 5)
+    end
+
+    @variables x y
+    raw_args = (1, unwrap(x), 2, unwrap(y), 3)
+    mixed_args = (1, unwrap(x), 2, y, 3)
+    @test isequal(wrapped_five(raw_args...), unwrap(22 + 2x + 4y))
+    @test isequal(wrapped_five(mixed_args...), 22 + 2x + 4y)
+
+    for (f, wrapper) in ((registered_five, Num), (registered_array_five, Symbolics.Arr))
+        raw = f(raw_args...)
+        mixed = f(mixed_args...)
+        @test raw isa BasicSymbolic{SymReal}
+        @test mixed isa wrapper
+        @test operation(raw) === f
+        @test isequal(Tuple(arguments(raw)), map(Const{SymReal}, raw_args))
+        @test isequal(unwrap(mixed), raw)
+    end
+    @test size(registered_array_five(mixed_args...)) == (2,)
+end
+
+@testset "Five-argument wrapper expansion allocations" begin
+    def = :(f(a::Real, b::Real, c::Real, d::Real, e::Real) = a + b + c + d + e)
+    expand() = Symbolics.wrap_func_expr(@__MODULE__, def)
+    expand()
+    @test (@allocated expand()) < 1_150_000
+end
+
 
 let
     vars = @variables t a b(a) c(..) x[1:2] y(t)[1:3] z(..)[1:2]
