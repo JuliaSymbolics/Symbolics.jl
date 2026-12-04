@@ -1766,6 +1766,10 @@ function (lap::Laplacian)(x::AbstractArray)
     return [lap(x[i]) for i in firstindex(x):lastindex(x)]
 end
 
+# `Laplacian` is not a `Function`, so it needs its own methods to be applied by `derivative`
+derivative(lap::Laplacian, var::Union{SymbolicT, Num}; kwargs...) = derivative(lap(var), var; kwargs...)
+derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1921,23 +1925,27 @@ _expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad)
 function _scalarized(arg::SymbolicT)
     shape = SU.shape(arg)
     (shape isa SU.ShapeVecT && isone(length(shape))) || return arg
-    return _components(arg, length(only(shape)))
+    return _components(arg, 1:length(only(shape)))
 end
 
-# The `n` components of the vector field `arg`, one-based, with operands paired by position since
-# their axes may differ. Sums, products with a single array factor and divisions of an array by a
-# scalar are split operand by operand down to a leaf: a variable, a called function or a lazy vector
-# operator, indexed from its own first index, or an array that `scalarize` can split. Anything else
-# would leave an array expression for differentiation, so it is an error.
-function _components(arg::SymbolicT, n::Int)
-    _is_array(arg) || return fill(arg, n)
+# The components of the vector field `arg` at the one-based `positions`, with operands paired by
+# position since their axes may differ. Sums, products with a single array factor and divisions of an
+# array by a scalar are split operand by operand down to a leaf: an array for which `_is_elementwise`
+# holds, indexed from its own first index, or an array that `scalarize` can split. A slice of an
+# elementwise array is scalarized if it is complete and indexing it is correct, and otherwise is
+# indexed through the array it slices. Anything else would leave an array expression for
+# differentiation or select the wrong elements, so it is an error. A slice of such a sum, product or
+# quotient is split through its parent if `_splits_through` holds for the parent; otherwise the slice
+# itself is a leaf.
+function _components(arg::SymbolicT, positions)
+    _is_array(arg) || return fill(arg, length(positions))
     if iscall(arg)
         f = operation(arg)
         operands = arguments(arg)
         if f === (+) || f === (*) && count(_is_array, operands) == 1
-            parts = [_components(operand, n) for operand in operands]
+            parts = [_components(operand, positions) for operand in operands]
             buffer = SymbolicT[]
-            for k in 1:n
+            for k in eachindex(positions)
                 terms = SArgsT()
                 for part in parts
                     push!(terms, part[k])
@@ -1946,23 +1954,130 @@ function _components(arg::SymbolicT, n::Int)
             end
             return buffer
         elseif f === (/) && !_is_array(operands[2])
-            return SymbolicT[c / operands[2] for c in _components(operands[1], n)]
+            return SymbolicT[c / operands[2] for c in _components(operands[1], positions)]
+        elseif f === getindex && length(operands) == 2 && _splits_through(operands[1])
+            # scalarizing a slice of a computed vector leaves the whole vector in each element
+            idxs = unwrap_const(operands[2])
+            offset = first(only(SU.shape(operands[1]))) - 1
+            selected = idxs isa Colon ? positions : (idxs .- offset)[positions]
+            return _components(operands[1], selected)
         end
     end
     shape = SU.shape(arg)
     known = shape isa SU.ShapeVecT && isone(length(shape))
-    if _is_indexable_leaf(arg)
+    sliced = known && _is_slice(arg) && _is_elementwise(arguments(arg)[1])
+    # a slice of unknown shape cannot be indexed from its first index
+    if _is_indexable_leaf(arg) || known && !sliced && _is_elementwise(arg)
         offset = known ? first(only(shape)) - 1 : 0
-        return SymbolicT[arg[k + offset] for k in 1:n]
+        return SymbolicT[arg[k + offset] for k in positions]
     end
-    if known
+    # `scalarize` caches the elements of a complete slice, but gets them by indexing the slice
+    if known && (!sliced || positions == 1:length(only(shape))) && !_has_misindexed_slice(arg)
         scalarized = SU.scalarize(arg)
-        scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in scalarized]
+        # indexing the concrete vector allocates less than a view of an untyped one
+        scalarized isa Vector{SymbolicT} && return scalarized[positions]
+        scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in view(scalarized, positions)]
     end
+    sliced && return _slice_components(arg, positions)
     throw(ArgumentError(lazy"Cannot split the vector field $arg into components."))
 end
 
 _is_array(x::SymbolicT) = SU.is_array_shape(SU.shape(x))
+_is_arithmetic(x::SymbolicT) = iscall(x) && operation(x) in (+, *, /)
+_is_range_index(index) = unwrap_const(index) isa Union{Colon, AbstractRange}
+_is_slice(x::SymbolicT) =
+    iscall(x) && operation(x) === getindex && any(_is_range_index, Iterators.drop(arguments(x), 1))
+
+# The elements of the vector `slice` at the one-based `positions`, indexed from the unsliced array
+function _slice_components(slice::SymbolicT, positions)
+    array, indices = _unnest_slice(slice)
+    d = findfirst(_is_range_index, indices)::Int
+    axis = indices[d] isa Colon ? SU.shape(array)[d] : indices[d]
+    return SymbolicT[(indices[d] = axis[p]; array[indices...]) for p in positions]
+end
+
+# The unsliced array under the slice `x` and the index into each of its dimensions, composed through
+# the slices which a symbolic index leaves nested
+function _unnest_slice(x::SymbolicT)
+    parent, args... = arguments(x)
+    indices = Any[unwrap_const(arg) for arg in args]
+    _is_slice(parent) || return parent, indices
+    array, parent_indices = _unnest_slice(parent)
+    sliced = 0
+    for (d, index) in enumerate(parent_indices)
+        _is_range_index(index) || continue
+        outer = indices[sliced += 1]
+        # `:` keeps the axis of the parent, while a range is indexed from one
+        parent_indices[d] = outer isa Colon ? index : index isa Colon ? outer :
+            outer isa Union{Int, AbstractRange} ? index[outer] : SConst(index)[outer]
+    end
+    return array, parent_indices
+end
+
+# Whether `x` contains a slice whose own indexing may select other elements than it was sliced to.
+# SymbolicUtils can lose the range of a slice that is sliced again, and mistranslates the indices of
+# offset axes unless the slice has a range for them.
+function _has_misindexed_slice(x::SymbolicT)
+    # the arguments of a called function or lazy operator are not indexed with its elements
+    iscall(x) && !_is_indexable_leaf(x) || return false
+    if _is_slice(x)
+        args = arguments(x)
+        # the indices of `array` start after `skip`; composing those of a nested slice allocates
+        array, indices, skip = _is_slice(args[1]) ? (_unnest_slice(x)..., 0) : (args[1], args, 1)
+        @match x begin
+            BSImpl.ArrayOp(; output_idx, ranges) => begin
+                sliced = 0
+                for d in 1:(length(indices) - skip)
+                    index = unwrap_const(indices[d + skip])
+                    index isa Union{Colon, AbstractRange} || continue
+                    sliced += 1
+                    _selects(get(ranges, output_idx[sliced], nothing), index, array, d) || return true
+                end
+            end
+            _ => nothing
+        end
+        return _has_misindexed_slice(array)
+    end
+    for a in arguments(x)
+        _is_array(a) && _has_misindexed_slice(a) && return true
+    end
+    return false
+end
+
+# Whether a slice with `range` for dimension `d` of `array` selects the elements at `index`
+_selects(range::StepRange{Int, Int}, index, array::SymbolicT, d::Int) = range == index
+function _selects(::Nothing, index, array::SymbolicT, d::Int)
+    shape = SU.shape(array)
+    # without a range, position `k` reaches the element at `k - first_index + 1`
+    first_index = shape isa SU.ShapeVecT ? first(shape[d]) : 1
+    return index isa Colon ? first_index == 1 : index == (1:length(index)) .+ (1 - first_index)
+end
+
+# Whether `_components` splits a slice of `x` through `x`
+function _splits_through(x::SymbolicT)
+    shape = SU.shape(x)
+    return _is_arithmetic(x) && shape isa SU.ShapeVecT && isone(length(shape)) && _splits_by_component(x)
+end
+
+# Whether indexing `x` gives one of its elements without building the others: a variable, a constant,
+# an array literal, a called function, a lazy vector operator or a slice of one of these.
+function _is_elementwise(x::SymbolicT)
+    (!iscall(x) || _is_indexable_leaf(x)) && return true
+    f = operation(x)
+    return f === SU.array_literal || f === getindex && _is_elementwise(arguments(x)[1])
+end
+
+# Whether `_components` can split `x` without reaching a computed array such as a matrix product,
+# which it would have to expand in full, or could not split at all.
+function _splits_by_component(x::SymbolicT)
+    (!_is_array(x) || _is_elementwise(x)) && return true
+    f = operation(x)
+    operands = arguments(x)
+    f === (+) && return all(_splits_by_component, operands)
+    f === (*) && return count(_is_array, operands) == 1 && all(_splits_by_component, operands)
+    f === (/) && return !_is_array(operands[2]) && _splits_by_component(operands[1])
+    return f === getindex && length(operands) == 2 && _splits_through(operands[1])
+end
 
 function _is_indexable_leaf(x::SymbolicT)
     @match x begin
