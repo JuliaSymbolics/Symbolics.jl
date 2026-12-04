@@ -280,6 +280,8 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         _ => nothing
     end
     if isie
+        # Receiver identity matters even when both expressions are indexed projections.
+        projection_has_receiver(expr, x) && return true
         if isix
             arr = arguments(expr)[1]
             if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
@@ -640,8 +642,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 # distribute derivatives over the arguments of the record, and re-apply the projection chain to each derivative
                 root = symstruct_projection_root(arg)
                 projection_has_receiver(arg, D.x) && return D(arg)
-                SymbolicUtils.isconst(root) && return differential_zero(arg)
-                iscall(root) || return D(arg)
+                # A bare record is independent of variables in the projection indices.
+                iscall(root) || return differential_zero(arg)
                 inner_args = arguments(root)
                 summed_args = SArgsT()
                 sizehint!(summed_args, length(inner_args))

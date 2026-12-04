@@ -396,6 +396,13 @@ end
     @test folds_to(() -> Symbolics.is_zeroable(String), false)
 end
 
+struct IndexedFields
+    row::DiffLoose
+    matrix::Matrix{Real}
+    rows::Vector{DiffLoose}
+end
+@symstruct IndexedFields
+
 @testset "differentiating a struct that does not depend on the variable" begin
     @variables t noout::DiffOuter noarr::DiffArr noloose::DiffLoose
     D = Differential(t)
@@ -406,6 +413,25 @@ end
     @test iszero(Symbolics.derivative(row.v[i], i))
     @test isequal(SU.unwrap(Symbolics.derivative(row.v[i], row.v)),
                   SU.unwrap(Differential(row.v)(row.v[i])))
+
+    @variables loose::DiffLoose fields::IndexedFields j::Int dependent(i)::IndexedFields
+    # Indices are discrete throughout field and indexing chains, regardless of shape.
+    for ex in (noarr.v[i], loose.w[i], fields.row.w[i], Symbolics.wrap(fields.rows[j]).w[i],
+               Symbolics.wrap(fields.rows[i]).w[j], fields.matrix[i, j], fields.matrix[1, i],
+               fields.matrix[i, 2])
+        @test iszero(Symbolics.derivative(ex, i))
+    end
+    # A dependence in the record itself must survive even when i is also an index.
+    for ex in (dependent.row.w[i], Symbolics.wrap(dependent.rows[i]).w[j], dependent.matrix[1, i])
+        Di = Differential(i)
+        @test isequal(SU.unwrap(Symbolics.derivative(ex, i)), SU.unwrap(Di(ex)))
+    end
+    # Preserve receivers at every depth, including an indexed intermediate record.
+    for receiver in (fields, fields.rows, fields.rows[1], Symbolics.wrap(fields.rows[1]).w)
+        ex = Symbolics.wrap(fields.rows[1]).w[i]
+        Dr = Differential(SU.unwrap(receiver))
+        @test isequal(SU.unwrap(expand_derivatives(Dr(ex))), SU.unwrap(Dr(ex)))
+    end
 
     # A constant record cannot be a Differential variable; a symbolic record can.
     @test_throws ArgumentError Differential(c)
