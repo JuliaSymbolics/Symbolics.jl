@@ -792,6 +792,13 @@ end
     @test isequal(unwrap(Symbolics.derivative(ex, inner)), unwrap(D(ex)))
 end
 
+@testset "Derivatives of called array receivers and indices" begin
+    @variables t x(t)[1:3] i::Int
+    @test isequal(unwrap(expand_derivatives(Differential(x)(x[1]))),
+                  unwrap(Differential(x)(x[1])))
+    @test iszero(Symbolics.derivative(x[i], i))
+end
+
 @testset "Derivative of x'x" begin
     @variables x[1:3] y[1:3]
     @test isequal(Symbolics.derivative(x'x, x[1]), 2x[1])
