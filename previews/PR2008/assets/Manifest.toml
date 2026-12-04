@@ -2092,10 +2092,10 @@ version = "1.13.0+0"
 
 [[deps.z3_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "GMP_jll", "JLLWrappers", "Libdl", "libcxxwrap_julia_jll"]
-git-tree-sha1 = "fef5b8a646d0eeb6d5ec30dded7e9f3ad7abfd25"
+git-tree-sha1 = "c8423e2077cd29014e7a1d4c5c082b48a5d2cb5c"
 registries = "General"
 uuid = "1bc4e1ec-7839-5212-8f2f-0d16b7bd09bc"
-version = "5.4.1+0"
+version = "5.4.2+0"
 
 [registries.General]
 url = "https://github.com/JuliaRegistries/General.git"
