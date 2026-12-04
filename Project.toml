@@ -1,6 +1,6 @@
 name = "Symbolics"
 uuid = "0c5d862f-8b57-4792-8d23-62f2024744c7"
-version = "7.51.0"
+version = "7.52.0"
 authors = ["Shashi Gowda <gowda@mit.edu>"]
 
 [deps]
@@ -125,6 +125,7 @@ Markdown = "1"
 SparseArrays = "1"
 Pkg = "1"
 Random = "1"
+Serialization = "1"
 Test = "1"
 
 [extras]
@@ -144,10 +145,11 @@ PreallocationTools = "d236fae5-4411-538c-8e31-a6e3d9e00b46"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReferenceTests = "324d217c-45ce-50fc-942e-d289b448e8cf"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
+Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 SnoopCompile = "aa65fe97-06da-5843-b5b1-d5d13cad87d2"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays"]
+test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays"]

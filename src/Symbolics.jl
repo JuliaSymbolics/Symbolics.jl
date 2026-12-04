@@ -210,6 +210,7 @@ include("linearity.jl")
 
 export Differential, NormalDerivative, expand_derivatives, is_derivative, @register_derivative, @derivative_rule
 export Grad, Divergence, Curl, Laplacian
+@public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
 
@@ -650,11 +651,11 @@ include("despecialize.jl")
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op
 @public value
-@public CodegenFunctionOptions, codegen_function
+@public CodegenFunctionOptions, codegen_function, FunctionUnimplementedError
 @public diff2term, map_subscripts
 @public fixpoint_sub
 @public symbolic_zero, is_zeroable, SymbolicZero
-@public SymbolicCallable
+@public SymbolicCallable, leq, geq
 
 @setup_workload begin
     fold1 = Val{false}()
@@ -730,6 +731,7 @@ include("despecialize.jl")
         # substitute(ex, rules1)
         substitute(ex, rules1; fold = fold1)
         linear_expansion(ex, y)
+        build_function(ex, [x, y]; expression = Val{false})
         # substitute(ex, rules2; fold = fold1)
         # substitute(ex, rules2)
         # substitute(ex, rules1; fold = fold2)

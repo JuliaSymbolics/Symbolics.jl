@@ -1,3 +1,9 @@
+"""
+    Symbolics.FunctionUnimplementedError
+
+Exception thrown when a generated in-place or out-of-place function is called after
+its generation was disabled by the `iip_config` option to [`Symbolics.codegen_function`](@ref).
+"""
 struct FunctionUnimplementedError <: Exception
     type::String
 end
@@ -7,9 +13,9 @@ function Base.showerror(io::IO, err::FunctionUnimplementedError)
 end
 
 function get_unimplemented_fn(nargs, type)
-    expr = :(function unimplemented()
+    expr = :(function ()
         throw($FunctionUnimplementedError($type))
-     end)
+    end)
 
     for i in 1:nargs
         push!(expr.args[1].args, Symbol(:x, i))

@@ -30,6 +30,8 @@ split_complex_equation
 Symbolics.Inequality
 Symbolics.:≲
 Symbolics.:≳
+Symbolics.leq
+Symbolics.geq
 Symbolics.value
 ```
 

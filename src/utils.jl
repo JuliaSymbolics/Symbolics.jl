@@ -697,7 +697,8 @@ factors(x) = arguments(x, *)
 
 Evaluate the equation `eq` or inequality `ineq`. `subs` is a dictionary of variable to numerical value substitutions. 
 If both sides of the equation or inequality are numeric, then the result is a boolean.
-
+An array-valued inequality is `true` if it holds for every element.
+                    
 Both inequalities include equality and use `isless` and `isequal` for ordered values.
 Positive and negative zero compare equal for Julia's built-in floating-point types.
 Either inequality returns false when comparable operands include an unordered value such as `NaN`.
@@ -743,6 +744,9 @@ function _evaluate_leq(a, b)
 end
 
 function evaluate(ineq::Inequality, subs)
+    if is_array_operand(ineq.lhs) || is_array_operand(ineq.rhs)
+        return all(i -> evaluate(i, subs), scalarize(ineq))
+    end
     lhs = substitute(ineq.lhs, subs)
     rhs = substitute(ineq.rhs, subs)
     if (ineq.relational_op == geq)
