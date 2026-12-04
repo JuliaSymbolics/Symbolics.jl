@@ -1,3 +1,9 @@
+"""
+    Symbolics.FunctionUnimplementedError
+
+Exception thrown when a generated in-place or out-of-place function is called after
+its generation was disabled by the `iip_config` option to [`Symbolics.codegen_function`](@ref).
+"""
 struct FunctionUnimplementedError <: Exception
     type::String
 end
