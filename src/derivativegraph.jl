@@ -1309,11 +1309,16 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
     return result
 end
 
-# if `ex` is a branch-guard partial `f(c, 1, 0)`/`f(c, 0, 1)` for an
-# `ifelse`-family op `f`, returns `(f, c, is_then_branch)`; else `nothing`
+# A positive integer power of a zero-or-one branch guard is the same guard.
 function _ifelse_guard(ex)
     iscall(ex) || return nothing
     f = operation(ex)
+    if f === (^)
+        base, exponent = SymbolicUtils.arguments(ex)
+        p = unwrap_const(exponent)
+        p isa Integer && p > 0 || return nothing
+        return _ifelse_guard(base)
+    end
     (f === ifelse || f === ifelse_eager || f === ifelse_branching) || return nothing
     args = SymbolicUtils.arguments(ex)
     _isone(args[2]) && _iszero(args[3]) && return (f, args[1], true)
@@ -1321,26 +1326,47 @@ function _ifelse_guard(ex)
     return nothing
 end
 
-# if `ex`'s numerator product contains a branch-guard factor `f(c,1,0)` or
-# `f(c,0,1)`, strips it and returns `(f, c, is_then_branch, rest)`; else
-# `nothing`. Guards only ever appear as product factors — including `Div`
-# numerators, since they multiply but never divide.
-function _strip_ifelse_guard(ex)
+# A guard common to a quotient's numerator summands must enclose the
+# denominator too, so the quotient is evaluated only in the selected branch.
+function _strip_ifelse_guard(ex, guard = nothing)
     g = _ifelse_guard(ex)
-    g === nothing || return (g..., COMMON_ONE)
+    if g !== nothing && (guard === nothing || isequal(g, guard))
+        return (g..., COMMON_ONE)
+    end
     return @match ex begin
         BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.MUL end => begin
-            for k in keys(dict)
+            for (k, p) in dict
+                p isa Integer && p > 0 || continue
                 g = _ifelse_guard(k)
-                g === nothing && continue
+                (g === nothing || (guard !== nothing && !isequal(g, guard))) && continue
                 rest = copy(dict)
                 delete!(rest, k)
                 return (g..., SymbolicUtils.Mul{VartypeT}(coeff, rest; type = symtype(ex), shape = shape(ex)))
             end
             return nothing
         end
+        BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD end => begin
+            _iszero(coeff) && !isempty(dict) || return nothing
+            first_term = first(keys(dict))
+            while true
+                candidate = _strip_ifelse_guard(first_term, guard)
+                candidate === nothing && return nothing
+                f, c, is_then, first_term = candidate
+                common_guard = (f, c, is_then)
+                terms = SymbolicT[]
+                for (k, v) in dict
+                    r = _strip_ifelse_guard(k, common_guard)
+                    r === nothing && break
+                    push!(terms, v * r[4])
+                end
+                if length(terms) == length(dict)
+                    return (common_guard..., SymbolicUtils.add_worker(VartypeT, terms))
+                end
+                guard === nothing || return nothing
+            end
+        end
         BSImpl.Div(; num, den, simplified) => begin
-            r = _strip_ifelse_guard(num)
+            r = _strip_ifelse_guard(num, guard)
             r === nothing && return nothing
             f, c, is_then, stripped = r
             return (f, c, is_then, SymbolicUtils.Div{VartypeT}(stripped, den, simplified; type = symtype(ex), shape = shape(ex)))

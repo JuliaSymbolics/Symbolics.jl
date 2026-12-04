@@ -452,6 +452,21 @@ eval_subs(ex, subs) = eval(Symbolics.toexpr(substitute(Symbolics.unwrap(ex), sub
     )
 end
 
+@testset "lazy scalar branch derivatives" begin
+    b = Symbolics.ifelse_branching
+    c = x > 0
+    nested = b(c, b(c, sqrt(x), 2), 3)
+    product = b(c, sqrt(x), 2) * b(c, sqrt(x), 3)
+    f(expr, diff) = Symbolics.build_function(diff(expr, x), x; expression = Val(false))
+    jac_entry(expr, var) = only(dstar_jacobian([expr], [var]))
+    points = [-1.0, 0.0, 4.0]
+
+    @test f(nested, dstar_derivative).(points) == [0.0, 0.0, 0.25]
+    @test f(product, dstar_derivative).(points) == [0.0, 0.0, 1.0]
+    @test f(nested, jac_entry).(points) == [0.0, 0.0, 0.25]
+    @test f(product, jac_entry).(points) == [0.0, 0.0, 1.0]
+end
+
 # Array symbolics
 @variables z[1:3]
 @test isequal(dstar_jacobian(z, z), jacobian(z, z))
