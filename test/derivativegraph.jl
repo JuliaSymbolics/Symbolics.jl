@@ -177,6 +177,14 @@ unregistered_fn(a) = a
         dstar_derivative(aex[2] + aex[1]^2 * y, x),
         Symbolics.derivative(aex[2] + aex[1]^2 * y, x)
     )
+    @test isequal(
+        dstar_jacobian(aex[1:2], [x, y]), Symbolics.jacobian(aex[1:2], [x, y])
+    )
+    # only literal integer indices select an element of the registered partial
+    @variables dg_i::Integer
+    for idx in (1:2, dg_i)
+        @test_throws Symbolics.DerivativeNotDefinedError dstar_derivative(unwrap(aex[idx]), x)
+    end
     # `Operator` applications act as fresh variables and differentiate to
     # zero, matching `executediff` (diff.jl "non-Differential operators")
     struct DGOp <: SymbolicUtils.Operator end
