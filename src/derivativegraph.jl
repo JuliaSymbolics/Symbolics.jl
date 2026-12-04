@@ -109,7 +109,7 @@ function DerivativeGraph(roots::AbstractVector{SymbolicT}, vars::AbstractVector{
     return dg
 end
 
-Base.eachindex(dg::DerivativeGraph{T}) where {T} = T(1):T(length(dg.symbols)) # iterator over postorder indices with type T
+Base.eachindex(dg::DerivativeGraph{T}) where {T} = T(1):T(length(dg.symbols))
 Base.length(dg::DerivativeGraph) = length(dg.symbols)
 
 root_postorders(dg::DerivativeGraph) = dg.root_idx_to_postorder
@@ -271,10 +271,7 @@ function nary_derivative_idx(expr::SymbolicT, arg_idx::Integer)
             return SymbolicUtils.add_worker(VartypeT, SymbolicT[partials...])
         end
         BSImpl.Term(; f, args) && if f === ifelse || f === ifelse_eager || f === ifelse_branching end => begin
-            # branch guards, which `_fold_ifelse_guards` turns back into selects
-            branch = args[arg_idx]
-            return arg_idx == 2 ? f(args[1], one(branch), zero(branch)) :
-                f(args[1], zero(branch), one(branch))
+            return _dstar_branch(_DStarBranch(f, arg_idx == 2), args[1], COMMON_ONE)
         end
         BSImpl.Term(; f, args) && if f === getindex end => begin
             # for `getindex(fcall, idx...)` nodes `populate_dergraph!` made the
@@ -425,9 +422,8 @@ end
 # the same-iv wrap and opaque fallbacks match the ordinary differentiator.
 function _populate_differential!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::Integer) where {T}
     is_var = expr in dg.varset
-    expanded = expand_derivatives(expr)
+    expanded = _expand_dstar_differential(expr, dg.resolved_differentials)
     if !isequal(expanded, expr)
-        dg.resolved_differentials[expr] = expanded
         expanded_post = _populate_dispatch(dg, expanded, root_idx)
         if !isnothing(expanded_post)
             is_var && return _populate_var_alias!(dg, expr, expanded_post, root_idx)
@@ -915,7 +911,9 @@ function _vertex_sum!(dg::DerivativeGraph{T}, sub::FactorableSubgraph, sum::Symb
     total = SymbolicUtils.add_worker(VartypeT, vertex_terms[node])
     for e in forward_edges(dg, sub, node)
         e in sub.edges || continue
-        _vertex_sum!(dg, sub, total * e.edge_value, forward_vertex(sub, e), counts, vertex_terms)
+        product = sub isa FactorableSubgraph{T, DominatorSubgraph} ?
+            _dstar_path_product(e.edge_value, total) : _dstar_path_product(total, e.edge_value)
+        _vertex_sum!(dg, sub, product, forward_vertex(sub, e), counts, vertex_terms)
     end
     return
 end
@@ -1303,10 +1301,67 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
         (reachable_roots(e)[root] && reachable_vars(e)[var]) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
-    result = (isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)) * edge.edge_value
+    downstream = isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)
+    result = _dstar_path_product(edge.edge_value, downstream)
     cache[var][key] = result
 
     return result
+end
+
+# A conditional edge encloses the guards and arithmetic below it on the path.
+struct _DStarBranch{F}
+    select::F
+    is_then::Bool
+end
+
+function _dstar_branch(op::_DStarBranch, condition::SymbolicT, branch::SymbolicT)
+    _iszero(branch) && return branch
+    return BSImpl.Term{VartypeT}(op, SArgsT((condition, branch)); type = symtype(branch), shape = shape(branch))
+end
+
+_is_dstar_branch(ex) = iscall(ex) && operation(ex) isa _DStarBranch
+
+function _dstar_branch_parts(ex)
+    if _is_dstar_branch(ex)
+        condition, branch = arguments(ex)
+        return (operation(ex), condition, branch)
+    end
+    return @match ex begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.MUL && length(dict) == 1 end => begin
+            term, power = first(dict)
+            power == 1 && _is_dstar_branch(term) || return nothing
+            condition, branch = arguments(term)
+            return (operation(term), condition, coeff * branch)
+        end
+        _ => nothing
+    end
+end
+
+function _map_dstar_branches(f, ex)
+    parts = _dstar_branch_parts(ex)
+    if parts !== nothing
+        op, condition, branch = parts
+        return _dstar_branch(op, condition, f(branch))
+    end
+    return @match ex begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD && any(_is_dstar_branch, keys(dict)) end => begin
+            terms = SymbolicT[_dstar_path_product(SConst(v), f(k)) for (k, v) in dict]
+            _iszero(coeff) || push!(terms, f(SConst(coeff)))
+            return SymbolicUtils.add_worker(VartypeT, terms)
+        end
+        _ => nothing
+    end
+end
+
+function _dstar_path_product(outer, inner)
+    _isone(outer) && return inner
+    _isone(inner) && return outer
+    _iszero(outer) && return outer
+    _iszero(inner) && return inner
+    guarded = _map_dstar_branches(branch -> _dstar_path_product(branch, inner), outer)
+    guarded === nothing || return guarded
+    guarded = _map_dstar_branches(branch -> _dstar_path_product(outer, branch), inner)
+    return guarded === nothing ? outer * inner : guarded
 end
 
 # A positive integer power of a zero-or-one branch guard is the same guard.
@@ -1328,17 +1383,20 @@ end
 
 # A guard common to a quotient's numerator summands must enclose the
 # denominator too, so the quotient is evaluated only in the selected branch.
-function _strip_ifelse_guard(ex, guard = nothing)
-    g = _ifelse_guard(ex)
-    if g !== nothing && (guard === nothing || isequal(g, guard))
-        return (g..., COMMON_ONE)
+function _strip_ifelse_guard(ex)
+    parts = _dstar_branch_parts(ex)
+    if parts !== nothing
+        op, condition, branch = parts
+        return (op.select, condition, op.is_then, branch)
     end
+    g = _ifelse_guard(ex)
+    g === nothing || return (g..., COMMON_ONE)
     return @match ex begin
         BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.MUL end => begin
             for (k, p) in dict
                 p isa Integer && p > 0 || continue
                 g = _ifelse_guard(k)
-                (g === nothing || (guard !== nothing && !isequal(g, guard))) && continue
+                g === nothing && continue
                 rest = copy(dict)
                 delete!(rest, k)
                 return (g..., SymbolicUtils.Mul{VartypeT}(coeff, rest; type = symtype(ex), shape = shape(ex)))
@@ -1347,26 +1405,21 @@ function _strip_ifelse_guard(ex, guard = nothing)
         end
         BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD end => begin
             _iszero(coeff) && !isempty(dict) || return nothing
-            first_term = first(keys(dict))
-            while true
-                candidate = _strip_ifelse_guard(first_term, guard)
-                candidate === nothing && return nothing
-                f, c, is_then, first_term = candidate
-                common_guard = (f, c, is_then)
-                terms = SymbolicT[]
-                for (k, v) in dict
-                    r = _strip_ifelse_guard(k, common_guard)
-                    r === nothing && break
-                    push!(terms, v * r[4])
-                end
-                if length(terms) == length(dict)
-                    return (common_guard..., SymbolicUtils.add_worker(VartypeT, terms))
-                end
-                guard === nothing || return nothing
+            candidate = _strip_ifelse_guard(first(keys(dict)))
+            candidate === nothing && return nothing
+            f, c, is_then, _ = candidate
+            common_guard = (f, c, is_then)
+            terms = SymbolicT[]
+            for (k, v) in dict
+                r = _strip_ifelse_guard(k)
+                r === nothing && return nothing
+                isequal((r[1], r[2], r[3]), common_guard) || return nothing
+                push!(terms, v * r[4])
             end
+            return (common_guard..., SymbolicUtils.add_worker(VartypeT, terms))
         end
         BSImpl.Div(; num, den, simplified) => begin
-            r = _strip_ifelse_guard(num, guard)
+            r = _strip_ifelse_guard(num)
             r === nothing && return nothing
             f, c, is_then, stripped = r
             return (f, c, is_then, SymbolicUtils.Div{VartypeT}(stripped, den, simplified; type = symtype(ex), shape = shape(ex)))
@@ -1375,11 +1428,6 @@ function _strip_ifelse_guard(ex, guard = nothing)
     end
 end
 
-# Branch-guard edge values multiply the whole downstream path product, so raw
-# output contains `f(c,1,0)*X`-style factors. Folding them into
-# `f(c,X,0)`/`f(c,0,X)` keeps the condition a genuine select — untaken branches
-# are never evaluated and a dead-zone `0*Inf`/`0*NaN` cannot poison the result —
-# matching `expand_derivatives`' `ifelse(c, Da, Db)` form.
 function _fold_ifelse_guards(ex)
     r = _strip_ifelse_guard(ex)
     if r !== nothing
@@ -1438,19 +1486,37 @@ function _fold_ifelse_guards(ex)
     end
 end
 
+function _expand_dstar_differential(expr, expansions)
+    return get!(expansions, expr) do
+        op = operation(expr)
+        inner = only(arguments(expr))
+        if iscall(inner) && operation(inner) isa BasicSymbolic
+            args = arguments(inner)
+            # A formal partial binds the original argument, even if it can be expanded.
+            any(i -> isequal(args[i], op.x) && isnothing(derivative_idx(inner, i)), eachindex(args)) && return expr
+        end
+        @match inner begin
+            BSImpl.AddMul(; dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD end => begin
+                terms = SymbolicT[v * _expand_dstar_differential(op(k), expansions) for (k, v) in dict]
+                return SymbolicUtils.add_worker(VartypeT, terms)
+            end
+            _ => nothing
+        end
+        try
+            return expand_derivatives(expr; throw_no_derivative = true)
+        catch err
+            err isa DerivativeNotDefinedError || rethrow()
+            return expr
+        end
+    end
+end
+
 function _resolve_dstar_primals(expr::SymbolicT, target, expansions, resolved)::SymbolicT
     iscall(expr) && !isequal(expr, target) || return expr
     return get!(resolved, expr) do
         op = operation(expr)
         if op isa Differential
-            return get!(expansions, expr) do
-                try
-                    return expand_derivatives(expr; throw_no_derivative = true)
-                catch err
-                    err isa DerivativeNotDefinedError || rethrow()
-                    return expr
-                end
-            end
+            return _expand_dstar_differential(expr, expansions)
         end
 
         args = arguments(expr)
