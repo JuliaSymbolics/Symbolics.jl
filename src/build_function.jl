@@ -797,15 +797,21 @@ numbered_expr(c::Num,args...;kwargs...) = error("Num found")
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
 
-# Rewrite the Cardano operations while their arguments are symbolic: `coperators` lowers
-# the powers in an expanded radicand to products, avoiding `pow` calls that a parameter
-# of the same name would shadow.
+# `^` of a sum, quotient or higher-degree monomial can lower to a `pow` call, which a
+# parameter of that name shadows. Spell those as products, since expanding them cancels
+# catastrophically for substituted coefficients.
+function cardano_power(x, n)
+    isadd(x) || isdiv(x) || abs(degree(x)) > 1 || return x^n
+    return term(*, fill(x, n)...; type = symtype(x))
+end
+
+# Rewrite the Cardano operations while their arguments are still symbolic.
 function expand_cardano_for_c(O)
     op = operation(O)
     op === cardano_cbrt || op === cardano_root || return O
     args = arguments(O)
     Q, R = args[1], args[2]
-    sqrtD = term(ssqrt, expand(Q^3 + R^2))
+    sqrtD = term(ssqrt, cardano_power(Q, 3) + cardano_power(R, 2))
     S = term(scbrt, R + sqrtD)
     T = term(scbrt, R - sqrtD)
     op === cardano_root && return S + T
