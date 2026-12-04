@@ -797,10 +797,10 @@ version = "4.3.0+0"
 
 [[deps.LLVM]]
 deps = ["CEnum", "LLVMExtra_jll", "Libdl", "PrecompileTools", "Preferences", "Printf", "ScopedValues", "Unicode"]
-git-tree-sha1 = "a7194836881da153a30564349b1ba85e12515268"
+git-tree-sha1 = "f24ddf2a17dbc03897733b912895b9f7ab8ded1b"
 registries = "General"
 uuid = "929cbde3-209d-540e-8aea-75f648917ca0"
-version = "10.8.2"
+version = "10.8.3"
 
     [deps.LLVM.extensions]
     BFloat16sExt = "BFloat16s"
@@ -1766,10 +1766,10 @@ version = "0.1.0"
 
 [[deps.XZ_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
-git-tree-sha1 = "e52eca002a11c30a858185efdfb15311e1c7a6bf"
+git-tree-sha1 = "fa1ee5ad9fa54c034e5b076efb2040a271bfd891"
 registries = "General"
 uuid = "ffd25f8a-64ca-5728-b0f7-c24cf3aae800"
-version = "5.8.4+0"
+version = "5.8.5+0"
 
 [[deps.Xorg_libICE_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl"]
@@ -2092,10 +2092,10 @@ version = "1.13.0+0"
 
 [[deps.z3_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "GMP_jll", "JLLWrappers", "Libdl", "libcxxwrap_julia_jll"]
-git-tree-sha1 = "fef5b8a646d0eeb6d5ec30dded7e9f3ad7abfd25"
+git-tree-sha1 = "c8423e2077cd29014e7a1d4c5c082b48a5d2cb5c"
 registries = "General"
 uuid = "1bc4e1ec-7839-5212-8f2f-0d16b7bd09bc"
-version = "5.4.1+0"
+version = "5.4.2+0"
 
 [registries.General]
 url = "https://github.com/JuliaRegistries/General.git"
