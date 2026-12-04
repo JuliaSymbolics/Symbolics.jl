@@ -442,6 +442,103 @@ end
     end
 end
 
+include("sparse_reshape_writes.jl")
+@testset "build_function sparse reshape writes" begin
+    test_sparse_reshape_writes() do rhs, args, skipzeros
+        return last(build_function(rhs, args; iip_config = (false, true), checkbounds = true, skipzeros))
+    end
+end
+
+@testset "build_function sparse wrapper writes" begin
+    test_sparse_wrapper_writes() do rhs, args, skipzeros
+        return last(build_function(rhs, args; iip_config = (false, true), checkbounds = true, skipzeros))
+    end
+end
+
+@testset "rank-three sparse reshape into a dense destination, cse = $cse" for cse in (false, true)
+    test_rank_three_dense_writes() do rhs, args, skipzeros
+        return build_function(rhs, args; checkbounds = true, skipzeros, cse)
+    end
+end
+
+@testset "rank-three sparse reshape" begin
+    @variables a
+    parents = (sparse([1, 2], [1, 2], [a, 2a], 2, 2), sparsevec([1, 4], [a, 2a], 4))
+    @testset "parent size $(size(parent_rhs)), expression = $expression" for parent_rhs in parents, expression in (Val{true}, Val{false})
+        rhs = reshape(parent_rhs, 2, 1, 2)
+        f, f! = build_function(rhs, [a]; expression)
+        if expression === Val{true}
+            f, f! = eval(f), eval(f!)
+        end
+
+        result = @invokelatest f([3.0])
+        @test size(result) == (2, 1, 2)
+        @test vec(collect(result)) == [3.0, 0.0, 0.0, 6.0]
+
+        storage = sparse([1, 2], [1, 2], fill(NaN, 2), 2, 2)
+        out = reshape(storage, size(rhs))
+        @invokelatest f!(out, [3.0])
+        @test vec(collect(out)) == [3.0, 0.0, 0.0, 6.0]
+        @test nnz(storage) == 2
+    end
+end
+
+@testset "stored numeric zero in a sparse reshape" begin
+    @variables a
+    rhs = reshape(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2), 4)
+    for (kwargs, expected) in (
+            ((;), [7.0, 0.0, 0.0, 0.0]),
+            ((; skipzeros = true), [7.0, 0.0, 0.0, NaN]),
+        )
+        f, f! = build_function(rhs, [a]; expression = Val{false}, checkbounds = true, kwargs...)
+        @test collect(f([0.0])) == [7.0, 0.0, 0.0, 0.0]
+        out = sparsevec([1, 4], fill(NaN, 2), 4)
+        f!(out, [0.0])
+        @test isequal(collect(out), expected)
+        @test findnz(out)[1] == [1, 4]
+    end
+end
+
+@testset "stored numeric zero in a $name of a sparse matrix" for (name, wrap) in (
+        ("transposed reshape", x -> transpose(reshape(x, 4, 1))),
+        ("adjoint reshape", x -> adjoint(reshape(x, 4, 1))),
+        ("transposed vector reshape", x -> transpose(reshape(x, 4))),
+        ("permuted reshape", x -> PermutedDimsArray(reshape(x, 4, 1), (2, 1))),
+        ("transposed full view of a reshape", x -> transpose(view(reshape(x, 4, 1), :, :))),
+        ("adjoint full view of a reshape", x -> adjoint(view(reshape(x, 4, 1), 1:4, 1:1))),
+    )
+    @variables a
+    rhs = wrap(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2))
+    for (kwargs, expected) in (
+            ((;), [7.0 0.0 0.0 0.0]),
+            ((; skipzeros = true), [7.0 0.0 0.0 NaN]),
+        )
+        _, f! = build_function(
+            rhs, [a]; expression = Val{false}, iip_config = (false, true), kwargs...
+        )
+        out = sparse([1, 1], [1, 4], [NaN, NaN], 1, 4)
+        f!(out, [0.0])
+        @test isequal(collect(out), expected)
+        @test nnz(out) == 2
+    end
+end
+
+@testset "sparse $name in-place generation allocations" for (name, wrap) in (
+        ("reshape", (x, m) -> reshape(x, m * m)),
+        ("transposed reshape", (x, m) -> transpose(reshape(x, 2m, m ÷ 2))),
+        ("adjoint reshape", (x, m) -> adjoint(reshape(x, 2m, m ÷ 2))),
+        ("transposed full view of a reshape", (x, m) -> transpose(view(reshape(x, 2m, m ÷ 2), :, :))),
+    )
+    @variables a b
+    args = [a, b]
+    function generation_bytes(m)
+        rhs = wrap(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m)
+        build_function(rhs, args; iip_config = (false, true), checkbounds = true)
+        return @allocated build_function(rhs, args; iip_config = (false, true), checkbounds = true)
+    end
+    @test generation_bytes(256) <= generation_bytes(32) + 16_384
+end
+
 @testset "Serial and sharded array code generation" begin
     has_shard_call(x) = false
     function has_shard_call(x::Expr)
