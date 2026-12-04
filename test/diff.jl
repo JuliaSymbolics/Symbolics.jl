@@ -1672,6 +1672,51 @@ end
     @test all(<(10^7), split_bytes(256))
 end
 
+@testset "Slices of stored vectors under a pushed-through slice" begin
+    @variables x u[1:6] w[0:5] z::Vector{Real} g(..)[1:6] M[1:6, 1:3]
+    G = Grad{false}([u[1], u[2], u[3]])(x)
+    lit = Symbolics.Arr([x, x^2, x^3, x^4])
+    c = unwrap(Symbolics.SConst([10, 20, 30, 40]))
+    # each operand with the components that the outer slice `[2:3]` selects
+    cases = [
+        (u[1:5], [u[2], u[3]]),
+        (w[0:4], [w[1], w[2]]),
+        (u[6:-2:1], [u[4], u[2]]),
+        (w[5:-1:1], [w[4], w[3]]),
+        (u[2:6][4:-1:1], [u[4], u[3]]),
+        (z[2:5], [z[3], z[4]]),
+        (g(x)[2:5], [g(x)[3], g(x)[4]]),
+        (G[1:3], [G[2], G[3]]),
+        (M[:, 2], [M[2, 2], M[3, 2]]),
+        (lit[1:4], [x^2, x^3]),
+        (lit, [x^2, x^3]),
+        (c, [20, 30]),
+    ]
+    for (operand, components) in cases
+        field = unwrap(x * operand)[2:3]
+        @test isequal(Symbolics._scalarized(field), [unwrap(x * component) for component in components])
+    end
+    @test isequal(Symbolics._scalarized(unwrap(u[1:5] + w[0:4])[2:3]), unwrap.([u[2] + w[1], u[3] + w[2]]))
+end
+
+@testset "Slicing does not build the rest of an operand" begin
+    function split_bytes(n)
+        @variables x u[1:n] w[0:n] g(..)[1:n] M[1:n, 1:2] z::Vector{Real}
+        operands = Any[
+            u[1:(n - 1)], w[0:(n - 1)], u[n:-1:1], u[2:n][(n - 1):-1:1], g(x)[1:(n - 1)], M[:, 1],
+            u[1:(n - 1)] + w[1:(n - 1)], Symbolics.SConst(collect(1:n)),
+            Symbolics.Arr([x^i for i in 1:n]),
+            # computed vectors whose slices cannot be split through them
+            (x * M)[:, 1], (x * z)[1:(n - 1)],
+        ]
+        fields = [unwrap(x * unwrap(operand))[2:3] for operand in operands]
+        return map(field -> @allocated(Symbolics._scalarized(field)), fields)
+    end
+    split_bytes(10)
+    # building all components of an operand takes more than a megabyte
+    @test all(<(10^5), split_bytes(20_000))
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]

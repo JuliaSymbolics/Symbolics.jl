@@ -1927,11 +1927,11 @@ end
 
 # The components of the vector field `arg` at the one-based `positions`, with operands paired by
 # position since their axes may differ. Sums, products with a single array factor and divisions of an
-# array by a scalar are split operand by operand down to a leaf: a variable, a called function or a
-# lazy vector operator, indexed from its own first index, or an array that `scalarize` can split.
-# Anything else would leave an array expression for differentiation, so it is an error. A slice of
-# such a sum, product or quotient is split through its parent only if `_splits_by_component` holds
-# for the parent; otherwise the slice itself is a leaf.
+# array by a scalar are split operand by operand down to a leaf: an array for which `_is_elementwise`
+# holds, indexed from its own first index, or an array that `scalarize` can split. Anything else
+# would leave an array expression for differentiation, so it is an error. A slice of such a sum,
+# product or quotient is split through its parent if `_splits_through` holds for the parent;
+# otherwise the slice itself is a leaf.
 function _components(arg::SymbolicT, positions)
     _is_array(arg) || return fill(arg, length(positions))
     if iscall(arg)
@@ -1950,20 +1950,18 @@ function _components(arg::SymbolicT, positions)
             return buffer
         elseif f === (/) && !_is_array(operands[2])
             return SymbolicT[c / operands[2] for c in _components(operands[1], positions)]
-        elseif f === getindex && length(operands) == 2 && _is_arithmetic(operands[1]) &&
-                _splits_by_component(operands[1])
+        elseif f === getindex && length(operands) == 2 && _splits_through(operands[1])
             # scalarizing a slice of a computed vector leaves the whole vector in each element
-            parent_shape = SU.shape(operands[1])
-            if parent_shape isa SU.ShapeVecT && isone(length(parent_shape))
-                idxs = unwrap_const(operands[2])
-                selected = idxs isa Colon ? positions : (idxs .- (first(only(parent_shape)) - 1))[positions]
-                return _components(operands[1], selected)
-            end
+            idxs = unwrap_const(operands[2])
+            offset = first(only(SU.shape(operands[1]))) - 1
+            selected = idxs isa Colon ? positions : (idxs .- offset)[positions]
+            return _components(operands[1], selected)
         end
     end
     shape = SU.shape(arg)
     known = shape isa SU.ShapeVecT && isone(length(shape))
-    if _is_indexable_leaf(arg)
+    # a slice of unknown shape cannot be indexed from its first index
+    if _is_indexable_leaf(arg) || known && _is_elementwise(arg)
         offset = known ? first(only(shape)) - 1 : 0
         return SymbolicT[arg[k + offset] for k in positions]
     end
@@ -1977,17 +1975,30 @@ end
 _is_array(x::SymbolicT) = SU.is_array_shape(SU.shape(x))
 _is_arithmetic(x::SymbolicT) = iscall(x) && operation(x) in (+, *, /)
 
+# Whether `_components` splits a slice of `x` through `x`
+function _splits_through(x::SymbolicT)
+    shape = SU.shape(x)
+    return _is_arithmetic(x) && shape isa SU.ShapeVecT && isone(length(shape)) && _splits_by_component(x)
+end
+
+# Whether indexing `x` gives one of its elements without building the others: a variable, a constant,
+# an array literal, a called function, a lazy vector operator or a slice of one of these.
+function _is_elementwise(x::SymbolicT)
+    (!iscall(x) || _is_indexable_leaf(x)) && return true
+    f = operation(x)
+    return f === SU.array_literal || f === getindex && _is_elementwise(arguments(x)[1])
+end
+
 # Whether `_components` can split `x` without reaching a computed array such as a matrix product,
 # which it would have to expand in full, or could not split at all.
 function _splits_by_component(x::SymbolicT)
-    (_is_array(x) && iscall(x) && !_is_indexable_leaf(x)) || return true
+    (!_is_array(x) || _is_elementwise(x)) && return true
     f = operation(x)
     operands = arguments(x)
     f === (+) && return all(_splits_by_component, operands)
     f === (*) && return count(_is_array, operands) == 1 && all(_splits_by_component, operands)
     f === (/) && return !_is_array(operands[2]) && _splits_by_component(operands[1])
-    f === getindex && return _splits_by_component(operands[1])
-    return f === SU.array_literal
+    return f === getindex && length(operands) == 2 && _splits_through(operands[1])
 end
 
 function _is_indexable_leaf(x::SymbolicT)
