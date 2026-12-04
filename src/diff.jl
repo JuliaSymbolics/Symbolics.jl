@@ -1764,8 +1764,8 @@ function (lap::Laplacian)(x::AbstractArray)
 end
 
 # `Laplacian` is not a `Function`, so it needs its own methods to be applied by `derivative`
-derivative(lap::Laplacian, var::Union{SymbolicT, Num}) = derivative(lap(var), var)
-derivative(::Laplacian, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+derivative(lap::Laplacian, var::Union{SymbolicT, Num}; kwargs...) = derivative(lap(var), var; kwargs...)
+derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
 
 """
 $(TYPEDSIGNATURES)

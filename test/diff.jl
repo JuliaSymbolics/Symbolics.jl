@@ -1591,6 +1591,14 @@ end
         @test res isa Num && isequal(res, 0)
     end
     @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1)
+    # ∂²exp(x)/∂x² is exp(x), whose derivative with respect to exp(x) is one
+    for E in (false, true)
+        res = Symbolics.derivative(Laplacian{E}([x]), exp(x); simplify = true)
+        @test res isa Num && isequal(res, 1)
+        res = Symbolics.derivative(Laplacian{E}([x]), exp(x); throw_no_derivative = true)
+        @test res isa Num && isequal(res, 1)
+    end
+    @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1; simplify = true)
 end
 
 @testset "Slices of computed vector fields are split through their parent" begin
