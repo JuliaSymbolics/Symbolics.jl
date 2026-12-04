@@ -24,6 +24,7 @@ jobs:
           - QA
           - Downstream
           - GroebnerExt
+          - NemoCompat
           - SymPy
           - SymPyPythonCall
           - D3TreesExt
