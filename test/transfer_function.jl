@@ -1,0 +1,495 @@
+using Symbolics
+using Symbolics: value
+using LinearAlgebra
+using Random
+using Test
+
+iszero_expr(x) = isequal(value(simplify_fractions(x)), 0)
+reference(A, B, C, D, ω) = C * ((im * ω * I - A) \ B) + D
+# numerator and denominator are evaluated apart, because folding the division would round
+function exact_value(x, vals...)
+    ux = Symbolics.unwrap(x)
+    parts = Symbolics.SymbolicUtils.isdiv(ux) ? Symbolics.arguments(ux) : (ux, 1)
+    num, den = map(p -> value(substitute(p, Dict(vals...); fold = Val(true))), parts)
+    return num // den
+end
+
+@variables s R L C T m c k
+
+# `(A, B, C, D)` in the form `ModelingToolkit.linearize_symbolic` returns them
+@testset "first-order lag" begin
+    G = transfer_function(fill(-1 / T, 1, 1), fill(1 / T, 1, 1), fill(Num(1), 1, 1), fill(Num(0), 1, 1), s)
+    @test G isa Matrix{Num}
+    @test size(G) == (1, 1)
+    @test isequal(G[1], 1 / (1 + T * s))
+end
+
+@testset "series RLC" begin
+    # states: capacitor voltage and inductor current
+    A = [0 1 / C; -1 / L -R / L]
+    B = reshape([0, 1 / L], 2, 1)
+    G = transfer_function(A, B, Num[1 0], fill(Num(0), 1, 1), s)
+    @test isequal(G[1], 1 / expand(L * C * s^2 + R * C * s + 1))
+    # both states as outputs: the current is `C s` times the voltage
+    G = transfer_function(A, B, Num[1 0; 0 1], zeros(Num, 2, 1), s)
+    @test iszero_expr(G[2] - C * s * G[1])
+end
+
+@testset "mass-spring-damper" begin
+    G = transfer_function([0 1; -k / m -c / m], [0, 1 / m], [1, 0], 0, s)
+    @test isequal(G[1], 1 / expand(m * s^2 + c * s + k))
+end
+
+@testset "direct feedthrough" begin
+    # RC high-pass
+    τ = R * C
+    G = transfer_function(fill(-1 / τ, 1, 1), [1 / τ], [-1], 1, s)
+    @test iszero_expr(G[1] - τ * s / (τ * s + 1))
+    # symbolic `D` with a denominator
+    G = transfer_function(fill(-1 / T, 1, 1), [1 / T], [1], 1 / R, s)
+    @test iszero_expr(G[1] - (R + T * s + 1) / (R * (T * s + 1)))
+end
+
+# `B = B1 + s*B2` and `D = D1 + s*D2` carry the input derivative
+@testset "pure differentiator" begin
+    G = transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), s, s)
+    @test isequal(G[1], s)
+    ωs = [0.0, 0.5, 10.0]
+    @test frequency_response(G, s, ωs)[:] == im .* ωs
+    # a state which neither the input nor the output sees only cancels with `simplify`
+    A, B, C = fill(-1, 1, 1), [0], [0]
+    G = transfer_function(A, B, C, s, s)
+    @test iszero_expr(G[1] - s)
+    @test frequency_response(G, s, ωs)[:] ≈ im .* ωs
+    G = transfer_function(A, B, C, s, s; simplify = true)
+    @test isequal(G[1], s)
+    # `x' = -x + u'`, `y = x`
+    G = transfer_function(A, [s], [1], 0, s)
+    @test isequal(G[1], s / (1 + s))
+    @test frequency_response(G, s, ωs)[:] ≈ im .* ωs ./ (1 .+ im .* ωs)
+end
+
+@testset "input derivative in `B` and `D`" begin
+    @variables b d e
+    A = [0 1; -k -c]
+    B = [0, 1] + s * [b, d]
+    G = transfer_function(A, B, [1, 0], e * s, s)
+    Δ = s^2 + c * s + k
+    hand = (b * s * (s + c) + d * s + 1 + e * s * Δ) / Δ
+    @test iszero_expr(G[1] - hand)
+    Gs = transfer_function(A, B, [1, 0], e * s, s; simplify = true)
+    @test iszero_expr(Gs[1] - hand)
+
+    vals = Dict(k => 2.0, c => 3.0, b => 0.5, d => 0.25, e => 0.125)
+    Anum, B1, B2 = [0.0 1.0; -2.0 -3.0], [0.0, 1.0], [0.5, 0.25]
+    ωs = [0.0, 0.5, 1.0, 10.0]
+    for H in (G, Gs)
+        response = frequency_response(substitute(H, vals), s, ωs)
+        for (i, ω) in enumerate(ωs)
+            hand_ω = reference(Anum, B1 + im * ω * B2, [1.0 0.0], [0.0], ω)
+            @test response[1, 1, i] ≈ only(hand_ω) + im * ω * 0.125
+        end
+    end
+end
+
+# the formula is applied as written
+@testset "`s` in `A` and `C`" begin
+    G = transfer_function(fill(-exp(-s), 1, 1), [1], [s], 0, s)
+    @test iszero_expr(G[1] - s / (s + exp(-s)))
+    @test_throws ArgumentError transfer_function(fill(s, 1, 1), [1], [1], 0, s)
+    @test_throws ArgumentError transfer_function([s 0; 0 -1], [1, 1], [1, 1], 0, s)
+end
+
+@testset "denominators are shared across a row" begin
+    G = transfer_function([-1 / (R * C) 1 / C; 0 -1 / T], [0, 1 / T], [1, 0], 0, s)
+    @test iszero_expr(G[1] - R / ((R * C * s + 1) * (T * s + 1)))
+    num, den = Symbolics.arguments(Symbolics.unwrap(G[1]))
+    @test Symbolics.degree(Num(den), C) == 1
+end
+
+@testset "sums of fractions in an entry" begin
+    A = fill(-1 / (R * C) - 1 / (L * C), 1, 1)
+    G = transfer_function(A, [1], [1], 0, s)
+    @test iszero_expr(G[1] - 1 / (s + 1 / (R * C) + 1 / (L * C)))
+end
+
+@testset "cancellation" begin
+    A = [-R 0; 0 -L]
+    G = transfer_function(A, [1, 0], [1, 0], 0, s)
+    @test iszero_expr(G[1] - 1 / (s + R))
+    G = transfer_function(A, [1, 0], [1, 0], 0, s; simplify = true)
+    @test isequal(G[1], simplify_fractions(1 / (s + R)))
+    # decoupled input-output pairs are exactly zero
+    G = transfer_function(A, [1 0; 0 1], [1 0; 0 1], zeros(2, 2), s)
+    @test isequal(value(G[1, 2]), 0)
+    @test isequal(value(G[2, 1]), 0)
+end
+
+@testset "symbolic array" begin
+    @variables a[1:2, 1:2]
+    G = transfer_function(a, [1, 0], [1, 0], 0, s)
+    hand = (s - a[2, 2]) / ((s - a[1, 1]) * (s - a[2, 2]) - a[1, 2] * a[2, 1])
+    @test iszero_expr(G[1] - hand)
+    @test_throws ArgumentError frequency_response(G, s, [1.0])
+end
+
+@testset "6x6 sparse symbolic" begin
+    @variables p[1:16]
+    A = zeros(Num, 6, 6)
+    for i in 1:6
+        A[i, i] = -p[i]
+        i < 6 || continue
+        A[i, i + 1] = p[6 + i]
+        A[i + 1, i] = -p[11 + i]
+    end
+    B = [1; zeros(Int, 5)]
+    G = transfer_function(A, B, reverse(B), 0, s)
+    vals = Dict(p[i] => 0.3 + i / 7 for i in 1:16)
+    Anum = Float64.(value.(substitute.(A, Ref(vals); fold = Val(true))))
+    ωs = [0.1, 1.0, 3.0]
+    H = frequency_response(substitute.(G, Ref(vals)), s, ωs)
+    for (i, ω) in enumerate(ωs)
+        @test H[1, 1, i] ≈ reference(Anum, B, reverse(B)', 0, ω)
+    end
+end
+
+@testset "random numeric systems" begin
+    rng = MersenneTwister(1)
+    ωs = range(0.0, 10.0, length = 7)
+    for (nx, nu, ny) in ((1, 1, 1), (2, 3, 1), (3, 1, 2), (4, 2, 2), (6, 2, 3))
+        A, B = randn(rng, nx, nx), randn(rng, nx, nu)
+        C, D = randn(rng, ny, nx), randn(rng, ny, nu)
+        H = frequency_response(transfer_function(A, B, C, D, s), s, ωs)
+        @test H isa Array{ComplexF64, 3}
+        @test size(H) == (ny, nu, length(ωs))
+        for (i, ω) in enumerate(ωs)
+            @test H[:, :, i] ≈ reference(A, B, C, D, ω) rtol = 1.0e-8
+        end
+    end
+end
+
+@testset "integer grid and complex-valued functions" begin
+    G = transfer_function(fill(-1, 1, 1), [1], [1], 0, s)
+    @test frequency_response(G, s, 0:2) ≈ reshape(1 ./ (im .* (0:2) .+ 1), 1, 1, 3)
+    # a delay is not a state-space system, but the matrix can be evaluated
+    H = frequency_response(reshape([exp(-s) * sqrt(s)], 1, 1), s, [2.0])
+    @test H[1] ≈ exp(-2im) * sqrt(2im)
+end
+
+@testset "no states" begin
+    D = Num[1 R; 0 L]
+    G = transfer_function(zeros(0, 0), zeros(0, 2), zeros(2, 0), D, s)
+    @test isequal(G, D)
+    H = frequency_response(transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), 2, s), s, [0.0, 1.0])
+    @test H == fill(2.0 + 0.0im, 1, 1, 2)
+end
+
+@testset "poles on the grid" begin
+    integrator = transfer_function(zeros(1, 1), [1], [1], 0, s)
+    H = frequency_response(integrator, s, [0.0, 1.0])
+    @test !isfinite(H[1])
+    @test H[2] ≈ -im
+    oscillator = transfer_function([0 1; -1 0], [0, 1], [1, 0], 0, s)
+    H = frequency_response(oscillator, s, [1.0, 2.0])
+    @test !isfinite(H[1])
+    @test H[2] ≈ -1 / 3
+end
+
+@testset "damped cascade" begin
+    # `(s^2 + δs + 1)^2` expanded has the coefficient `2 + δ^2`, which rounds to `2.0`
+    δ = 1.0e-8
+    A = [0 1 0 0; -1 -δ 0 0; 0 0 0 1; 1 0 -1 -δ]
+    for simplify in (false, true)
+        G = transfer_function(A, [0, 1, 0, 0], [0 0 1 0], 0, s; simplify)
+        @test frequency_response(G, s, [1.0])[1] ≈ 1 / (im * δ)^2 rtol = 4 * eps()
+    end
+end
+
+using Symbolics.SymbolicUtils: iscall, isdiv, ispow, arguments
+@testset "`exact = false`" begin
+    # far from resonances both evaluations agree, also with `BigInt` and rational coefficients
+    rng = MersenneTwister(2)
+    A, B, C, D = randn(rng, 4, 4), randn(rng, 4, 2), randn(rng, 3, 4), randn(rng, 3, 2)
+    ωs = range(0.0, 10.0, length = 7)
+    q = 10_000_000
+    for G in (
+            transfer_function(A, B, C, D, s),
+            transfer_function(diagm([-q, -q, -q]), [1, 1, 1], [1, 0, 0], 0, s),
+            transfer_function(fill(-1 // 3, 1, 1), [1], [1], 0, s),
+        )
+        H = frequency_response(G, s, ωs; exact = false)
+        @test H ≈ frequency_response(G, s, ωs) rtol = 1.0e-10
+    end
+    # at the resonance of the damped cascade the `ComplexF64` evaluation loses every digit
+    δ = 1.0e-8
+    G = transfer_function([0 1 0 0; -1 -δ 0 0; 0 0 0 1; 1 0 -1 -δ], [0, 1, 0, 0], [0 0 1 0], 0, s)
+    @test !(frequency_response(G, s, [1.0]; exact = false)[1] ≈ 1 / (im * δ)^2)
+end
+
+has_division(x) = iscall(x) &&
+    (isdiv(x) || ispow(x) && value(arguments(x)[2]) < 0 || any(has_division, arguments(x)))
+
+@testset "fractions nested in powers" begin
+    @variables t
+    # `a == s` for every `t != 0`, so `sI - A` is identically singular
+    a = s + (1 + 1 / t)^2 - 1 - 2 / t - 1 / t^2
+    for simplify in (false, true)
+        @test_throws ArgumentError transfer_function(fill(a, 1, 1), [1], [1], 0, s; simplify)
+        G = transfer_function(fill(-(1 + 1 / t)^2, 1, 1), [1], [1], 0, s; simplify)
+        @test !any(has_division, Symbolics.arguments(Symbolics.unwrap(G[1])))
+        @test exact_value(G[1], s => big(2), t => big(3)) == 1 // (2 + (1 + 1 // big(3))^2)
+    end
+end
+
+@testset "constants of the result above `typemax(Int)`" begin
+    G = transfer_function(fill(s - 4_000_000_000, 1, 1), [1 // 4_000_000_000], [1], 0, s)
+    @test value(G[1]) == 1 // big(16_000_000_000_000_000_000)
+    G = transfer_function(fill(s - 3, 1, 1), [1 // typemax(Int)], [1], 0, s)
+    @test value(G[1]) == 1 // (3 * big(typemax(Int)))
+    # `/` divides the coefficients of monomials in the arithmetic of their types
+    m = typemax(Int64)
+    G = transfer_function(fill(-2s, 1, 1), [1 // m], [1], 0, s)
+    @test only(frequency_response(G, s, [1])) == ComplexF64(0, -1 // (3 * big(m)))
+end
+
+@testset "integer-valued rational exponents" begin
+    @variables t
+    a = s + (1 + 1 / t)^(2 // 1) - 1 - 2 / t - 1 / t^2
+    @test_throws ArgumentError transfer_function(fill(a, 1, 1), [1], [1], 0, s)
+    # `1 - 2^-60` rounds to `1.0`, so only the exact evaluation sees the difference
+    g = s^(2 // 1) + (1 - 1 // Int64(2)^60)
+    @test frequency_response(fill(g, 1, 1), s, [1.0])[1] == -(2.0^-60)
+end
+
+@testset "a non-rational entry does not change how rational entries are evaluated" begin
+    ω, δ = 0.1, 1.0e-9
+    q = Rational{BigInt}(ω)
+    A = Num[0 1 0 0; -q^2 -δ 0 0; 0 0 0 1; 1 0 -q^2 -δ]
+    G = transfer_function(A, [0, 1, 0, 0], [0 0 1 0], 0, s)
+    resonance = -1 / (δ * ω)^2
+    H = frequency_response([G[1] exp(-s)], s, [ω])
+    @test H[1] ≈ resonance rtol = 4 * eps()
+    @test H[2] ≈ exp(-im * ω)
+    # results go back to the places of their entries
+    M = [exp(-s) G[1]; G[1] exp(-2s)]
+    H = frequency_response(M, s, [ω, ω])
+    for k in 1:2
+        @test H[:, :, k] ≈ [exp(-im * ω) resonance; resonance exp(-2im * ω)] rtol = 4 * eps()
+    end
+    # also if the axes of `G` do not start at 1
+    inds = Base.IdentityUnitRange(2:3)
+    padded = Matrix{Num}(undef, 3, 3)
+    padded[2:3, 2:3] = M
+    for exact in (true, false)
+        offset = frequency_response(view(padded, inds, inds), s, [ω]; exact)
+        @test offset == frequency_response(M, s, [ω]; exact)
+    end
+end
+
+@testset "`exact = false` evaluates entries as written" begin
+    @test frequency_response(fill(Num(Inf), 1, 1), s, [0.0]; exact = false)[1] === Inf + 0.0im
+    power(n) = frequency_response(fill((1 + s)^n, 1, 1), s, [0.0]; exact = false)
+    @test power(256)[1] == 1
+    # expanding the power would allocate megabytes
+    power(2)
+    @test @allocated(power(256)) < 2 * @allocated(power(2))
+end
+
+@testset "`exact = false` leaves exponents as written" begin
+    approximate(g, ω) = frequency_response(fill(g, 1, 1), s, [ω]; exact = false)[1]
+    # `2^53 + 1` is not a `Float64`
+    n = big(2)^53 + 1
+    @test approximate(s^n, 1.0) == im
+    # also next to coefficients which are converted
+    @test approximate((1 // 2) * s^n + 1 // 2, 1.0) == 0.5 + 0.5im
+    @test approximate(1 / (s^n + big(1)), 1.0) == 1 / (1 + im)
+    # no `Int` holds this exponent
+    @test approximate((1 + s)^1.0e30, 0.0) == 1
+    @test approximate(s^(2 // 1), 3.0) ≈ -9
+end
+
+# `_integer_power` takes an integer, which must not become a float before evaluation
+_integer_power(x, n::Integer) = x^n
+@register_symbolic _integer_power(x, n::Integer)
+
+@testset "other functions are evaluated as given" begin
+    G = fill(_integer_power(s, big(2)) + 1 // 3, 1, 1)
+    for exact in (true, false)
+        @test frequency_response(G, s, [2.0]; exact)[1] ≈ -4 + 1 / 3
+    end
+end
+
+_complex_only(x::ComplexF64) = exp(-x)
+@register_symbolic _complex_only(x)
+
+@testset "irrational and `BigFloat` frequencies" begin
+    # an irrational frequency is rounded to `Float64` first
+    @test only(frequency_response(fill(s, 1, 1), s, [π])) == ComplexF64(0, π)
+    @test only(frequency_response(fill(s, 1, 1), s, [π]; exact = false)) == ComplexF64(0, π)
+    # `BigFloat` frequencies and constants are exact with `exact = true` and rounded otherwise
+    w = BigFloat(1) + BigFloat(2)^(-60)
+    response(g, ω; exact) = only(frequency_response(fill(g, 1, 1), s, [ω]; exact))
+    @test response(s^2 + 1, w; exact = true) == ComplexF64(1 - Rational{BigInt}(w)^2)
+    @test response(s^2 + 1, w; exact = false) == 0
+    @test response(s^2 + w, 1.0; exact = true) == 2.0^-60
+    @test response(s^2 + w, 1.0; exact = false) == 0
+    # other functions are called with a `ComplexF64`
+    @test response(_complex_only(s), BigFloat(1); exact = true) == exp(-im)
+end
+
+@testset "degree limit of the exact evaluation" begin
+    for g in (s^typemax(Int64), s^1.0e30, (1 + s)^1.0e30, ((1 + s)^200)^200)
+        @test_throws "pass `exact = false`" frequency_response(fill(g, 1, 1), s, [0])
+    end
+    @test only(frequency_response(fill((1 + s)^1.0e30, 1, 1), s, [0]; exact = false)) == 1
+    # many terms of low degree are within the limit
+    @test only(frequency_response(fill(sum(k -> s^k, 1:200), 1, 1), s, [0])) == 0
+end
+
+@testset "infinite frequencies" begin
+    G = fill(Num(3), 1, 1)
+    @test_throws ArgumentError frequency_response(G, s, [Inf])
+    @test frequency_response(G, s, [Inf]; exact = false)[1] == 3
+    @test_throws ArgumentError frequency_response(fill(exp(-s), 1, 1), s, [Inf])
+    @test_throws ArgumentError frequency_response(fill(exp(-s), 1, 1), s, [NaN])
+end
+
+@testset "free parameters" begin
+    G = transfer_function(fill(-1 / T, 1, 1), [1 / T], [1], 0, s)
+    @test_throws ArgumentError frequency_response(G, s, [1.0])
+    H = frequency_response(substitute(G, Dict(T => 2)), s, [0.5])
+    @test H[1] ≈ 1 / (1 + im)
+end
+
+# machine integers would wrap around in all of these
+@testset "large integer and rational constants" begin
+    p = Int32(100_000)
+    big_p = big(p)
+    for A in (diagm(fill(-p, 3)), diagm(fill(Num(-p), 3)))
+        G = transfer_function(A, [1, 1, 1], [1, 0, 0], 0, s)
+        @test frequency_response(G, s, [0.0])[1] ≈ 1.0e-5
+        @test exact_value(G[1], s => big(2)) == 1 // (big_p + 2)
+        G = transfer_function(A, [1, 1, 1], [1, 0, 0], 0, s; simplify = true)
+        @test exact_value(G[1], s => big(2)) == 1 // (big_p + 2)
+    end
+
+    q = 10_000_000
+    G = transfer_function(diagm([-q, -q, -q]), [1, 1, 1], [1, 0, 0], 0, s)
+    @test frequency_response(G, s, [0.0])[1] ≈ 1.0e-7
+    @test exact_value(G[1], s => big(0)) == 1 // big(q)
+
+    r = 1 // 100_003
+    G = transfer_function(diagm(fill(-r, 4)), [1, 1, 1, 1], [1, 0, 0, 0], 0, s)
+    @test exact_value(G[1], s => big(0)) == 100_003
+    @test frequency_response(G, s, [0.0])[1] ≈ 100_003
+
+    # constants inside symbolic entries
+    @variables a b
+    A = [-q * a b; 0 -q * a + (1 // q) * b]
+    G = transfer_function(A, [0, q * b], [q, 0], 0, s)
+    at = (s => big(3), a => big(5), b => big(7))
+    hand = big(q)^2 * 7^2 // ((3 + big(q) * 5) * (3 + big(q) * 5 - 7 // big(q)))
+    @test exact_value(G[1], at...) == hand
+
+    # multinomial coefficients above `typemax(Int64)`
+    G = transfer_function(fill((a + b)^70, 1, 1), [1], [1], 0, s)
+    @test exact_value(G[1], s => big(0), a => big(1), b => big(1)) == -1 // big(2)^70
+
+    # floating-point constants whose products are outside the range of `Float64`
+    for K in (1.0e200, 1.0e-200)
+        G = transfer_function(diagm(fill(-K, 2)), [1, 1], [1, 0], 0, s)
+        @test exact_value(G[1], s => big(0)) == 1 // Rational{BigInt}(K)
+    end
+end
+
+@testset "floating-point constants are combined exactly" begin
+    K = 1.0e100
+    # `K + 1 - K` must not be lost: the transfer function is `s / (s + K)`
+    G = transfer_function([-K 0; 0 -1], [K, 0], [-1, 0], 1, s)
+    num = Symbolics.arguments(Symbolics.unwrap(G[1]))[1]
+    @test isequal(num, Symbolics.unwrap(s^2 + 1.0 * s))
+    @test frequency_response(G, s, [1.0])[1] ≈ 1.0e-100im
+
+    @variables q
+    for x in (Inf, -Inf, NaN, 1 // 0, -1 // 0, x -> Inf * x)
+        v = x isa Function ? x(q) : x
+        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [v], [1], 0, s)
+        @test_throws ArgumentError transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), v, s)
+    end
+    for g in (Num(1 // 0), s + 1 // 0, s * (-1 // 0), Num(Inf))
+        @test_throws ArgumentError frequency_response(fill(g, 1, 1), s, [1.0])
+    end
+end
+
+@testset "constants are returned as machine numbers" begin
+    G = transfer_function(fill(-2.5, 1, 1), [1], [1], 0, s)
+    at_half = value(substitute(G[1], Dict(s => 0.5); fold = Val(true)))
+    @test at_half isa Float64
+    @test at_half ≈ 1 / 3
+    G = transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), 1 // 3, s)
+    @test value(G[1]) === 1 // 3
+    @variables q[1:2]
+    G = transfer_function(fill(-q[1], 1, 1), [sin(2 * q[2])], [1], 0, s)
+    @test isequal(G[1], sin(2 * q[2]) / (q[1] + s))
+end
+
+@testset "sizes" begin
+    A, B, C, D = zeros(2, 2), zeros(2, 3), zeros(1, 2), zeros(1, 3)
+    @test size(transfer_function(A, B, C, D, s)) == (1, 3)
+    @test_throws DimensionMismatch transfer_function(zeros(2, 3), B, C, D, s)
+    @test_throws DimensionMismatch transfer_function(A, zeros(3, 3), C, D, s)
+    @test_throws DimensionMismatch transfer_function(A, zeros(3), C, D, s)
+    @test_throws DimensionMismatch transfer_function(A, B, zeros(1, 3), D, s)
+    @test_throws DimensionMismatch transfer_function(A, B, zeros(3), D, s)
+    @test_throws DimensionMismatch transfer_function(A, B, C, zeros(3, 1), s)
+    @test_throws DimensionMismatch transfer_function(A, B, C, zeros(3), s)
+    @test_throws DimensionMismatch transfer_function(A, B, C, 0, s)
+end
+
+@testset "`s` must be a variable" begin
+    @variables t x(t) a[1:2]
+    for v in (1 / t, 2t, t + 1, t^2, Num(1), Num(π), sin(t))
+        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [1], [1], 0, v)
+        @test_throws ArgumentError frequency_response(fill(Num(1), 1, 1), v, [1.0])
+    end
+    # a dependent variable or an array element is a variable
+    for v in (x, a[1])
+        G = transfer_function(fill(-1, 1, 1), [1], [1], 0, v)
+        for exact in (true, false)
+            @test only(frequency_response(G, v, [1.0]; exact)) ≈ 1 / (1 + im)
+        end
+    end
+end
+
+@testset "dependent variables with rational arguments" begin
+    @variables x(..)
+    v = x(1 // 3)
+    response = frequency_response(fill((1 // 2) * v + 1 // 4, 1, 1), v, [2]; exact = false)
+    @test only(response) == 0.25 + im
+end
+
+@testset "transfer function exponent range" begin
+    n = big(2)^Sys.WORD_SIZE
+    A, B, C = zeros(0, 0), zeros(0, 1), zeros(1, 0)
+    for e in (n, -n, Float64(n))
+        @test_throws ArgumentError transfer_function(A, B, C, s^e, s)
+    end
+    @test_throws ArgumentError transfer_function(A, B, C, (1 + s^cld(typemax(Int), 2))^2, s)
+end
+
+@testset "identically zero denominators" begin
+    z = (s + 1)^2 - s^2 - 2s - 1
+    @variables q
+    zq = (s + q)^2 - s^2 - 2q * s - q^2
+    for d in (z, zq), (A, B, C, D) in (
+                (fill(1 / d, 1, 1), [1], [1], 0), (fill(-1, 1, 1), [1 / d], [1], 0),
+                (fill(-1, 1, 1), [1], [1 / d], 0), (fill(-1, 1, 1), [1], [1], 1 / d),
+                (fill(-1 + 1 / (1 + 1 / d), 1, 1), [1], [1], 0), (fill(-1 + d^-2, 1, 1), [1], [1], 0),
+            )
+        @test_throws ArgumentError transfer_function(A, B, C, D, s)
+    end
+    for g in (1 / z, 1 / ((s / z)^2))
+        @test_throws ArgumentError frequency_response(fill(g, 1, 1), s, [1.0])
+        @test_throws ArgumentError transfer_function(fill(-1, 1, 1), [1], [1], g, s)
+    end
+end
