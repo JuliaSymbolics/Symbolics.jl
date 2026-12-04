@@ -549,8 +549,26 @@ end
     @test isequal(dstar_derivative(3, x), Num(0))
 end
 
+@testset "roots that share a graph vertex" begin
+    @variables x y z v[1:2]
+    u = x^2 + y^2
+    t = (u^2 + u * y) * (u^2 + y)
+    d = Differential(z)(z * t)
+    reduction = sum(abs2, u .* v .+ y)
+    scalar = Num(Symbolics.scalarize(reduction))
+    at = Dict(x => 1, y => 1, v[1] => 1, v[2] => 2)
+    for (a, b, expected) in ((d, t, [98 114]), (reduction, scalar, [52 68]))
+        @test !isequal(a, b)
+        for roots in ([a, b], [b, a], [a], [b])
+            J = dstar_jacobian(roots, [x, y])
+            actual = value.(substitute.(J, (at,); fold = Val(true)))
+            @test actual == repeat(expected, length(roots), 1)
+        end
+    end
+end
+
 @testset "requested expressions that expand" begin
-    @variables x v[1:2] a
+    @variables x y v[1:2] a f(..)
     n = norm(v)
     vc = collect(v)
     grad = [Symbolics.derivative(n, vi) for vi in vc]
@@ -564,7 +582,13 @@ end
     e = Differential(x)(x^2)
     J = dstar_jacobian([e, e^2], [e, x])
     @test isequal(J[:, 1], [Num(1), 2Num(e)])
-    @test isequal(expand_derivatives.(J[:, 2]), [Num(2), 8x])
+    @test isequal(J[:, 2], [Num(2), 8x])
+    @test build_function(J[2, 2], x; expression = Val{false})(3) == 24
+    @test build_function(dstar_derivative(e^2, x), x; expression = Val{false})(3) == 24
+    @test isequal(dstar_derivative(sin(e^2), e^2), cos(e^2))
+
+    opaque = Differential(x)(f(x))
+    @test isequal(dstar_derivative(y * (Differential(x)(x) + opaque), y), 1 + opaque)
 
     s = sum(abs2, v .- a)
     J = dstar_jacobian([s^2], [s, a])
