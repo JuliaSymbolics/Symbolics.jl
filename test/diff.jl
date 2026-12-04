@@ -782,6 +782,16 @@ end
     @test isequal(der, dfoobar1(x + 2y, y)[1] * 2 + dfoobar2(x + 2y, y)[1])
 end
 
+@testset "Derivatives with respect to nested array receivers" begin
+    @variables A::Vector{Vector{Real}}
+    # Specify the inner array shape explicitly; nested element shapes are not inferred.
+    inner = SymbolicUtils.term(getindex, unwrap(A), 1; type = Vector{Real}, shape = [1:3])
+    ex = SymbolicUtils.term(getindex, inner, 2; type = Real)
+    D = Differential(inner)
+    @test isequal(unwrap(expand_derivatives(D(ex))), unwrap(D(ex)))
+    @test isequal(unwrap(Symbolics.derivative(ex, inner)), unwrap(D(ex)))
+end
+
 @testset "Derivative of x'x" begin
     @variables x[1:3] y[1:3]
     @test isequal(Symbolics.derivative(x'x, x[1]), 2x[1])

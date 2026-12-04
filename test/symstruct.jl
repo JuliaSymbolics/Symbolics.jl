@@ -421,6 +421,14 @@ end
                fields.matrix[i, 2])
         @test iszero(Symbolics.derivative(ex, i))
     end
+    @variables out(t)::IndexedFields
+    # Call roots may depend on other variables, including a different index.
+    @test iszero(Symbolics.derivative(out.matrix[1, i], i))
+    @test iszero(Symbolics.derivative(dependent.matrix[j, 1], j))
+    # Index-only dependence still requires a zero of the projected field's type.
+    @variables recs::Vector{Record1}
+    @test_throws ArgumentError Symbolics.derivative(Symbolics.wrap(recs[i]).y, i)
+
     # A dependence in the record itself must survive even when i is also an index.
     for ex in (dependent.row.w[i], Symbolics.wrap(dependent.rows[i]).w[j], dependent.matrix[1, i])
         Di = Differential(i)

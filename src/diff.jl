@@ -661,12 +661,14 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
+                # An intermediate array receiver is an independent differentiation variable.
+                projection_has_receiver(arg, D.x) && return D(arg)
                 arr = arguments(arg)[1]
                 if !iscall(arr)
                     # A constant array or array variable has no element expressions for the derivative to
                     # flow through, and indices are discrete. Only differentiating with respect to the array
                     # itself stays unevaluated.
-                    return projection_has_receiver(arg, D.x) ? D(arg) : differential_zero(arg)
+                    return differential_zero(arg)
                 end
                 if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
                     operation(arr) === ifelse_branching)
