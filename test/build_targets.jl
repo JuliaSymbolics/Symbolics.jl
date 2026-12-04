@@ -312,21 +312,28 @@ end
         end
     end
 
-    @testset "fabs parameter" begin
-        root = realroot(x^3 + a * x + b, Dict(a => 3.0, b => 2.0))
-        code = build_function([root], a, b; target = Symbolics.CTarget(), rhsnames = [:fabs, :constant])
+    @variables c
+    cubic = (x^3 + a * x + b, [a, b], [3.0, 2.0], (2.0, 3.0, 0.0, 1.0))
+    general = (x^3 + a * x^2 + b * x + c, [a, b, c], [1.0, 3.0, 2.0], (2.0, 3.0, 1.0, 1.0))
+    @testset "parameters $rhsnames" for ((p, params, values, coefficients), rhsnames) in (
+            (cubic, [:fabs, :constant]),
+            (cubic, [:pow, :constant]),
+            (general, [:pow, :linear, :constant]),
+        )
+        root = realroot(p, Dict(params .=> values))
+        code = build_function([root], params...; target = Symbolics.CTarget(), rhsnames)
         driver = """
         #include <stdio.h>
         int main(void) {
             double r;
-            diffeqf(&r, 3.0, 2.0);
+            diffeqf(&r, $(join(values, ", ")));
             printf("%.17g\\n", r);
             return 0;
         }
         """
         with_compiled_c(code, driver) do executable
             r = parse(Float64, readchomp(`$executable`))
-            @test abs(r^3 + 3r + 2) < 1.0e-12
+            @test abs(evalpoly(r, coefficients)) <= 32eps(Float64) * evalpoly(abs(r), coefficients)
         end
     end
 end

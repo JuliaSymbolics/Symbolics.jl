@@ -743,7 +743,7 @@ end
 function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(), lhsname = :du,
-        rhsnames = [Symbol("MTK$i") for i in 1:length(args)], call_head = Symbol
+        rhsnames = [Symbol("MTK$i") for i in 1:length(args)], rewrite_call = identity
     )
     O = value(O)
     O isa BasicSymbolic || return O
@@ -754,17 +754,18 @@ function numbered_expr(
         end
     end
     if iscall(O)
+        O = rewrite_call(O)
         op = operation(O)
         if op === getindex
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
             Expr(
-                :call, call_head(op),
+                :call, Symbol(op),
                 (
                     numbered_expr(
                         x, varnumbercache, args...; offset = offset, lhsname = lhsname,
-                        rhsnames = rhsnames, varordering = varordering, call_head = call_head
+                        rhsnames = rhsnames, varordering = varordering, rewrite_call = rewrite_call
                     ) for x in sorted_arguments(O)
                 )...
             )
@@ -796,31 +797,36 @@ numbered_expr(c::Num,args...;kwargs...) = error("Num found")
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
 
+# Rewrite the Cardano operations while their arguments are symbolic: `coperators` lowers
+# the powers in an expanded radicand to products, avoiding `pow` calls that a parameter
+# of the same name would shadow.
+function expand_cardano_for_c(O)
+    op = operation(O)
+    op === cardano_cbrt || op === cardano_root || return O
+    args = arguments(O)
+    Q, R = args[1], args[2]
+    sqrtD = term(ssqrt, expand(Q^3 + R^2))
+    S = term(scbrt, R + sqrtD)
+    T = term(scbrt, R - sqrtD)
+    op === cardano_root && return S + T
+    return value(args[3]) == 1 ? S : T
+end
+
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
 function coperators(expr)
     expr isa Expr || return expr
-    if expr.head === :call
-        op = expr.args[1]
-        if op === cardano_cbrt || op === cardano_root
-            Q, R = expr.args[2], expr.args[3]
-            sqrtD = :(sqrt($Q^3 + $R^2))
-            S = :(cbrt($R + $sqrtD))
-            T = :(cbrt($R - $sqrtD))
-            if op === cardano_root
-                return coperators(:($S + $T))
-            end
-            return coperators(expr.args[4] == 1 ? S : T)
-        elseif op isa Symbol
-            expr.args[1] = get(c_safe_function_renames, op, op)
+    for e in expr.args
+        if e isa Expr
+            coperators(e)
         end
     end
+    if expr.head == :call && expr.args[1] isa Symbol
+        expr.args[1] = get(c_safe_function_renames, expr.args[1], expr.args[1])
+    end
     for i in eachindex(expr.args)
-        arg = expr.args[i]
-        if arg isa Expr
-            expr.args[i] = coperators(arg)
-        elseif arg isa Rational
-            expr.args[i] = float(arg)
+        if expr.args[i] isa Rational
+            expr.args[i] = float(expr.args[i]) # Evaluate rational numbers to floating-point
         end
     end
     # Introduce another factor 1 to prevent contraction of terms like "5 * t" to "5t" (not valid C code)
@@ -970,16 +976,12 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
 
     varnumbercache = buildvarnumbercache(args...)
-    function c_call_head(op)
-        return (op === cardano_cbrt || op === cardano_root) ? op : Symbol(op)
-    end
-
     equations = String[]
     for col in 1:size(ex, 2), row in 1:size(ex, 1)
         lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
         rhs = numbered_expr(
             value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
-            rhsnames = rhsnames, offset = -1, call_head = c_call_head
+            rhsnames = rhsnames, offset = -1, rewrite_call = expand_cardano_for_c
         )
         push!(equations, string(lhs, " = ", coperators(rhs), ";"))
     end
