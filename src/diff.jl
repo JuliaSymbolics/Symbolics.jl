@@ -1987,54 +1987,55 @@ _is_slice(x::SymbolicT) =
 
 # The elements of the vector `slice` at the one-based `positions`, indexed from the unsliced array
 function _slice_components(slice::SymbolicT, positions)
-    axis = only(SU.shape(slice))
-    return SymbolicT[_sliced_element(slice, Any[axis[p]]) for p in positions]
+    array, indices = _unnest_slice(slice)
+    d = findfirst(_is_range_index, indices)::Int
+    axis = indices[d] isa Colon ? SU.shape(array)[d] : indices[d]
+    return SymbolicT[(indices[d] = axis[p]; array[indices...]) for p in positions]
 end
 
-# The element of `array` at `indices`. A slice is not indexed itself: the indices are mapped to those
-# of the array it slices, which is itself a slice if a symbolic index left the two nested.
-function _sliced_element(array::SymbolicT, indices::Vector{Any})
-    _is_slice(array) || return array[indices...]
-    parent, args... = arguments(array)
+# The unsliced array under the slice `x` and the index into each of its dimensions, composed through
+# the slices which a symbolic index leaves nested
+function _unnest_slice(x::SymbolicT)
+    parent, args... = arguments(x)
+    indices = Any[unwrap_const(arg) for arg in args]
+    _is_slice(parent) || return parent, indices
+    array, parent_indices = _unnest_slice(parent)
     sliced = 0
-    parent_indices = Any[]
-    for arg in args
-        index = unwrap_const(arg)
-        if _is_range_index(index)
-            i = indices[sliced += 1]
-            # `:` keeps the axis of the parent, while a range is indexed from one
-            push!(parent_indices, index isa Colon ? i : i isa Int ? index[i] : SConst(index)[i])
-        else
-            push!(parent_indices, index)
-        end
+    for (d, index) in enumerate(parent_indices)
+        _is_range_index(index) || continue
+        outer = indices[sliced += 1]
+        # `:` keeps the axis of the parent, while a range is indexed from one
+        parent_indices[d] = outer isa Colon ? index : index isa Colon ? outer :
+            outer isa Union{Int, AbstractRange} ? index[outer] : SConst(index)[outer]
     end
-    return _sliced_element(parent, parent_indices)
+    return array, parent_indices
 end
 
 # Whether `x` contains a slice whose own indexing may select other elements than it was sliced to.
-# SymbolicUtils loses the range of a slice that is sliced again, and mistranslates the indices of
+# SymbolicUtils can lose the range of a slice that is sliced again, and mistranslates the indices of
 # offset axes unless the slice has a range for them.
 function _has_misindexed_slice(x::SymbolicT)
-    iscall(x) || return false
-    args = arguments(x)
+    # the arguments of a called function or lazy operator are not indexed with its elements
+    iscall(x) && !_is_indexable_leaf(x) || return false
     if _is_slice(x)
-        # a symbolic index leaves a slice of a slice nested, and the ranges of the inner one are lost
-        _is_slice(args[1]) && any(a -> unwrap_const(a) isa AbstractRange, arguments(args[1])) && return true
+        args = arguments(x)
+        # the indices of `array` start after `skip`; composing those of a nested slice allocates
+        array, indices, skip = _is_slice(args[1]) ? (_unnest_slice(x)..., 0) : (args[1], args, 1)
         @match x begin
             BSImpl.ArrayOp(; output_idx, ranges) => begin
                 sliced = 0
-                for d in 2:length(args)
-                    index = unwrap_const(args[d])
+                for d in 1:(length(indices) - skip)
+                    index = unwrap_const(indices[d + skip])
                     index isa Union{Colon, AbstractRange} || continue
                     sliced += 1
-                    _selects(get(ranges, output_idx[sliced], nothing), index, args[1], d - 1) || return true
+                    _selects(get(ranges, output_idx[sliced], nothing), index, array, d) || return true
                 end
             end
             _ => nothing
         end
-        return _has_misindexed_slice(args[1])
+        return _has_misindexed_slice(array)
     end
-    for a in args
+    for a in arguments(x)
         _is_array(a) && _has_misindexed_slice(a) && return true
     end
     return false
@@ -2044,8 +2045,9 @@ end
 _selects(range::StepRange{Int, Int}, index, array::SymbolicT, d::Int) = range == index
 function _selects(::Nothing, index, array::SymbolicT, d::Int)
     shape = SU.shape(array)
-    shape isa SU.ShapeVecT && first(shape[d]) != 1 && return false
-    return index isa Colon || index == 1:length(index)
+    # without a range, position `k` reaches the element at `k - first_index + 1`
+    first_index = shape isa SU.ShapeVecT ? first(shape[d]) : 1
+    return index isa Colon ? first_index == 1 : index == (1:length(index)) .+ (1 - first_index)
 end
 
 # Whether `_components` splits a slice of `x` through `x`

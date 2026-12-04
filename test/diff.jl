@@ -1683,7 +1683,7 @@ end
 end
 
 @testset "Slices under `:` select the elements they were sliced to" begin
-    @variables x y u[1:8] w[0:5] v[-2:3] h(..)[0:5] N[0:5, 3:4] M[1:6, 1:3]
+    @variables x y u[1:8] w[0:5] v[-2:3] h(..)[0:5] N[0:5, 3:4] M[1:6, 1:3] g(..)[1:3]
     for E in (false, true)
         field = (x * w[:])[2:3]
         @test isequal(expand_derivatives(Divergence{E}([x, y])(field)), w[2])
@@ -1730,8 +1730,19 @@ end
         @test isequal(Symbolics._scalarized(unwrap(x * field)[1:2]), [unwrap(x) * c for c in components[1:2]])
         @test isequal(expand_derivatives(Divergence{true}([x, y])(unwrap(x * field)[1:2])), components[1])
     end
+    # nested slices which SymbolicUtils indexes correctly stay supported in computed vectors
+    for field in (sin.(M)[i, 1:3][2:3], sin.(M)[2:6, i][2:4][2:3], sin.(g(M[i, :])), sin.(w[:][2:4][:]), sin.(g(w[:])))
+        components = Symbolics.SU.scalarize(unwrap(field))
+        @test isequal(Symbolics._scalarized(unwrap(field)), components[1:length(components)])
+    end
+    field = sin.(M)[i, 1:3][2:3]
+    @test isequal(Symbolics._scalarized(unwrap(field)), unwrap.([sin(M[i, 2]), sin(M[i, 3])]))
+    for E in (false, true)
+        arg = E ? unwrap(x * field) : x * field
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), sin(M[i, 2]))
+    end
     # computed vectors over such a slice cannot be split without selecting the wrong elements
-    for field in (sin.(u[2:6][:]), sin.(u)[2:6][:], M[:, 1:3] * u[2:4][:], sin.(u[2:6][:])[2:3])
+    for field in (sin.(u[2:6][:]), sin.(w[:][1:3][:]), sin.(u)[2:6][:], M[:, 1:3] * u[2:4][:], sin.(u[2:6][:])[2:3])
         @test_throws ArgumentError Symbolics._scalarized(unwrap(field))
     end
 end
