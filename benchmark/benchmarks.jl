@@ -144,15 +144,21 @@ const SUITE_DJ = SUITE["dstar_jacobian"] = BenchmarkGroup()
 # "sparse"/"mixed": roots contain subtrees with no vars — edges into them can
 # never reach a requested var, exercising D*'s dead-edge handling
 const _DJ_WORKLOADS = [
-    ("simple", unwrap.([sin(dx)*dx^2 + dx]),                    unwrap.([dx])),
-    ("shared", unwrap.([(dx^2+dy^2)^2, (dx^2+dy^2)^2*dy]),      unwrap.([dx,dy])),
-    ("pq",     unwrap.([_dj_t, _dj_u, _dj_t*_dj_u]),            unwrap.([dx,dy])),
-    ("sparse", unwrap.([dx*(dy^3 + sin(dy) + cos(dy*dz)) + dx*(dz^2 + exp(dz*dw)) + sin(dx)*(dy + dz),
-                        dx*log(dy + dz) + dx^2*(dw + dy)]),     unwrap.([dx])),
-    ("mixed",  unwrap.([dx^2 + sin(dz), dy*cos(dz), dx*dy]),    unwrap.([dx,dy])),
-    ("sh4",    unwrap.(spherical_harmonics(4, shx, shy, shz)),    unwrap.([shx,shy,shz])),
-    ("sh5",    unwrap.(spherical_harmonics(5, shx, shy, shz)),    unwrap.([shx,shy,shz])),
-    ("sh8",    unwrap.(spherical_harmonics(8, shx, shy, shz)),    unwrap.([shx,shy,shz])),
+    ("simple", unwrap.([sin(dx) * dx^2 + dx]), unwrap.([dx])),
+    ("shared", unwrap.([(dx^2 + dy^2)^2, (dx^2 + dy^2)^2 * dy]), unwrap.([dx, dy])),
+    ("pq", unwrap.([_dj_t, _dj_u, _dj_t * _dj_u]), unwrap.([dx, dy])),
+    (
+        "sparse", unwrap.(
+            [
+                dx * (dy^3 + sin(dy) + cos(dy * dz)) + dx * (dz^2 + exp(dz * dw)) + sin(dx) * (dy + dz),
+                dx * log(dy + dz) + dx^2 * (dw + dy),
+            ]
+        ), unwrap.([dx]),
+    ),
+    ("mixed", unwrap.([dx^2 + sin(dz), dy * cos(dz), dx * dy]), unwrap.([dx, dy])),
+    ("sh4", unwrap.(spherical_harmonics(4, shx, shy, shz)), unwrap.([shx, shy, shz])),
+    ("sh5", unwrap.(spherical_harmonics(5, shx, shy, shz)), unwrap.([shx, shy, shz])),
+    ("sh8", unwrap.(spherical_harmonics(8, shx, shy, shz)), unwrap.([shx, shy, shz])),
 ]
 
 for (name, roots, vars) in _DJ_WORKLOADS
