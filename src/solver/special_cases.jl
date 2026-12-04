@@ -43,8 +43,7 @@ This special case solver expects a single equation in multiple variables and a
 variable `s` (this can be any Num, `s` is used for convenience). The function generates
 a system of equations to by observing the coefficients of the powers of `s` present in `eq`.
 E.g. a system would look like `a+b = 1`, `a-2b = 3` for the eq `(a+b)s + (a-2b)s^2 - (1)s - (3)s^2 = 0`.
-After generating this system, it calls `symbolic_solve`, which uses `solve_multivar`. `symbolic_solve` was chosen
-instead of `solve_multivar` because it postprocesses the roots in order to simplify them and make them more user friendly.
+After generating this system, it uses the same solver and root postprocessing as `symbolic_solve`.
 
 Generation of system uses cross multiplication in order to simplify the equation and convert it
 to a polynomial like shape.
@@ -97,7 +96,7 @@ function solve_interms_ofvar(eq, s; dropmultiplicity=true, warns=true)
     coeffs, constant = polynomial_coeffs(eq, [s])
     eqs = wrap.(collect(values(coeffs)))
 
-    symbolic_solve(eqs, vars, dropmultiplicity=dropmultiplicity, warns=warns)
+    _symbolic_solve(eqs, vars; dropmultiplicity, warns)
 end
 
 # an attempt at using ia_solve recursively.
