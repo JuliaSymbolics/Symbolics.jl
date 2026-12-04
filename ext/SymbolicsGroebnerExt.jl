@@ -151,7 +151,7 @@ function demote(gb, gb_as_poly, bs_to_poly, vars::Vector{Num}, params::Vector{Nu
     final_result
 end
 
-function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity=true, warns=true)
+function solve_zerodim(eqs, vars; dropmultiplicity = true, warns = true, tentative = false)
     # Reference: Rouillier, F. Solving Zero-Dimensional Systems
     # Through the Rational Univariate Representation.
     # AAECC 9, 433–461 (1999). https://doi.org/10.1007/s002000050114
@@ -239,34 +239,40 @@ function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity=true, wa
         n_iterations += 1
     end
 
-    solutions = []
-
     # first, solve the first minimal polynomial
     @assert length(new_eqs) == length(vars)
     vars_in_1 = Symbolics.get_variables(new_eqs[1])
     setdiff!(vars_in_1, params)
     @assert length(vars_in_1) == 1 && isequal(first(vars_in_1), new_var)
-    minpoly_sols = Symbolics.symbolic_solve(Symbolics.wrap(new_eqs[1]), new_var, dropmultiplicity=dropmultiplicity)
+    minpoly = Symbolics.wrap(new_eqs[1])
+    minpoly_sols = if Symbolics.degree(minpoly, new_var) == 1
+        [-Symbolics.substitute(minpoly, Dict(new_var => 0); fold = Val(false))]
+    else
+        if tentative
+            _, filtered = Symbolics.filter_poly(minpoly, new_var)
+            Symbolics.check_polynomial(filtered; strict = false) || return nothing
+        end
+        Symbolics.symbolic_solve(minpoly, new_var; dropmultiplicity = dropmultiplicity)
+    end
     solutions = [Dict{Num, Any}(new_var => sol) for sol in minpoly_sols]
 
     new_eqs = new_eqs[2:end]
 
     # second, iterate over eqs and sub each found solution
     # then add the roots of the remaining unknown variables 
-    for (i, eq) in enumerate(new_eqs)
+    for eq in new_eqs
         present_vars = setdiff!(Symbolics.get_variables(eq), params)
         present_vars = setdiff!(present_vars, new_var)
         @assert length(present_vars) == 1
         var_tosolve = first(present_vars)
         @assert Symbolics.degree(eq, var_tosolve) == 1
         @assert !isempty(solutions)
+        var_at_zero = Dict(var_tosolve => 0)
         for roots in solutions
-            subbded_eq = Symbolics.substitute(eq, Dict([new_var => roots[new_var]]); fold=Val(false))
-            subbded_eq = Symbolics.substitute(subbded_eq, Dict([var_tosolve => 0]); fold=Val(false))
-            new_var_sols = [-subbded_eq]
-            @assert length(new_var_sols) == 1
-            root = new_var_sols[1]
-            roots[var_tosolve] = root
+            substitution = Dict(new_var => roots[new_var])
+            substituted_eq = Symbolics.substitute(eq, substitution; fold = Val(false))
+            constant = Symbolics.substitute(substituted_eq, var_at_zero; fold = Val(false))
+            roots[var_tosolve] = -constant
         end
     end
 
@@ -305,15 +311,77 @@ function transendence_basis(sys, vars; ntrials = 3)
     return vars[setdiff(collect(1:length(vars)), best_pivots)]
 end
 
+function component_basis(eqs, vars)
+    polynomials, poly_to_bs = Symbolics.symbol_to_poly(eqs)
+    bs_to_poly = Bijections.active_inv(poly_to_bs)
+    indeterminates = collect(keys(bs_to_poly))
+    if isempty(indeterminates) && any(!iszero, polynomials)
+        return (nothing, false)
+    end
+    active_vars = intersect(Symbolics.unwrap.(vars), indeterminates)
+    params = setdiff(indeterminates, active_vars)
+    basis = groebner_basis_poly(polynomials, poly_to_bs; ordering = Lex(vcat(active_vars, params)))
+    poly_vars = [bs_to_poly[v] for v in active_vars]
+    pure_powers = falses(length(poly_vars))
+    for polynomial in basis
+        iszero(polynomial) && continue
+        # Over the parameter field, an empty leading support means the unit ideal
+        # and a pure power for each solve variable means a zero-dimensional ideal.
+        leading_degrees = maximum(m -> Tuple(MP.degree(m, v) for v in poly_vars), MP.monomials(polynomial))
+        support = findall(!iszero, leading_degrees)
+        isempty(support) && return (nothing, false)
+        length(support) == 1 && (pure_powers[only(support)] = true)
+    end
+    symbolic_basis = Symbolics.wrap.(Symbolics.poly_to_symbol(basis, poly_to_bs))
+    return (symbolic_basis, count(pure_powers) < length(vars))
+end
+
 function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, warns = true)
-    sol = solve_zerodim(eqs, vars; dropmultiplicity = dropmultiplicity, warns = warns)
+    return solve_components(eqs, vars; dropmultiplicity, warns, tentative = false)
+end
+
+function solve_components(eqs, vars; dropmultiplicity, warns, tentative)
+    sol = solve_zerodim(eqs, vars; dropmultiplicity, warns, tentative)
     !isnothing(sol) && return sol
+    basis, positive_dimensional = component_basis(eqs, vars)
+    positive_dimensional || return nothing
+    # Factoring preserves components where a coefficient in the free variables vanishes.
+    for (i, eq) in enumerate(basis)
+        _, factors = Symbolics.factor_use_nemo(eq)
+        filter!(f -> !isempty(intersect(Symbolics.get_variables(f), vars)), factors)
+        length(factors) > 1 || continue
+        solutions = []
+        for factor in factors
+            branch = copy(basis)
+            branch[i] = factor
+            branch, _ = component_basis(branch, vars)
+            isnothing(branch) && continue
+            branch_vars = Symbolics.get_variables(branch)
+            active_vars = filter(v -> Symbolics.unwrap(v) in branch_vars, vars)
+            free_vars = setdiff(vars, active_vars)
+            branch_solutions = solve_components(
+                branch, active_vars; dropmultiplicity, warns, tentative = true
+            )
+            if isnothing(branch_solutions)
+                solutions = nothing
+                break
+            end
+            for roots in branch_solutions
+                for x in free_vars
+                    roots[x] = x
+                end
+            end
+            append!(solutions, branch_solutions)
+        end
+        isnothing(solutions) && break
+        return dropmultiplicity ? unique(solutions) : solutions
+    end
     tr_basis = transendence_basis(eqs, vars)
     isempty(tr_basis) && return nothing
     vars_gen = setdiff(vars, tr_basis)
     # Empty vars_gen would send solve_zerodim into an infinite separating-form loop.
     isempty(vars_gen) && return nothing
-    sol = solve_zerodim(eqs, vars_gen; dropmultiplicity = dropmultiplicity, warns = warns)
+    sol = solve_zerodim(eqs, vars_gen; dropmultiplicity, warns, tentative)
     sol === nothing && return nothing
     for roots in sol
         for x in tr_basis
