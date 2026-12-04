@@ -82,6 +82,8 @@ Return Value:
 
 - If `ex` is a scalar, a single function `f(args...)` is returned which
   computes the value of the expression.
+- If `ex` is a `Tuple` or `NamedTuple` (possibly nested), a single out-of-place
+  function `f(args...)` is returned which computes a `Tuple` or `NamedTuple` of values.
 - If `ex` is an `AbstractArray` or an `Arr`, a 2-tuple of functions `(f, f!)`
   is returned:
     - `f(args...)`: the out-of-place function, which computes and returns the
@@ -109,19 +111,18 @@ Keyword Arguments:
       programming language
     - `MATLABTarget`: Generates an anonymous function for use in MATLAB and Octave
       environments
-- `parallel`: The kind of parallelism to use in the generated function. Defaults
-  to `SerialForm()`, i.e. no parallelism, if `ex` is a single expression or an
-  array containing <= 1500 non-zero expressions. If `ex` is an array of > 1500
-  non-zero expressions, then `ShardedForm(80, 4)` is used. See below for more on
-  `ShardedForm`.
-  Note that the parallel forms are not exported and thus need to be chosen like
-  `Symbolics.SerialForm()`.
+- `parallel`: Controls code splitting for `JuliaTarget`. Code generation is
+  serial by default (`parallel = nothing`, equivalent to `Symbolics.SerialForm()`
+  for materialized arrays). For a large, materialized dense array of scalar
+  expressions, `parallel = Symbolics.ShardedForm()` splits the generated code
+  into smaller functions and can shorten compilation. Each shard must be
+  independent of bindings introduced by `postprocess_fbody`, such as observed
+  variables. Symbolic arrays (`Arr`) ignore `parallel`. Use serial code
+  generation for sparse vectors. Qualify parallel forms with `Symbolics`.
   The choices are:
   - `SerialForm()`: Serial execution.
-  - `ShardedForm(cutoff, ncalls)`: splits the output function into sub-functions
-     which contain at most `cutoff` number of output `rhss`. These sub-functions
-     are called by the top-level function that _build_function returns.
-     This helps in reducing the compile time of the generated function.
+  - `ShardedForm(cutoff, ncalls)`: Splits the generated code into smaller functions
+    called by the top-level function.
   - `MultithreadedForm()`: Multithreaded execution with a static split, evenly
     splitting the number of expressions per thread.
 - `fname`: Used by some targets for the name of the function in the target space.
@@ -129,7 +130,7 @@ Keyword Arguments:
   and in-place functions are generated. Defaults to `(true, true)`. A variant that
   is turned off is still returned as a stub so that the 2-tuple shape is kept, and
   calling the stub throws an `ArgumentError`. Only applies when `ex` is an array
-  (scalar `ex` returns a single function).
+  (scalar, `Tuple` or `NamedTuple` `ex` returns a single function).
 
 Note that not all build targets support the full compilation interface. Check the
 individual target documentation for details.
@@ -156,6 +157,12 @@ end
 
 const DEFAULT_OUTSYM = Symbol("ˍ₋out")
 
+_tuple_codegen(x::Tuple) = Code.MakeTuple(map(_tuple_codegen, x))
+_tuple_codegen(x::NamedTuple{names}) where {names} = term(NamedTuple{names}, _tuple_codegen(Tuple(x)))
+_tuple_codegen(x::AbstractArray) = _has_tuple(x) ? _make_array(x, typeof(x)) : x
+_tuple_codegen(x) = x
+_has_tuple(x) = x isa Union{Tuple, NamedTuple} || (x isa AbstractArray && any(_has_tuple, x))
+
 # don't CSE inside operators
 SymbolicUtils.Code.cse_inside_expr(sym, ::Symbolics.Operator) = false
 # don't CSE inside `getindex` of things created via `@variables`
@@ -177,6 +184,7 @@ function _build_function(target::JuliaTarget, op, args...;
                          nanmath = true,
                          kwargs...)
     op = _recursive_unwrap(op)
+    op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     if symtype(op) <: AbstractArray
         if wrap_code === nothing
             wrap_code = (identity, identity)
@@ -325,7 +333,7 @@ _build_function(target::JuliaTarget, rhss, args...;
                 convert_oop = true, force_SA = false,
                 skipzeros = outputidxs===nothing,
                 fillzeros = skipzeros && !(typeof(rhss)<:SparseMatrixCSC),
-                parallel=SerialForm(), kwargs...)
+                parallel=nothing, kwargs...)
 ```
 
 Generates a Julia function which can then be utilized for further evaluations.
@@ -341,14 +349,16 @@ i.e., f(u,p,args...) for the out-of-place and scalar functions and
 
 Special Keyword Arguments:
 
-- `parallel`: The kind of parallelism to use in the generated function. Defaults
-  to `SerialForm()`, i.e. no parallelism. Note that the parallel forms are not
-  exported and thus need to be chosen like `Symbolics.SerialForm()`.
+- `parallel`: Defaults to `nothing`, which generates serial code like
+  `Symbolics.SerialForm()`. For a large, materialized dense array of scalar
+  expressions, `parallel = Symbolics.ShardedForm()` splits the generated code
+  into smaller functions and can shorten compilation. Each shard must be
+  independent of bindings introduced by `postprocess_fbody`. Use serial code
+  generation for sparse vectors. Qualify parallel forms with `Symbolics`.
   The choices are:
   - `SerialForm()`: Serial execution.
-  - `ShardedForm(cutoff, ncalls)`: splits the output function into sub-functions
-     which contain at most `cutoff` number of output `rhss`. These sub-functions
-     are called by the top-level function that _build_function returns.
+  - `ShardedForm(cutoff, ncalls)`: Splits the generated code into smaller functions
+    called by the top-level function.
   - `MultithreadedForm()`: Multithreaded execution with a static split, evenly
     splitting the number of expressions per thread.
 - `conv`: The conversion function of symbolic types to Expr. By default, this uses
@@ -400,8 +410,7 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
     end
     rhss = _recursive_unwrap(rhss)
     states.rewrites[:nanmath] = nanmath
-    # We cannot switch to ShardedForm because it deadlocks with
-    # RuntimeGeneratedFunctions
+    # Bindings introduced by postprocess_fbody are local to the outer function.
     dargs = map((x) -> destructure_arg(x[2], !checkbounds,
                                   Symbol("ˍ₋arg$(x[1])")), enumerate([args...]))
     i = findfirst(x->x isa DestructuredArgs, dargs)
@@ -607,6 +616,7 @@ function _make_array(rhss::AbstractArray, similarto, output_eltype = nothing)
     end
 end
 
+_make_array(x::Union{Tuple, NamedTuple}, similarto) = _tuple_codegen(x)
 _make_array(x, similarto) = x
 
 ## In-place version
@@ -689,7 +699,7 @@ function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros
     indexes = AtIndex[]
     for (i, outi) in enumerate(outputidxs)
         if !(rhss[i] isa AbstractArray) && !(skipzeros && _iszero(rhss[i]))
-            push!(indexes, AtIndex(outi, rhss[i]))
+            push!(indexes, AtIndex(outi, _tuple_codegen(rhss[i])))
         elseif rhss[i] isa AbstractArray
             push!(indexes, AtIndex(outi, _set_array(LiteralExpr(:($out[$outi])), nothing, rhss[outi], checkbounds, skipzeros)))
         end
