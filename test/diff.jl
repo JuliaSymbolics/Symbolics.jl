@@ -1715,6 +1715,21 @@ end
         selected = Symbolics._scalarized(unwrap(x * field)[(2:3) .+ offset])
         @test isequal(selected, [unwrap(x) * c for c in components[2:3]])
     end
+    # a symbolic index leaves a slice of a slice nested
+    @variables i::Int P[0:5, 2:9]
+    nested = [
+        (M[i, 1:3][:], [M[i, j] for j in 1:3]),
+        (M[i, 1:3][:][2:3], [M[i, j] for j in 2:3]),
+        (M[2:6, i][:][2:4], [M[j, i] for j in 3:5]),
+        (M[:, 2:3][i, :][:], [M[i, j] for j in 2:3]),
+        (P[i, 3:8][:][2:4], [P[i, j] for j in 4:6]),
+    ]
+    for (field, components) in nested
+        components = unwrap.(components)
+        @test isequal(Symbolics._scalarized(unwrap(field)), components)
+        @test isequal(Symbolics._scalarized(unwrap(x * field)[1:2]), [unwrap(x) * c for c in components[1:2]])
+        @test isequal(expand_derivatives(Divergence{true}([x, y])(unwrap(x * field)[1:2])), components[1])
+    end
     # computed vectors over such a slice cannot be split without selecting the wrong elements
     for field in (sin.(u[2:6][:]), sin.(u)[2:6][:], M[:, 1:3] * u[2:4][:], sin.(u[2:6][:])[2:3])
         @test_throws ArgumentError Symbolics._scalarized(unwrap(field))
