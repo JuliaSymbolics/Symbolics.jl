@@ -81,22 +81,33 @@ function get_roots_deg4(expression, x)
     eq_m = 8m^3 + 8(p) * m^2 + (2(p^2) - 8r)m - q^2
 
     roots_m = solve_univar(eq_m, m)
-    m = 0
+    m = nothing
+    fallback = nothing
 
-    # Yassin: this thing is a problem for parametric
     for root in roots_m
-        vars = get_variables(root)
-        if isempty(vars) && !SymbolicUtils._iszero(eval(toexpr(root)))
+        if isempty(get_variables(root))
+            SymbolicUtils._iszero(eval(toexpr(root))) && continue
             m = unwrap(copy(wrap(root)))
             break
+        elseif !SymbolicUtils._iszero(root) &&
+               (fallback === nothing || lt_roots(root, fallback) ||
+                (!lt_roots(fallback, root) && string(root) < string(fallback)))
+            fallback = root
         end
     end
-    if SymbolicUtils._iszero(m)
-        record_assumption(roots_m[1] != 0)
-        m = roots_m[1]
+    if m === nothing && fallback !== nothing
+        m = fallback
+        record_assumption(m != 0)
     end
 
-    arr = get_yroots(m, p, q)
+    if m === nothing
+        # A resolvent with only zero roots has q = 0. Solve for y^2 first.
+        z1, z2 = get_deg2_with_coeffs(1, p, r)
+        y1, y2 = term(ssqrt, z1), term(ssqrt, z2)
+        arr = [y1, -y1, y2, -y2]
+    else
+        arr = get_yroots(m, p, q)
+    end
     for i in eachindex(arr)
         arr[i] -= unwrap(exact_div(b, 4a))
     end

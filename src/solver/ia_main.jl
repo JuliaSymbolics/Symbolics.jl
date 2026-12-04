@@ -16,8 +16,15 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
             roots = []
             new_var = gensym()
             new_var = (@variables $new_var)[1]
+            polynomial_assumptions = Any[]
             if Base.get_extension(Symbolics, :SymbolicsNemoExt) !== nothing
-                lhs_roots = solve_univar(lhs - new_var, var)
+                if solve_assumptions() === nothing
+                    lhs_roots = solve_univar(lhs - new_var, var)
+                else
+                    lhs_roots = task_local_storage(SOLVE_ASSUMPTIONS_KEY, polynomial_assumptions) do
+                        solve_univar(lhs - new_var, var)
+                    end
+                end
             else
                 a, b, islin = linear_expansion(lhs - new_var, var)
                 if islin
@@ -44,6 +51,11 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                         push!(roots, substitute(lhs_roots[i], Dict(new_var=>rhs[j]), fold=Val(false)))
                     end
                 end
+            end
+            for branch in rhs, condition in polynomial_assumptions
+
+                resolved = substitute(condition, Dict(new_var => branch); fold = Val(true))
+                unwrap_const(resolved) === true || record_assumption(resolved)
             end
             return roots, conditions
         end

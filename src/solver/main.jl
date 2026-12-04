@@ -35,7 +35,7 @@ end
 
 - warns (optional): When invalid expressions or cases are inputted, should the solver warn you of such cases before returning nothing? if this is set to false, the solver returns nothing. By default, warns are set to true.
 
-- return_assumptions (optional): Some solutions only hold under a condition the solver had to assume, for example that a parametric quantity it divides by is not zero, or that the `n` in a periodic solution `θ + 2πn` is an integer. By default (`false`) these are logged with `@info` and the solutions are returned alone. With `true`, nothing is logged and `symbolic_solve` returns a tuple `(solutions, assumptions)`, where `assumptions` is a vector of symbolic boolean conditions such as `(A4 / A1) != 0` or `isinteger(n)`, each listed once, and empty when none was needed. Only the assumptions made by the calling task are collected.
+- return_assumptions (optional): By default (`false`), quartic-resolvent and periodic-integer conditions are logged with `@info` and the solutions are returned alone. With `true`, `symbolic_solve` returns `(solutions, assumptions)` and suppresses those informational messages. Each recorded condition is listed once, and an empty vector means no condition was recorded. The `warns` keyword controls solver warnings. Only the calling task's conditions are collected.
 
 ## Supported input
 The base solver (`symbolic_solve`) has multiple solvers which chooses from depending on the the type of input
@@ -218,7 +218,16 @@ end
 
 # Task-local key under which `symbolic_solve(...; return_assumptions = true)`
 # keeps the list that `record_assumption` fills.
-const SOLVE_ASSUMPTIONS_KEY = :symbolic_solve_assumptions
+const SOLVE_ASSUMPTIONS_KEY = Ref(nothing)
+
+function solve_assumptions()
+    try
+        return task_local_storage(SOLVE_ASSUMPTIONS_KEY)
+    catch err
+        err isa KeyError || rethrow()
+        return nothing
+    end
+end
 
 """
     record_assumption(condition, message = "Assuming \$condition")
@@ -228,7 +237,7 @@ State an assumption the solver had to make. Inside
 returned list, once; otherwise `message` is logged at the `info` level.
 """
 function record_assumption(condition, message = "Assuming $condition")
-    collected = get(task_local_storage(), SOLVE_ASSUMPTIONS_KEY, nothing)
+    collected = solve_assumptions()
     if collected === nothing
         @info message
     elseif !any(c -> isequal(c, condition), collected)

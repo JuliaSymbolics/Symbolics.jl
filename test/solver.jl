@@ -790,7 +790,15 @@ end
 @testset "symbolic_solve can return its assumptions" begin
     @variables x A1 A4
     key = Symbolics.SOLVE_ASSUMPTIONS_KEY
-    collecting() = haskey(task_local_storage(), key)
+    function collecting()
+        try
+            task_local_storage(key)
+        catch err
+            err isa KeyError || rethrow()
+            return false
+        end
+        return true
+    end
     # Truth value of a symbolic condition at a point.
     holds(c, point) = SymbolicUtils.unwrap_const(substitute(c, point; fold = Val(true)))
 
@@ -811,8 +819,14 @@ end
         @test length(assumptions) == 1
         c = only(assumptions)
         @test !(c isa Bool)
-        @test holds(c, Dict(A1 => 2, A4 => 3)) === true
+        point = Dict(A1 => 2, A4 => 3)
+        @test holds(c, point) === true
         @test holds(c, Dict(A1 => 2, A4 => 0)) === false
+        numeric = map(sols) do sol
+            Symbolics.symbolic_to_float(substitute(sol, point; fold = Val(true)))
+        end
+        @test length(unique(numeric)) == 4
+        @test all(z -> abs(4z^4 + 9) <= 128 * eps(float(real(z))) * 9, numeric)
     end
 
     @testset "an input without assumptions gives an empty list" begin
@@ -832,6 +846,33 @@ end
         declared = Set(only(SymbolicUtils.arguments(c)) for c in assumptions)
         @test isequal(extra, declared)
         @test length(declared) == length(assumptions)
+    end
+
+    @testset "composed quartic assumptions use only input and root variables" begin
+        sols, assumptions = @test_logs symbolic_solve(log(x^4 + x) ~ 0, x; return_assumptions = true)
+        @test length(sols) == 4
+        @test isempty(assumptions) # the substituted nonzero condition is true
+
+        @variables b
+        _, assumptions = symbolic_solve(log(x^4 + x) ~ b, x; return_assumptions = true)
+        condition_vars = Set(v for c in assumptions for v in Symbolics.get_variables(c))
+        @test condition_vars == Set([value(b)])
+
+        sols, assumptions = symbolic_solve(cos(x^4 + x) ~ 1 // 2, x; return_assumptions = true)
+        root_vars = Set(v for s in sols for v in Symbolics.get_variables(s))
+        @test all(c -> issubset(Symbolics.get_variables(c), root_vars), assumptions)
+        @test any(c -> iscall(c) && operation(c) === isinteger, assumptions)
+    end
+
+    @testset "default solves preserve caller task-local storage" begin
+        caller_key = :symbolic_solve_assumptions
+        sentinel = :application_state
+        eq = cos(x) ~ 1 // 2
+        task_local_storage(caller_key, sentinel) do
+            roots = @test_logs (:info, r"Ζ") match_mode = :any symbolic_solve(eq, x)
+            @test length(roots) == 1
+            @test task_local_storage(caller_key) === sentinel
+        end
     end
 
     @testset "consecutive calls do not accumulate" begin
@@ -865,7 +906,7 @@ end
         @test all(r -> length(r[2]) == 1, results)
         # A task spawned during a collecting call does not see its collector.
         seen = task_local_storage(key, Any[]) do
-            fetch(Threads.@spawn haskey(task_local_storage(), key))
+            fetch(Threads.@spawn collecting())
         end
         @test seen === false
     end

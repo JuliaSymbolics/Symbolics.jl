@@ -71,11 +71,11 @@ Symbolics.symbolic_solve(eqs, [x,y,z])
 
 #### Assumptions made while solving
 
-Some solutions only hold under a condition the solver had to assume. For the
-parametric quartic below it divides by `A4 / A1`, so it assumes that quantity is
-not zero, and a periodic solution such as `θ + 2πn` needs `n` to be an integer.
-By default these conditions are logged. Pass `return_assumptions = true` to get
-them back instead, as the second element of a tuple:
+The quartic formula below uses a resolvent root that must be nonzero, and a
+periodic solution such as `θ + 2πn` requires an integer `n`. By default these
+conditions are logged. With `return_assumptions = true`, Symbolics returns them
+as the second element of a tuple and suppresses their informational messages.
+The `warns` keyword controls solver warnings.
 
 ```@example solver
 @variables A1 A4;
@@ -88,9 +88,8 @@ roots, assumptions = Symbolics.symbolic_solve(cos(x) ~ 1//2, x; return_assumptio
 assumptions
 ```
 
-Each condition is a symbolic boolean expression and is listed once; the vector
-is empty when no assumption was needed. Only the assumptions made by the task
-that calls `symbolic_solve` are collected.
+Each recorded condition is listed once. An empty vector means no condition was
+recorded. Only the calling task's conditions are collected.
 
 ### SymPy Integration
 
