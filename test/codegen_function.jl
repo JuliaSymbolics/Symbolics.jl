@@ -88,7 +88,10 @@ end
 end
 
 @testset "Disabled calling conventions across processes" begin
+    julia = joinpath(Sys.BINDIR, Sys.iswindows() ? "julia.exe" : "julia")
+    project = dirname(Base.active_project())
     worker = raw"""
+        @assert VERSION == VersionNumber(ARGS[3])
         using Serialization, Symbolics
         oop, iip = deserialize(ARGS[1])
         if ARGS[2] == "oop"
@@ -117,7 +120,7 @@ end
         mktemp() do path, io
             serialize(io, functions)
             close(io)
-            cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(dirname(Base.active_project())) -e $worker $path $enabled`
+            cmd = `$julia --startup-file=no --project=$project -e $worker $path $enabled $VERSION`
             @test success(run(ignorestatus(cmd)))
         end
     end
