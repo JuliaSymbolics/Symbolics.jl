@@ -67,18 +67,35 @@ end
     @test Matrix(Symbolics.hessian_sparsity(s * y + sum(abs2, x), vars)) == expected
 end
 
-@testset "Nested trigonometric reductions" begin
+@testset "Nested reductions over $f" for (f, df) in (
+        (sin, cos), (sinh, cosh), (cospi, a -> -pi * sinpi(a)),
+    )
     @variables x[1:0] z[1:2] y
-    @test iszero(Symbolics.derivative(2sum(sin.(x)), y))
-    @test iszero(Symbolics.derivative(2sum(sin, x; init = 0), y))
+    for expr in (sum(f.(x)), sum(f, x), sum(f, x; init = 0))
+        @test iszero(Symbolics.derivative(expr, y))
+        @test iszero(Symbolics.derivative(2expr, y))
+        @test isequal(Symbolics.derivative(y * expr, y), expr)
+        @test Matrix(Symbolics.hessian_sparsity(y^2 + expr, [y])) == [true;;]
+        @test Symbolics.islinear(y + expr, [y])
+    end
+    @test isequal(Symbolics.derivative(2sum(f, x; init = y^2), y), 4y)
 
-    for expr in (2sum(sin.(z)), 2sum(sin, z))
-        @test isequal(Symbolics.derivative(expr, z[1]), 2cos(z[1]))
+    for expr in (2sum(f.(z)), 2sum(f, z))
+        @test iszero(simplify(Symbolics.derivative(expr, z[1]) - 2df(z[1])))
+    end
+end
+
+@testset "Nested reductions over callables of unknown shape" begin
+    @variables x[1:0] z[1:2] y
+    @test iszero(Symbolics.derivative(2sum(biased_map.(x)), REDUCTION_BIAS))
+    @test iszero(Symbolics.derivative(2sum(a -> a^2, z), y))
+    for f in (a -> a * y, Base.Fix2(^, y), biased_map ∘ abs2)
+        @test_throws ErrorException Symbolics.derivative(2sum(f, z), f isa ComposedFunction ? REDUCTION_BIAS : y)
     end
 end
 
 function independent_reduction_derivative(build_expr, n, time_dependent)
-    @variables t y
+    @variables t y v(t)
     x_name, a_name = gensym(:x), gensym(:a)
     x, a = if time_dependent
         @variables $x_name(t)[1:n] $a_name(t)[1:n]
@@ -86,25 +103,27 @@ function independent_reduction_derivative(build_expr, n, time_dependent)
         @variables $x_name[1:n] $a_name[1:n]
     end
     expr = build_expr(x, a)
-    Symbolics.clear_derivative_caches!()
-    bytes = @allocated result = Symbolics.derivative(expr, y)
-    return result, bytes
+    return map((y, v)) do var
+        Symbolics.clear_derivative_caches!()
+        bytes = @allocated result = Symbolics.derivative(expr, var)
+        return result, bytes
+    end
 end
 
 @testset "Derivative of an independent lazy reduction" begin
     sum_of_squares(x, a) = sqrt(sum(abs2, x .- a))
-    mapped_sine(x, _) = 2sum(sin, x)
-    broadcast_sine(x, _) = 2sum(sin.(x))
-    for (build_expr, time_dependent) in (
-            (sum_of_squares, false), (sum_of_squares, true),
-            (mapped_sine, false), (broadcast_sine, false),
-        )
+    cases = Any[(sum_of_squares, false), (sum_of_squares, true)]
+    for f in (sin, sinh, cospi)
+        push!(cases, ((x, _) -> 2sum(f, x), false), ((x, _) -> 2sum(f.(x)), false))
+    end
+    for (build_expr, time_dependent) in cases
         @testset "$build_expr (time-dependent = $time_dependent)" begin
             independent_reduction_derivative(build_expr, 4, time_dependent)
             for n in (256, 2048)
-                result, bytes = independent_reduction_derivative(build_expr, n, time_dependent)
-                @test iszero(result)
-                @test bytes < 64 * 1024
+                for (result, bytes) in independent_reduction_derivative(build_expr, n, time_dependent)
+                    @test iszero(result)
+                    @test bytes < 64 * 1024
+                end
             end
         end
     end

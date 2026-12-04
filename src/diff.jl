@@ -234,17 +234,46 @@ occursin_info(x::BasicSymbolic{VartypeT}, expr, fail::Bool = true) = false
 has_unknown_shape(ex::SymbolicT) = SU.query(a -> shape(a) isa Unknown, ex)
 has_unknown_shape(ex) = false
 
+# The reducers used by sum and prod are implementation details of Base.
+const SUM_REDUCERS, PROD_REDUCERS = let x = SSym(:x; type = Vector{Real})
+    (+, operation(sum(x)).reduce), (*, operation(prod(x)).reduce)
+end
+
+"""
+    empty_reduction_value(ex)
+
+Return the value of `ex` if it is a scalar reduction over an array known to be empty: its
+`init`, or the identity of `sum` or `prod`. Return `nothing` for every other expression.
+"""
+function empty_reduction_value(ex)
+    ex isa SymbolicT && SU.isarrayop(ex) && isempty(shape(ex)) || return nothing
+    op = operation(ex)
+    op isa SU.Mapreducer || return nothing
+    any(arguments(ex)) do a
+        sh = shape(a)
+        !(sh isa Unknown) && any(isempty, sh)
+    end || return nothing
+    op.init === nothing || return SConst(unwrap(op.init))
+    any(r -> r === op.reduce, SUM_REDUCERS) && return COMMON_ZERO
+    any(r -> r === op.reduce, PROD_REDUCERS) && return COMMON_ONE
+    return nothing
+end
+
 """
     scalarize_known_shapes(ex)
 
 Scalarize the scalar expression `ex`, leaving lazy only the subexpressions that involve
-arrays of unknown size.
+arrays of unknown size. Reductions over empty arrays are replaced by their value.
 """
 function scalarize_known_shapes(ex)
     ex isa SymbolicT || return ex
     sh = shape(ex)
     (sh isa Unknown || !isempty(sh)) && return ex
-    has_unknown_shape(ex) || return SymbolicUtils.scalarize(ex)::SymbolicT
+    val = empty_reduction_value(ex)
+    val === nothing || return val
+    has_empty_reduction = SU.query(a -> empty_reduction_value(a) !== nothing, ex)
+    has_unknown_shape(ex) || has_empty_reduction ||
+        return SymbolicUtils.scalarize(ex)::SymbolicT
     (iscall(ex) && !SU.isarrayop(ex)) || return ex
     args = arguments(ex)
     newargs = map(scalarize_known_shapes, args)
@@ -268,34 +297,57 @@ end
     SymbolicUtils.isconst(idx) && unwrap_const(idx) isa Integer
 @inline _is_scalar_literal(idx) = false
 
-# The reducer identities used by sum and prod are implementation details of Base.
-const KNOWN_REDUCTION_OPERATORS = let x = SSym(:x; type = Vector{Real})
-    (operation(sum(x)).reduce, operation(prod(x)).reduce, +, *, min, max)
+# Functions from these modules cannot refer to symbolic variables other than their arguments.
+const BUILTIN_FUNCTION_MODULES = (Base, Core, LinearAlgebra, SpecialFunctions, NaNMath)
+
+"""
+    is_builtin_callable(f)
+
+Whether `f` is a function from [`BUILTIN_FUNCTION_MODULES`](@ref) that captures nothing
+except numbers and other such functions, so calling it introduces no symbolic variables.
+"""
+function is_builtin_callable(f)
+    f isa Function || return false
+    Base.moduleroot(parentmodule(typeof(f))) in BUILTIN_FUNCTION_MODULES || return false
+    return all(1:nfields(f)) do i
+        captured = getfield(f, i)
+        captured isa Union{AbstractFloat, Integer, Rational} || is_builtin_callable(captured)
+    end
 end
 
-const KNOWN_REDUCTION_TERM_OPERATORS = (
-    getindex, identity, abs, abs2, +, -, *, /, ^, min, max,
-    sin, cos, tan, exp, log, sqrt,
-)
+# `v(t)`, as opposed to `v(x[1])`, which scalarization can expose.
+is_dependent_variable(ex) =
+    iscall(ex) && operation(ex) isa SymbolicT && all(issym, arguments(ex))
 
 function reduction_may_depend_on(x, reduction)
     dependency = is_scalar_indexed(x) ? arguments(x)[1] : x
-    issym(dependency) || return true
+    issym(dependency) || is_dependent_variable(dependency) || return true
 
     # Arbitrary callables can introduce dependencies during scalarization.
     function depends_on(ex)
         isequal(ex, dependency) && return true
         return @match ex begin
-            BSImpl.ArrayOp(; expr, reduce) => begin
-                any(op -> op === reduce, KNOWN_REDUCTION_OPERATORS) || return true
+            BSImpl.ArrayOp(; expr, reduce) =>
+                !is_builtin_callable(reduce) ||
                 SU.query(depends_on, expr; recurse = !SU.isarrayop)
-            end
-            BSImpl.Term(; f) =>
-                !(f isa SymbolicT || any(op -> op === f, KNOWN_REDUCTION_TERM_OPERATORS))
+            BSImpl.Term(; f) => !(f isa SymbolicT || is_builtin_callable(f))
+            BSImpl.Const(; val) => !(val isa Union{Number, AbstractArray} || is_builtin_callable(val))
             _ => false
         end
     end
     return SU.query(depends_on, reduction; recurse = !SU.isarrayop)
+end
+
+# Calls to functions without a `promote_shape` method stay opaque after scalarization.
+function occursin_scalarized(x, ex, fail)
+    has_unknown_shape(ex) || return occursin_info(x, ex, fail)
+    return SU.query(ex) do a
+        isequal(a, x) && return true
+        iscall(a) && shape(a) isa Unknown || return false
+        f = operation(a)
+        f isa Function && !is_builtin_callable(f) || return false
+        return SU.query(isequal(x), unwrap(f(map(unwrap_const, arguments(a))...)))
+    end
 end
 
 function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)
@@ -323,9 +375,12 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
     @match expr begin
         BSImpl.ArrayOp(; output_idx, expr = body, term) && if isempty(output_idx) end => begin
             # Scalar reductions must expose element dependencies before the chain rule.
-            if !has_unknown_shape(expr)
+            empty_value = empty_reduction_value(expr)
+            if empty_value !== nothing
+                return occursin_info(x, empty_value, fail)
+            elseif !has_unknown_shape(expr)
                 reduction_may_depend_on(x, expr) || return false
-                return occursin_info(x, SymbolicUtils.scalarize(expr)::SymbolicT, fail)
+                return occursin_scalarized(x, SymbolicUtils.scalarize(expr)::SymbolicT, fail)
             elseif term === nothing
                 aop_pred = let x = x, isix = isix
                     function _aop_pred(ex::SymbolicT)
@@ -624,6 +679,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
         end
         BSImpl.ArrayOp(; output_idx) && if isempty(output_idx) end => begin
             # Some sort of `mapreduce`
+            empty_value = empty_reduction_value(arg)
+            empty_value === nothing || return executediff(D, empty_value; simplify, throw_no_derivative)
             arg = SymbolicUtils.scalarize(arg)::SymbolicT
         end
         BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
