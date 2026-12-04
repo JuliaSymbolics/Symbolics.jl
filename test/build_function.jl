@@ -14,15 +14,17 @@ Base.zero(::Type{FillZeroTestNumber}) = FillZeroTestNumber(0.0)
 @testset "mixed complex build_function outputs" begin
     @variables x y z
     complex_vector(::AbstractVector{<:Complex}) = true
-    for parallel in (Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2),
-        Symbolics.MultithreadedForm(1, 2))
+    for parallel in (
+            Symbolics.SerialForm(), Symbolics.ShardedForm(1, 2),
+            Symbolics.MultithreadedForm(1, 2),
+        )
         zeros_output = Any[complex(Num(0), Num(0)), complex(x, y)]
         for (options, first_value) in (
-            ((; skipzeros = true), 5 + 6im),
-            ((; skipzeros = true, fillzeros = false), 5 + 6im),
-            ((; skipzeros = true, fillzeros = true), 0),
-            ((; skipzeros = false), 0)
-        )
+                ((; skipzeros = true), 5 + 6im),
+                ((; skipzeros = true, fillzeros = false), 5 + 6im),
+                ((; skipzeros = true, fillzeros = true), 0),
+                ((; skipzeros = false), 0),
+            )
             _, write! = build_function(
                 zeros_output, x, y; parallel, options..., expression = Val{false}
             )
@@ -32,7 +34,8 @@ Base.zero(::Type{FillZeroTestNumber}) = FillZeroTestNumber(0.0)
         end
 
         evaluate, _ = build_function(
-            Any[complex(x, y), x], x, y; parallel, expression = Val{false})
+            Any[complex(x, y), x], x, y; parallel, expression = Val{false}
+        )
         result = evaluate(1.0, 2.0)
         @test result isa Vector{ComplexF64}
         @test applicable(complex_vector, result)
@@ -40,7 +43,8 @@ Base.zero(::Type{FillZeroTestNumber}) = FillZeroTestNumber(0.0)
         @test isequal(evaluate(-0.0, -0.0), [complex(-0.0, -0.0), complex(-0.0, 0.0)])
 
         evaluate, _ = build_function(
-            Any[complex(x, y), x, z, y], x, y, z; parallel, expression = Val{false})
+            Any[complex(x, y), x, z, y], x, y, z; parallel, expression = Val{false}
+        )
         large = Int64(2)^53 + 1
         @test evaluate(1.0, 0.5, large)[3] === large
     end
@@ -69,9 +73,9 @@ Base.zero(::Type{FillZeroTestNumber}) = FillZeroTestNumber(0.0)
     end
 
     @testset "zeroing tuple-valued outputs" for (output, expected) in (
-        ([(x, y), (y, x)], [(1.0, 2.0), (2.0, 1.0)]),
-        ([(a = x, b = y), (a = y, b = x)], [(a = 1.0, b = 2.0), (a = 2.0, b = 1.0)])
-    )
+            ([(x, y), (y, x)], [(1.0, 2.0), (2.0, 1.0)]),
+            ([(a = x, b = y), (a = y, b = x)], [(a = 1.0, b = 2.0), (a = 2.0, b = 1.0)]),
+        )
         _, write! = build_function(output, x, y; fillzeros = true, expression = Val{false})
         dest = similar(expected)
         write!(dest, 1.0, 2.0)

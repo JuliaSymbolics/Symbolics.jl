@@ -650,7 +650,7 @@ lower_array_zero(out, rhs) = LiteralExpr(:($array_zero($out, $rhs)))
 lower_array_value(_, rhs) = _tuple_codegen(rhs)
 
 const BuiltinCartesianValue = Union{
-    BuiltinComplexComponent, Complex{<:BuiltinComplexComponent}
+    BuiltinComplexComponent, Complex{<:BuiltinComplexComponent},
 }
 
 function preserves_cartesian_components(::Type{T}, x) where {T}
