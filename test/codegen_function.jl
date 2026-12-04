@@ -33,6 +33,24 @@ include("sparse_reshape_writes.jl")
     end
 end
 
+@testset "codegen_function sparse wrapper writes" begin
+    test_sparse_wrapper_writes() do rhs, args, skipzeros
+        return last(
+            Symbolics.codegen_function(
+                IRStructure{SymReal}(), rhs, [args]; iip_config = (false, true), checkbounds = true, skipzeros
+            )
+        )
+    end
+end
+
+@testset "codegen_function with a rank-three sparse reshape into a dense destination" begin
+    test_rank_three_dense_writes() do rhs, args, skipzeros
+        return Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [args]; checkbounds = true, skipzeros
+        )
+    end
+end
+
 @testset "codegen_function with a rank-three sparse reshape" begin
     @variables a
     rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)

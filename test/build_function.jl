@@ -449,6 +449,18 @@ include("sparse_reshape_writes.jl")
     end
 end
 
+@testset "build_function sparse wrapper writes" begin
+    test_sparse_wrapper_writes() do rhs, args, skipzeros
+        return last(build_function(rhs, args; iip_config = (false, true), checkbounds = true, skipzeros))
+    end
+end
+
+@testset "rank-three sparse reshape into a dense destination, cse = $cse" for cse in (false, true)
+    test_rank_three_dense_writes() do rhs, args, skipzeros
+        return build_function(rhs, args; checkbounds = true, skipzeros, cse)
+    end
+end
+
 @testset "rank-three sparse reshape" begin
     @variables a
     parents = (sparse([1, 2], [1, 2], [a, 2a], 2, 2), sparsevec([1, 4], [a, 2a], 4))
