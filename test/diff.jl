@@ -1682,6 +1682,45 @@ end
     @test split_bytes <= scalarize_bytes + 512
 end
 
+@testset "Slices under `:` select the elements they were sliced to" begin
+    @variables x y u[1:8] w[0:5] v[-2:3] h(..)[0:5] N[0:5, 3:4] M[1:6, 1:3]
+    for E in (false, true)
+        field = (x * w[:])[2:3]
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(field)), w[2])
+        @test isequal(expand_derivatives(Curl{E}([x, y])(field)), w[3])
+        lap = Laplacian{E}([x, y])((x^2 * w[:])[2:3])
+        @test isequal(expand_derivatives.(scalarize(lap)), [2w[2], 2w[3]])
+    end
+    # each field with its components
+    cases = [
+        (w[:], [w[i] for i in 0:5]),
+        (v[:], [v[i] for i in -2:3]),
+        (w[:][:], [w[i] for i in 0:5]),
+        (h(x)[:], [h(x)[i] for i in 0:5]),
+        (N[:, 3], [N[i, 3] for i in 0:5]),
+        (u[2:6][:], [u[i] for i in 2:6]),
+        (u[2:6][:][2:4], [u[i] for i in 3:5]),
+        (w[1:4][:], [w[i] for i in 1:4]),
+        (M[2:5, :][:, 2], [M[i, 2] for i in 2:5]),
+        (N[1:4, :][:, 4], [N[i, 4] for i in 1:4]),
+        (w[:] + u[1:6], [w[i - 1] + u[i] for i in 1:6]),
+        (w[:] / y, [w[i] / y for i in 0:5]),
+        ((x * w[:])[:], [x * w[i] for i in 0:5]),
+        ((x * w[:])[1:4], [x * w[i] for i in 1:4]),
+    ]
+    for (field, components) in cases
+        components = unwrap.(components)
+        @test isequal(Symbolics._scalarized(unwrap(field)), components)
+        offset = first(only(Symbolics.SU.shape(unwrap(field)))) - 1
+        selected = Symbolics._scalarized(unwrap(x * field)[(2:3) .+ offset])
+        @test isequal(selected, [unwrap(x) * c for c in components[2:3]])
+    end
+    # computed vectors over such a slice cannot be split without selecting the wrong elements
+    for field in (sin.(u[2:6][:]), sin.(u)[2:6][:], M[:, 1:3] * u[2:4][:], sin.(u[2:6][:])[2:3])
+        @test_throws ArgumentError Symbolics._scalarized(unwrap(field))
+    end
+end
+
 @testset "Slices of stored vectors under a pushed-through slice" begin
     @variables x u[1:6] w[0:5] z::Vector{Real} g(..)[1:6] M[1:6, 1:3]
     G = Grad{false}([u[1], u[2], u[3]])(x)
