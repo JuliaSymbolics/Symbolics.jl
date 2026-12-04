@@ -908,7 +908,7 @@ end
 function _vertex_sum!(dg::DerivativeGraph{T}, sub::FactorableSubgraph, sum::SymbolicT, node::T, counts::Dict{T, T}, vertex_terms::Dict{T, Vector{SymbolicT}}) where {T}
     push!(get!(() -> SymbolicT[], vertex_terms, node), sum)
     (counts[node] -= 1) == 0 || return
-    total = SymbolicUtils.add_worker(VartypeT, vertex_terms[node])
+    total = _dstar_path_sum(vertex_terms[node])
     for e in forward_edges(dg, sub, node)
         e in sub.edges || continue
         product = sub isa FactorableSubgraph{T, DominatorSubgraph} ?
@@ -941,7 +941,7 @@ function populate_subgraph_edges!(dg::DerivativeGraph{T}, sub::FactorableSubgrap
     vertex_terms = empty!(dg.scratch.vterms)
     _vertex_sum!(dg, sub, COMMON_ONE, backward_vertex(sub), counts, vertex_terms)
     sub.subgraph_value = haskey(vertex_terms, forward_vertex(sub)) ?
-        SymbolicUtils.add_worker(VartypeT, vertex_terms[forward_vertex(sub)]) : COMMON_ZERO
+        _dstar_path_sum(vertex_terms[forward_vertex(sub)]) : COMMON_ZERO
     return nothing
 end
 
@@ -1287,7 +1287,7 @@ function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cach
         (reachable_roots(e)[root] && reachable_vars(e)[var]) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
-    return isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)
+    return _dstar_path_sum(terms)
 end
 
 function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Vector{Dict{Tuple{Int, Edge{T}}, SymbolicT}}) where {T}
@@ -1301,7 +1301,7 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
         (reachable_roots(e)[root] && reachable_vars(e)[var]) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
-    downstream = isempty(terms) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, terms)
+    downstream = _dstar_path_sum(terms)
     result = _dstar_path_product(edge.edge_value, downstream)
     cache[var][key] = result
 
@@ -1337,6 +1337,34 @@ function _dstar_branch_parts(ex)
     end
 end
 
+function _dstar_path_sum(terms)
+    isempty(terms) && return COMMON_ZERO
+    length(terms) == 1 && return only(terms)
+    any(_is_dstar_branch, terms) || return SymbolicUtils.add_worker(VartypeT, terms)
+
+    unpaired = Dict{Tuple{Function, SymbolicT, Bool}, Int}()
+    merged = SymbolicT[]
+    for term in terms
+        if _is_dstar_branch(term)
+            op = operation(term)
+            condition, branch = arguments(term)
+            # Both arms must reach the continuation without any further path guards.
+            if !recursive_hasoperator(_DStarBranch, branch)
+                key = (op.select, condition, !op.is_then)
+                idx = pop!(unpaired, key, 0)
+                if idx != 0
+                    other = arguments(merged[idx])[2]
+                    merged[idx] = op.is_then ? op.select(condition, branch, other) : op.select(condition, other, branch)
+                    continue
+                end
+                unpaired[(op.select, condition, op.is_then)] = length(merged) + 1
+            end
+        end
+        push!(merged, term)
+    end
+    return SymbolicUtils.add_worker(VartypeT, merged)
+end
+
 function _map_dstar_branches(f, ex)
     parts = _dstar_branch_parts(ex)
     if parts !== nothing
@@ -1347,7 +1375,7 @@ function _map_dstar_branches(f, ex)
         BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD && any(_is_dstar_branch, keys(dict)) end => begin
             terms = SymbolicT[_dstar_path_product(SConst(v), f(k)) for (k, v) in dict]
             _iszero(coeff) || push!(terms, f(SConst(coeff)))
-            return SymbolicUtils.add_worker(VartypeT, terms)
+            return _dstar_path_sum(terms)
         end
         _ => nothing
     end
@@ -1490,20 +1518,23 @@ function _expand_dstar_differential(expr, expansions)
     return get!(expansions, expr) do
         op = operation(expr)
         inner = only(arguments(expr))
+        isequal(inner, op.x) && return executediff(op, inner)
         if iscall(inner) && operation(inner) isa BasicSymbolic
             args = arguments(inner)
             # A formal partial binds the original argument, even if it can be expanded.
             any(i -> isequal(args[i], op.x) && isnothing(derivative_idx(inner, i)), eachindex(args)) && return expr
         end
+        inner = if recursive_hasoperator(Differential, inner)
+            _resolve_dstar_primals(inner, op.x, expansions, IdDict{SymbolicT, SymbolicT}())
+        else
+            inner
+        end
         @match inner begin
-            BSImpl.AddMul(; dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD end => begin
-                terms = SymbolicT[v * _expand_dstar_differential(op(k), expansions) for (k, v) in dict]
-                return SymbolicUtils.add_worker(VartypeT, terms)
-            end
+            BSImpl.AddMul() || BSImpl.Div() => return executediff(op, inner)
             _ => nothing
         end
         try
-            return expand_derivatives(expr; throw_no_derivative = true)
+            return executediff(op, inner; throw_no_derivative = true)
         catch err
             err isa DerivativeNotDefinedError || rethrow()
             return expr
@@ -1516,7 +1547,10 @@ function _resolve_dstar_primals(expr::SymbolicT, target, expansions, resolved)::
     return get!(resolved, expr) do
         op = operation(expr)
         if op isa Differential
-            return _expand_dstar_differential(expr, expansions)
+            expanded = _expand_dstar_differential(expr, expansions)
+            isequal(expanded, expr) && return expr
+            resolved[expr] = expr
+            return _resolve_dstar_primals(expanded, target, expansions, resolved)
         end
 
         args = arguments(expr)
