@@ -168,7 +168,7 @@ cardano_cbrt(a, b, c) = a + b + c
 @register_symbolic cardano_cbrt(a, b, c)
 
 function with_compiled_c(f, sources...)
-    mktempdir() do dir
+    return mktempdir() do dir
         source = joinpath(dir, "generated.c")
         executable = joinpath(dir, "generated.exe")
         write(source, sources...)
@@ -202,9 +202,11 @@ symbolics_cardano_1(a) = a + 3
 @testset "CTarget parametric cubic roots" begin
     @variables x a
     function realroot(p)
-        return only(filter(symbolic_solve(p, x)) do r
-            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
-        end)
+        return only(
+            filter(symbolic_solve(p, x)) do r
+                isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
+            end
+        )
     end
     first_code = build_function(
         [realroot(x^3 + a * x + 1), symbolics_cardano_1(a)], a;
@@ -243,12 +245,62 @@ symbolics_cardano_1(a) = a + 3
     end
 end
 
+@testset "CTarget Cardano identifier collisions" begin
+    @variables x a b
+    realroot(p, coefficients) = only(
+        filter(symbolic_solve(p, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, coefficients))))
+        end
+    )
+
+    @testset "External constant" begin
+        symbol = only(@variables symbolics_cardano_1)
+        root = realroot(x^3 + a * x + 1, Dict(a => 3.0))
+        code = build_function([root, symbol], a; target = Symbolics.CTarget())
+        external = "static const double symbolics_cardano_1 = 42;\n"
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r[2];
+            diffeqf(r, 3.0);
+            printf("%.17g %.17g\\n", r[0], r[1]);
+            return 0;
+        }
+        """
+        with_compiled_c(external, code, driver) do executable
+            r, constant = parse.(Float64, split(readchomp(`$executable`)))
+            @test abs(r^3 + 3r + 1) < 1.0e-12
+            @test constant == 42
+        end
+    end
+
+    @testset "fabs parameter" begin
+        root = realroot(x^3 + a * x + b, Dict(a => 3.0, b => 2.0))
+        code = build_function([root], a, b; target = Symbolics.CTarget(), rhsnames = [:fabs, :constant])
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            diffeqf(&r, 3.0, 2.0);
+            printf("%.17g\\n", r);
+            return 0;
+        }
+        """
+        with_compiled_c(code, driver) do executable
+            r = parse(Float64, readchomp(`$executable`))
+            @test abs(r^3 + 3r + 2) < 1.0e-12
+        end
+    end
+end
+
 @testset "CTarget Cardano functions in one translation unit" begin
     @variables x a
     function code(p, fname)
-        root = only(filter(symbolic_solve(p, x)) do r
-            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
-        end)
+        root = only(
+            filter(symbolic_solve(p, x)) do r
+                isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
+            end
+        )
         build_function([root], a; target = Symbolics.CTarget(), fname)
     end
     first_code = code(x^3 + a * x + 1, :first)
@@ -273,9 +325,11 @@ end
 @testset "CTarget Cardano radicals and root derivatives" begin
     @variables x a b
     radical(k) = Symbolics.term(Symbolics.cardano_cbrt, a, b, k; type = Real)
-    root = only(filter(symbolic_solve(x^3 + a * x + b, x)) do r
-        isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0, b => 2.0)))))
-    end)
+    root = only(
+        filter(symbolic_solve(x^3 + a * x + b, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0, b => 2.0)))))
+        end
+    )
     droot = [expand_derivatives(Differential(v)(root)) for v in (a, b)]
     nested = Symbolics.term(Symbolics.cardano_root, radical(1), b; type = Real)
     code = build_function(

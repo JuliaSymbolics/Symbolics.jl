@@ -115,11 +115,12 @@ function cardano_cbrt(Q, R, k)
 end
 
 function SymbolicUtils.promote_symtype(::typeof(cardano_cbrt), ::Type{A}, ::Type{B}, ::Type) where {
-        A, B}
-    promote_type(A, B)
+        A, B,
+    }
+    return promote_type(A, B)
 end
 function SymbolicUtils.promote_shape(::typeof(cardano_cbrt), @nospecialize(shapes::SymbolicUtils.ShapeT...))
-    shapes[1]
+    return shapes[1]
 end
 
 # With s = √(Q^3 + R^2), S^3 = R + s and T^3 = R - s on either branch, so implicit
@@ -153,11 +154,12 @@ function cardano_root(Q, R)
 end
 
 function SymbolicUtils.promote_symtype(::typeof(cardano_root), ::Type{A}, ::Type{B}) where {
-        A, B}
-    promote_type(A, B)
+        A, B,
+    }
+    return promote_type(A, B)
 end
 function SymbolicUtils.promote_shape(::typeof(cardano_root), @nospecialize(shapes::SymbolicUtils.ShapeT...))
-    shapes[1]
+    return shapes[1]
 end
 
 # Differentiating the cubic itself stays finite on a simple root where `∂S` and `∂T`

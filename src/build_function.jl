@@ -744,7 +744,7 @@ function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(), lhsname = :du,
         rhsnames = [Symbol("MTK$i") for i in 1:length(args)], call_head = Symbol
-)
+    )
     O = value(O)
     O isa BasicSymbolic || return O
     if (issym(O) || issym(operation(O))) || (iscall(O) && operation(O) == getindex)
@@ -869,7 +869,7 @@ function lower_cardano!(statements, expr, used_names, counter)
     Q = declare(cval(args[2]))
     R = declare(cval(args[3]))
     sqrtD = declare("sqrt($Q * $Q * $Q + $R * $R)")
-    swap = declare("fabs($R - $sqrtD) > fabs($R + $sqrtD)", "int")
+    swap = declare("$R < 0.0 && $sqrtD > 0.0", "int")
     larger = declare("cbrt($swap ? $R - $sqrtD : $R + $sqrtD)")
     smaller = declare("$larger == 0.0 ? 0.0 : -$Q / $larger")
     op === cardano_root && return declare("$larger + $smaller")
@@ -989,15 +989,23 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
     used_names = Set{Symbol}(Symbol.(rhsnames))
     push!(used_names, Symbol(fname), Symbol(lhsname))
     function c_call_head(op)
-        (op === cardano_cbrt || op === cardano_root) && return op
-        name = Symbol(op)
-        push!(used_names, name)
-        return name
+        return (op === cardano_cbrt || op === cardano_root) ? op : Symbol(op)
     end
-    expressions = [numbered_expr(
-                       value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
-                       rhsnames = rhsnames, offset = -1, call_head = c_call_head
-                   ) for col in 1:size(ex, 2) for row in 1:size(ex, 1)]
+    function reserve_identifiers!(expression)
+        if expression isa Symbol
+            push!(used_names, expression)
+        elseif expression isa Expr
+            foreach(reserve_identifiers!, expression.args)
+        end
+        return
+    end
+    expressions = [
+        numbered_expr(
+            value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
+            rhsnames = rhsnames, offset = -1, call_head = c_call_head
+        ) for col in 1:size(ex, 2) for row in 1:size(ex, 1)
+    ]
+    foreach(reserve_identifiers!, expressions)
 
     equations = String[]
     counter = Ref(0)
