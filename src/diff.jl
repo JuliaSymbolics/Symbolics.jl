@@ -1928,10 +1928,10 @@ end
 # The components of the vector field `arg` at the one-based `positions`, with operands paired by
 # position since their axes may differ. Sums, products with a single array factor and divisions of an
 # array by a scalar are split operand by operand down to a leaf: an array for which `_is_elementwise`
-# holds, indexed from its own first index, or an array that `scalarize` can split. Anything else
-# would leave an array expression for differentiation, so it is an error. A slice of such a sum,
-# product or quotient is split through its parent if `_splits_through` holds for the parent;
-# otherwise the slice itself is a leaf.
+# holds, indexed from its own first index, or an array that `scalarize` can split, which includes
+# complete one-based slices. Anything else would leave an array expression for differentiation, so
+# it is an error. A slice of such a sum, product or quotient is split through its parent if
+# `_splits_through` holds for the parent; otherwise the slice itself is a leaf.
 function _components(arg::SymbolicT, positions)
     _is_array(arg) || return fill(arg, length(positions))
     if iscall(arg)
@@ -1960,13 +1960,18 @@ function _components(arg::SymbolicT, positions)
     end
     shape = SU.shape(arg)
     known = shape isa SU.ShapeVecT && isone(length(shape))
+    # a complete one-based slice is left to `scalarize`, which caches its elements
+    whole_slice = known && iscall(arg) && operation(arg) === getindex &&
+        first(only(shape)) == 1 && positions == 1:length(only(shape))
     # a slice of unknown shape cannot be indexed from its first index
-    if _is_indexable_leaf(arg) || known && _is_elementwise(arg)
+    if _is_indexable_leaf(arg) || known && !whole_slice && _is_elementwise(arg)
         offset = known ? first(only(shape)) - 1 : 0
         return SymbolicT[arg[k + offset] for k in positions]
     end
     if known
         scalarized = SU.scalarize(arg)
+        # indexing the concrete vector allocates less than a view of an untyped one
+        scalarized isa Vector{SymbolicT} && return scalarized[positions]
         scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in view(scalarized, positions)]
     end
     throw(ArgumentError(lazy"Cannot split the vector field $arg into components."))

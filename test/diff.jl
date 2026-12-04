@@ -1672,6 +1672,16 @@ end
     @test all(<(10^7), split_bytes(256))
 end
 
+@testset "Splitting a complete slice reuses its scalarization" begin
+    @variables x y U(..)[1:10_001]
+    field = unwrap(U(x, y)[2:3])
+    @test isequal(Symbolics._scalarized(field), unwrap.([U(x, y)[2], U(x, y)[3]]))
+    Symbolics.SU.scalarize(field)
+    scalarize_bytes = @allocated Symbolics.SU.scalarize(field)
+    split_bytes = @allocated Symbolics._scalarized(field)
+    @test split_bytes <= scalarize_bytes + 512
+end
+
 @testset "Slices of stored vectors under a pushed-through slice" begin
     @variables x u[1:6] w[0:5] z::Vector{Real} g(..)[1:6] M[1:6, 1:3]
     G = Grad{false}([u[1], u[2], u[3]])(x)
