@@ -1642,6 +1642,36 @@ end
     end
 end
 
+@testset "Slices over a matrix product are not split through it" begin
+    @variables x y M[1:3, 1:3] u::Vector{Real} v[1:3]
+    P = M * u
+    fields = [
+        P[1:2], P[1:3][1:2], (P + v)[1:2], (x * P)[1:3][1:2] - (x * P)[1:2] + P[1:2],
+        (2 * P[1:3])[1:2], 2 * P[1:2], (P[1:3] + v)[1:2],
+    ]
+    for field in fields, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test all(Symbolics._iszero, expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))))
+        @test Symbolics._iszero(expand_derivatives(Divergence{E}([x, y])(arg)))
+        @test Symbolics._iszero(expand_derivatives(Curl{E}([x, y])(arg)))
+    end
+    # differentiating these quotients is unsupported, but splitting them must not throw
+    for field in ((P / x)[1:2], ((P + v) / x)[1:2], (P[1:3] / x)[1:2])
+        @test length(Symbolics._scalarized(unwrap(field))) == 2
+    end
+end
+
+@testset "Slicing a large matrix product does not expand all of it" begin
+    function split_bytes(n)
+        @variables M[1:n, 1:n] u[1:n] v[1:n]
+        fields = map(unwrap, ((M * u)[1:2], (M * u + v)[1:2], (2 * (M * u)[1:n])[1:2]))
+        return map(field -> @allocated(Symbolics._scalarized(field)), fields)
+    end
+    split_bytes(3)
+    # expanding the whole product takes hundreds of megabytes
+    @test all(<(10^7), split_bytes(256))
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]
