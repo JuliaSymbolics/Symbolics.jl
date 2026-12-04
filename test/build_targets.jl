@@ -315,10 +315,12 @@ end
     @variables c
     cubic = (x^3 + a * x + b, [a, b], [3.0, 2.0], (2.0, 3.0, 0.0, 1.0))
     general = (x^3 + a * x^2 + b * x + c, [a, b, c], [1.0, 3.0, 2.0], (2.0, 3.0, 1.0, 1.0))
+    no_linear = (x^3 + a * x^2 + b, [a, b], [1.0, 3.0], (3.0, 0.0, 1.0, 1.0))
     @testset "parameters $rhsnames" for ((p, params, values, coefficients), rhsnames) in (
             (cubic, [:fabs, :constant]),
             (cubic, [:pow, :constant]),
             (general, [:pow, :linear, :constant]),
+            (no_linear, [:pow, :constant]),
         )
         root = realroot(p, Dict(params .=> values))
         code = build_function([root], params...; target = Symbolics.CTarget(), rhsnames)
@@ -335,6 +337,29 @@ end
             r = parse(Float64, readchomp(`$executable`))
             @test abs(evalpoly(r, coefficients)) <= 32eps(Float64) * evalpoly(abs(r), coefficients)
         end
+    end
+end
+
+@testset "CTarget substituted Cardano coefficient" begin
+    @variables x a p q
+    root = only(
+        filter(symbolic_solve(x^3 + a * x + 1, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0)))))
+        end
+    )
+    code = build_function([substitute(root, Dict(a => p - q))], p, q; target = Symbolics.CTarget())
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r;
+        diffeqf(&r, 1000003.0, 1000000.0);
+        printf("%.17g\\n", r);
+        return 0;
+    }
+    """
+    with_compiled_c(code, driver) do executable
+        r = parse(Float64, readchomp(`$executable`))
+        @test abs(r^3 + 3r + 1) <= 32eps(Float64) * (abs(r)^3 + 3abs(r) + 1)
     end
 end
 
