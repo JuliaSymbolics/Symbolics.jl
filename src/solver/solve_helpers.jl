@@ -68,6 +68,111 @@ SymbolicUtils.promote_shape(::typeof(scbrt), @nospecialize(sh::SymbolicUtils.Sha
     substitute(@derivative_rule(cbrt(x), I), cbrt => scbrt)
 end
 
+"""
+    cardano_cbrt(Q, R, k)
+
+The cube roots `S` (`k = 1`) and `T` (`k = 2`) in Cardano's formula for the depressed
+cubic, with `S^3 = R + √(Q^3 + R^2)`, `T^3 = R - √(Q^3 + R^2)` and `S * T = -Q`.
+
+For real `Q` and `R`, a negative discriminant gives a complex conjugate pair. A
+nonnegative discriminant gives real cube roots, with the smaller recovered from
+`S * T = -Q`. For complex coefficients, `S` is the principal cube root of
+`U = R + √(Q^3 + R^2)`. Recover `U` from `U * V = -Q^3` when direct evaluation
+cancels, where `V = R - √(Q^3 + R^2)`. Then `T = -Q / S` when `S` is nonzero,
+and `T` is the principal cube root of `V` when `S` is zero.
+Returns a symbolic term unless `Q` and `R` are both numbers.
+"""
+function cardano_cbrt(Q, R, k)
+    Q, R = unwrap(Q), unwrap(R)
+    if !(Q isa Number && R isa Number)
+        return term(cardano_cbrt, Q, R, k)
+    end
+    D = Q^3 + R^2
+    real_coefficients = Q isa Real && R isa Real
+    sqrtD = real_coefficients && D >= 0 ? sqrt(D) : ssqrt(D)
+    U, V = R + sqrtD, R - sqrtD
+    if real_coefficients
+        if D < 0
+            S = scbrt(U)
+            return k == 1 ? S : conj(S)
+        end
+        swap = abs(V) > abs(U)
+        larger = scbrt(swap ? V : U)
+        smaller = iszero(larger) ? zero(larger) : -Q / larger
+        S, T = swap ? (smaller, larger) : (larger, smaller)
+        return k == 1 ? S : T
+    end
+
+    S = if iszero(Q) || abs(U) >= abs(V) / 2
+        scbrt(U)
+    else
+        # Keep the magnitude outside the cube root so Q^3 cannot underflow here.
+        q, v = abs(Q), abs(V)
+        (q / cbrt(v)) * scbrt((-Q / q)^3 / (V / v))
+    end
+    T = iszero(S) ? scbrt(V) : -Q / S
+    return k == 1 ? S : T
+end
+
+function SymbolicUtils.promote_symtype(::typeof(cardano_cbrt), ::Type{A}, ::Type{B}, ::Type) where {
+        A, B,
+    }
+    return promote_type(A, B)
+end
+function SymbolicUtils.promote_shape(::typeof(cardano_cbrt), @nospecialize(shapes::SymbolicUtils.ShapeT...))
+    return shapes[1]
+end
+
+# With s = √(Q^3 + R^2), S^3 = R + s and T^3 = R - s on either branch, so implicit
+# differentiation gives ∂S/∂R = S / 3s, ∂S/∂Q = Q^2 / (2s S^2) and the same with
+# the sign flipped for T; 3 - 2k is that sign.
+@register_derivative cardano_cbrt(Q, R, k) I begin
+    C = cardano_cbrt(Q, R, k)
+    s = term(ssqrt, Q^3 + R^2)
+    if I == 1
+        (3 - 2k) * Q^2 / (2 * s * C^2)
+    elseif I == 2
+        (3 - 2k) * C / (3 * s)
+    else
+        SConst(0)
+    end
+end
+
+"""
+    cardano_root(Q, R)
+
+The root `y = S + T` of the depressed cubic `y^3 + 3Q*y - 2R = 0`, with `S` and `T`
+given by [`cardano_cbrt`](@ref). Returns a symbolic term unless `Q` and `R` are both
+numbers.
+"""
+function cardano_root(Q, R)
+    Q, R = unwrap(Q), unwrap(R)
+    if !(Q isa Number && R isa Number)
+        return term(cardano_root, Q, R)
+    end
+    return cardano_cbrt(Q, R, 1) + cardano_cbrt(Q, R, 2)
+end
+
+function SymbolicUtils.promote_symtype(::typeof(cardano_root), ::Type{A}, ::Type{B}) where {
+        A, B,
+    }
+    return promote_type(A, B)
+end
+function SymbolicUtils.promote_shape(::typeof(cardano_root), @nospecialize(shapes::SymbolicUtils.ShapeT...))
+    return shapes[1]
+end
+
+# Differentiating the cubic itself stays finite on a simple root where `∂S` and `∂T`
+# are both singular (`Q^3 + R^2 = 0`).
+@register_derivative cardano_root(Q, R) I begin
+    y = cardano_root(Q, R)
+    if I == 1
+        -y / (y^2 + Q)
+    else
+        2 / (3 * (y^2 + Q))
+    end
+end
+
 function slog(n)
     n = unwrap(n)
 
@@ -94,6 +199,8 @@ const RootsOf = (SymbolicUtils.@syms roots_of(poly,var))[1]
 
 Base.show(io::IO, f::typeof(ssqrt)) = print(io, "√")
 Base.show(io::IO, r::typeof(scbrt)) = print(io, "∛")
+Base.show(io::IO, ::typeof(cardano_cbrt)) = print(io, "cardano_cbrt")
+Base.show(io::IO, ::typeof(cardano_root)) = print(io, "cardano_root")
 Base.show(io::IO, r::typeof(slog)) = print(io, "slog")
 
 function check_expr_validity(expr)

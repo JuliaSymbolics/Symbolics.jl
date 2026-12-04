@@ -740,9 +740,11 @@ function buildvarnumbercache(args...)
     return Dict(varnumsdict)
 end
 
-function numbered_expr(O::BasicSymbolic,varnumbercache,args...;varordering = args[1],offset = 0,
-                       states = LazyState(),
-                       lhsname=:du,rhsnames=[Symbol("MTK$i") for i in 1:length(args)])
+function numbered_expr(
+        O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
+        states = LazyState(), lhsname = :du,
+        rhsnames = [Symbol("MTK$i") for i in 1:length(args)], rewrite_call = identity
+    )
     O = value(O)
     O isa BasicSymbolic || return O
     if (issym(O) || issym(operation(O))) || (iscall(O) && operation(O) == getindex)
@@ -752,12 +754,27 @@ function numbered_expr(O::BasicSymbolic,varnumbercache,args...;varordering = arg
         end
     end
     if iscall(O)
-        if operation(O) === getindex
+        rewritten = rewrite_call(O)
+        if rewritten !== O
+            return numbered_expr(
+                rewritten, varnumbercache, args...; offset = offset, lhsname = lhsname,
+                rhsnames = rhsnames, varordering = varordering, states = states, rewrite_call = rewrite_call
+            )
+        end
+        op = operation(O)
+        if op === getindex
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
-            Expr(:call, Symbol(operation(O)), (numbered_expr(x,varnumbercache,args...;offset=offset,lhsname=lhsname,
-                                                             rhsnames=rhsnames,varordering=varordering) for x in sorted_arguments(O))...)
+            Expr(
+                :call, Symbol(op),
+                (
+                    numbered_expr(
+                        x, varnumbercache, args...; offset = offset, lhsname = lhsname,
+                        rhsnames = rhsnames, varordering = varordering, rewrite_call = rewrite_call
+                    ) for x in sorted_arguments(O)
+                )...
+            )
         end
     elseif issym(O)
         tosymbol(O, escape=false)
@@ -785,6 +802,36 @@ numbered_expr(c::Num,args...;kwargs...) = error("Num found")
 # negative/complex inputs in Julia. They have no C equivalent, so map them back
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
+
+function cardano_power(x, n, pow_available)
+    if !pow_available
+        return term(*, fill(x, n)...; type = symtype(x))
+    end
+    if !iscall(x) || (ismul(x) && count(issym, arguments(x)) == 1 && all(arg -> !iscall(arg), arguments(x)))
+        return x^n
+    end
+    return term(^, x, n; type = symtype(x))
+end
+
+function expand_cardano_for_c(O, pow_available)
+    op = operation(O)
+    op === cardano_cbrt || op === cardano_root || return O
+    args = arguments(O)
+    Q, R = args[1], args[2]
+    power(x, n) = cardano_power(x, n, pow_available)
+    # The expanded discriminant resolves repeated roots of plain coefficients, but cancels
+    # catastrophically on compounds substituted for them.
+    D = if all(y -> !isdiv(y) && isequal(expand(y), y), (Q, R))
+        expand(Q^3 + R^2)
+    else
+        power(Q, 3) + power(R, 2)
+    end
+    sqrtD = term(ssqrt, D)
+    S = term(scbrt, R + sqrtD)
+    T = term(scbrt, R - sqrtD)
+    op === cardano_root && return S + T
+    return value(args[3]) == 1 ? S : T
+end
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
@@ -950,23 +997,23 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
 
     varnumbercache = buildvarnumbercache(args...)
-    equations = Vector{String}()
-    for col ∈ 1:size(ex,2)
-        for row ∈ 1:size(ex,1)
-            lhs = string(lhsname, "[", (col-1) * size(ex,1) + row-1, "]")
-            rhs = numbered_expr(value(ex[row, col]), varnumbercache, args...;
-                                lhsname  = lhsname,
-                                rhsnames = rhsnames,
-                                offset   = -1) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
-            push!(equations, string(lhs, " = ", rhs, ";"))
-        end
+    pow_available = string(lhsname) != "pow" && all(i -> string(rhsnames[i]) != "pow", 1:length(args))
+    rewrite_call(O) = expand_cardano_for_c(O, pow_available)
+    equations = String[]
+    for col in 1:size(ex, 2), row in 1:size(ex, 1)
+        lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
+        rhs = numbered_expr(
+            value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
+            rhsnames = rhsnames, offset = -1, rewrite_call
+        )
+        push!(equations, string(lhs, " = ", coperators(rhs), ";"))
     end
 
     argstrs = join(vcat("double* $(lhsname)",[typeof(args[i])<:AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]),", ")
 
     ccode = """
     #include <math.h>
-    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn ∈ equations]...)\n}
+    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode
