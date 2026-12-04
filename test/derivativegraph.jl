@@ -471,8 +471,27 @@ domainlog(t) = t > 0 ? log(t) : throw(DomainError(t))
 
     g = domainlog(x) > 0
     guarded_sum = b(x > 0, b(g, 0, x), 0) + b(x > 1, b(g, 0, 2x), 0)
+    shared = b(g, x, 2x)
+    guarded_shared = b(x > 0, b(x > 1, shared, 0), b(x > 2, shared, 0))
     for diff in (dstar_derivative, jac_entry)
         @test f(guarded_sum, diff).((-1.0, 0.5, 2.0)) == (0, 1, 0)
+        @test f(guarded_shared, diff).((-1.0, 0.5, 2.0)) == (0, 0, 1)
+    end
+end
+
+@testset "shared conditional continuations" begin
+    @variables x z
+    count_conditionals(ex) = ex isa Expr ? (ex.head === :if) + sum(count_conditionals, ex.args; init = 0) : 0
+    for n in (5, 10)
+        root = foldl(1:n; init = x) do continuation, i
+            Symbolics.ifelse_branching(z > i, 2continuation, 3continuation)
+        end
+        for sensitivity in (dstar_derivative(root, x), only(dstar_jacobian([root], [x])))
+            code = build_function(sensitivity, z; expression = Val{true})
+            @test count_conditionals(code) == n
+            slope = build_function(sensitivity, z; expression = Val{false})
+            @test slope.(1:(n + 1)) == [2^k * 3^(n - k) for k in 0:n]
+        end
     end
 end
 
@@ -620,17 +639,38 @@ cubic(t) = t^3
     end
 
     D = Differential(x)
-    e = D(x^2 + cubic(x))
     p = D(cubic(x))
-    r = Symbolics.ifelse_branching(e > 0, y, 2y)
-    for sensitivity in (
-            dstar_derivative(r, y),
-            only(dstar_jacobian([r], [y])),
-            dstar_jacobian([r, e], [y])[1, 1],
-            dstar_jacobian([e, r], [y])[2, 1],
+    for (e, expected) in (
+            (D(x^2 + cubic(x)), (1, 1, 2)),
+            (D(x^2 * cubic(x)), (1, 1, 1)),
+            (D(cubic(x) / x^2), (1, 1, 1)),
         )
-        f_y = build_function(sensitivity, x, p; expression = Val{false})
-        @test map(args -> f_y(args...), ((3, 27), (-1, 3), (-0.25, 0.1875))) == (1, 1, 2)
+        r = Symbolics.ifelse_branching(e > 0, y, 2y)
+        for sensitivity in (
+                dstar_derivative(r, y),
+                only(dstar_jacobian([r], [y])),
+                dstar_jacobian([r, e], [y])[1, 1],
+                dstar_jacobian([e, r], [y])[2, 1],
+            )
+            f_y = build_function(sensitivity, x, p; expression = Val{false})
+            @test map(args -> f_y(args...), ((3, 27), (-1, 3), (-0.25, 0.1875))) == expected
+        end
+    end
+end
+
+@testset "Differentials of compound coordinates" begin
+    @variables x y z
+    D = Differential(x + y)
+    e = D(x + y)
+    for (root, expected) in ((z * e, 1), (Symbolics.ifelse_branching(e > 0, z, 2z), 1), (z * (D^2)(x + y), 0))
+        for sensitivity in (
+                dstar_derivative(root, z),
+                only(dstar_jacobian([root], [z])),
+                dstar_jacobian([root, e], [z])[1, 1],
+                dstar_jacobian([e, root], [z])[2, 1],
+            )
+            @test build_function(sensitivity, x, y; expression = Val{false})(3, 4) == expected
+        end
     end
 end
 
@@ -645,6 +685,12 @@ end
         @test isequal(s, 2p)
         @test build_function(s, p, x; expression = Val{false})(6, 3) == 12
     end
+
+    @variables z
+    p = Differential(e)(cubic(e))
+    product = Differential(e)(e^2 * cubic(e))
+    s = dstar_derivative(z * product, z)
+    @test build_function(s, x, p; expression = Val{false})(3, 108) == 6480
 end
 
 @testset "requested expressions that expand" begin
