@@ -50,7 +50,7 @@ struct Equation
     """The expression on the right-hand side of the equation."""
     rhs::BasicSymbolic{VartypeT}
     function Equation(lhs, rhs)
-        return new(unwrap_equation_side(lhs), unwrap_equation_side(rhs))
+        return new(unwrap(lhs), unwrap(rhs))
     end
 end
 function source_side(side::SymbolicT)
@@ -184,6 +184,7 @@ end
 
 """
     split_complex_equation(lhs, rhs)
+    split_complex_equation(eq::Equation)
 
 Equate the real and imaginary parts of scalar `lhs` and `rhs`. When both component
 equations contain symbols, return a [`SplitComplexEquation`](@ref) that also
@@ -202,7 +203,8 @@ or the unwrapped symbolic expressions that an [`Equation`](@ref) stores.
 For a `Complex{Num}` operand, components whose symbolic types are broader than
 `Real` are projected with `real` in both the stored original and the component
 equations.
-`split_complex_equation(eq)` splits an existing `Equation` `eq` directly.
+`split_complex_equation(eq)` uses the sides already stored in `eq`, including
+any numeric promotion from constructing the equation.
 Array operands raise an `ArgumentError`.
 
 # Examples
