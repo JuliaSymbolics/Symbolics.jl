@@ -815,18 +815,14 @@ end
 
 function expand_cardano_for_c(O, pow_available)
     op = operation(O)
-    op === cardano_monic_r && return cardano_monic_r(arguments(O)...)
     op === cardano_cbrt || op === cardano_root || return O
     args = arguments(O)
     Q, R = args[1], args[2]
     power(x, n) = cardano_power(x, n, pow_available)
-    D = if iscall(R) && operation(R) === cardano_monic_r
-        b, c, d = arguments(R)
-        # Keep the common numerator intact so the monic discriminant can cancel exactly.
-        (
-            27 * power(d, 2) - 18 * b * c * d + 4 * power(c, 3) +
-                4 * power(b, 3) * d - power(b, 2) * power(c, 2)
-        ) / 108
+    # The expanded discriminant resolves repeated roots of plain coefficients, but cancels
+    # catastrophically on compounds substituted for them.
+    D = if all(y -> !isdiv(y) && isequal(expand(y), y), (Q, R))
+        expand(Q^3 + R^2)
     else
         power(Q, 3) + power(R, 2)
     end

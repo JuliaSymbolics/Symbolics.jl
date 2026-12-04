@@ -173,25 +173,6 @@ end
     end
 end
 
-cardano_monic_r(b, c, d) = exact_div(9 * b * c - (27 * d + 2 * b^3), 54)
-
-function SymbolicUtils.promote_symtype(::typeof(cardano_monic_r), ::Type{A}, ::Type{B}, ::Type{C}) where {A, B, C}
-    return promote_type(A, B, C)
-end
-function SymbolicUtils.promote_shape(::typeof(cardano_monic_r), @nospecialize(shapes::SymbolicUtils.ShapeT...))
-    return shapes[1]
-end
-
-@register_derivative cardano_monic_r(b, c, d) I begin
-    if I == 1
-        (3 * c - 2 * b^2) / 18
-    elseif I == 2
-        b / 6
-    else
-        SConst(-1 // 2)
-    end
-end
-
 function slog(n)
     n = unwrap(n)
 

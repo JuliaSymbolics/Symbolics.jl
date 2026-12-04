@@ -406,6 +406,36 @@ end
     end
 end
 
+@testset "CTarget translated Cardano coefficients" begin
+    @variables x b c d z
+    root = only(
+        filter(symbolic_solve(x^3 + b * x^2 + c * x + d, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(b => 1, c => 3, d => 2)))))
+        end
+    )
+    # With y = x + z the substituted cubic is y^3 + p*y + 2.
+    @testset "p = $p" for (p, Z, y) in (
+            (-3, 234.0, -2.0),
+            (3, 231.0, cbrt(sqrt(2) - 1) - cbrt(sqrt(2) + 1)),
+        )
+        translated = substitute(root, Dict(b => 3z, c => 3z^2 + p, d => z^3 + p * z + 2))
+        code = build_function([translated], z; target = Symbolics.CTarget())
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            diffeqf(&r, $Z);
+            printf("%.17g\\n", r);
+            return 0;
+        }
+        """
+        with_compiled_c(code, driver) do executable
+            r = parse(Float64, readchomp(`$executable`))
+            @test isfinite(r) && isapprox(r, y - Z; rtol = sqrt(eps(Float64)))
+        end
+    end
+end
+
 @testset "CTarget Cardano functions in one translation unit" begin
     @variables x a
     function code(p, fname)
