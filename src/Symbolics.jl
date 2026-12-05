@@ -210,7 +210,8 @@ include("linearity.jl")
 
 export Differential, NormalDerivative, expand_derivatives, is_derivative, @register_derivative, @derivative_rule
 export Grad, Divergence, Curl, Laplacian
-@public is_vector_operator, is_laplacian
+@public is_vector_operator, is_laplacian, DirectionalDerivative
+@public CoordinateSystem, OrthogonalCoordinateSystem, Cartesian, Polar, Cylindrical, Spherical, scale_factors, to_cartesian, from_cartesian, basis_vectors, volume_element, check_coordinate_system
 include("register_derivatives.jl")
 include("diff.jl")
 

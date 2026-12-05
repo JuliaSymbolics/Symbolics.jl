@@ -17,6 +17,18 @@ const _toexpr = LatexifyExt._toexpr
 Dx = Differential(x)
 Dy = Differential(y)
 
+@testset "Vector calculus operators in curvilinear coordinates" begin
+    @variables r θ
+    @test occursin("\\nabla_{\\mathrm{Polar}} ~ r", latexify(Grad([r, θ], Symbolics.Polar())(r)))
+    @test occursin("\\nabla_{(1, 2)} ~ r", latexify(Grad([r, θ]; scale = [1, 2])(r)))
+    @test occursin("\\nabla_{\\mathrm{Polar}} \\cdot \\nabla_{\\mathrm{Polar}} ~ r",
+        latexify(Laplacian([r, θ], Symbolics.Polar())(r)))
+    # a scale factor that matches no system prints the scale factors
+    @test occursin("\\nabla_{(1, r^{2})} ~ r", latexify(Grad([r, θ]; scale = [1, r^2])(r)))
+    @test occursin("\\left( \\left[ 1, r \\right] \\cdot \\nabla_{\\mathrm{Polar}} \\right) ~ r",
+        latexify(Symbolics.DirectionalDerivative([1, r], Grad([r, θ], Symbolics.Polar()))(r)))
+end
+
 # issue 260
 @test _toexpr(3 * x / y) == :((3x) / y)
 @test _toexpr(3 * x^y) == :(3x^y)
