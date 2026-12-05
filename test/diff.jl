@@ -1233,10 +1233,10 @@ let
     @test get(Dict(D => 1), Grad{false}([a, b]), :missing) == 1
     @test isequal(Divergence{false}(x)(y), LinearAlgebra.dot(∇, y))
     @test_throws MethodError Grad{false}([a])(Grad{false}([a, b]))
-    @test_throws ArgumentError LinearAlgebra.dot(Grad{false}([a]), Grad{false}([a, a]))(1)
-    @test_throws ArgumentError LinearAlgebra.dot(Grad{false}([a, a]), Grad{false}([a]))(1)
+    @test_throws DimensionMismatch LinearAlgebra.dot(Grad{false}([a]), Grad{false}([a, a]))(1)
+    @test_throws DimensionMismatch LinearAlgebra.dot(Grad{false}([a, a]), Grad{false}([a]))(1)
     @variables c[1:3]
-    @test_throws ArgumentError LinearAlgebra.cross(Grad{false}([c[1], c[2]]), Grad{false}(c))(1)
+    @test_throws DimensionMismatch LinearAlgebra.cross(Grad{false}([c[1], c[2]]), Grad{false}(c))(1)
     @variables d4[1:4]
     for vars in ([c[1]], collect(d4))
         err = try
@@ -1247,14 +1247,14 @@ let
         @test err isa DimensionMismatch
         @test occursin("2 or 3", err.msg)
     end
-    @test_throws ArgumentError LinearAlgebra.cross(Grad{false}(c), Grad{false}([c[1], c[2]]))(1)
+    @test_throws DimensionMismatch LinearAlgebra.cross(Grad{false}(c), Grad{false}([c[1], c[2]]))(1)
     @test_throws ArgumentError Curl{false}([c[1]])
     @test_throws ArgumentError Curl{false}([c[1], c[2], c[3], c[3]])
     # a vector field must have one component per variable
     @test_throws DimensionMismatch Grad{false}([a, b])([a, b, a])
     @test_throws ArgumentError Grad{false}([a, b])([a b; b a])
     @test_throws ArgumentError Divergence{false}([a, b])(a)
-    @test_throws ArgumentError Divergence{false}([a, b])(c)
+    @test_throws DimensionMismatch Divergence{false}([a, b])(c)
     # `∇ × v` over two variables is the scalar curl, sharing `Curl`'s definition.
     @variables w2[1:2]
     for E in (false, true)
@@ -1286,8 +1286,8 @@ let
     @test c2 == Curl{false}([a, b])
     @test hash(c2) == hash(Curl{false}([a, b]))
     @test c2 != Curl{false}([a, b, c[1]])
-    @test_throws ArgumentError Curl{false}([a, b])([a, b, c[1]])
-    @test_throws ArgumentError Curl{false}(c)([a, b])
+    @test_throws DimensionMismatch Curl{false}([a, b])([a, b, c[1]])
+    @test_throws DimensionMismatch Curl{false}(c)([a, b])
     @test_throws ArgumentError Curl{false}([a, b])(a)
     f = a^2 + b^2
     grad = Grad{false}([a, b])(f)
@@ -2170,7 +2170,7 @@ end
     @test isequal(E(Dv(permutedims(E(G(v))))), E(G(simplify(expand_derivatives(Dv(v))))))
     @test isequal(simplify(sum(E(G(v))[i, i] for i in 1:2)), simplify(expand_derivatives(Dv(v))))
     @test isequal(E(Dv(r^2 * θ * Matrix{Num}(I, 2, 2))), E(G(r^2 * θ)))
-    @test_throws ArgumentError Divergence([x, y])([x y x; y x y])
+    @test_throws DimensionMismatch Divergence([x, y])([x y x; y x y])
 end
 
 @testset "Return types follow the argument" begin
@@ -2185,6 +2185,20 @@ end
     @test Laplacian([x, y]; scale = [1, x])(unwrap.(v2)) isa SymbolicUtils.BasicSymbolic
 end
 
+@testset "Wrong-length fields throw DimensionMismatch, wrong kinds ArgumentError" begin
+    @variables x y z w[1:3] W[1:2, 1:3] M[1:2, 1:2]
+    P = Symbolics.Polar()
+    ops = (Grad([x, y]), Grad{true}([x, y], P), Divergence([x, y]), Divergence{true}([x, y], P),
+        Curl([x, y]), Curl{true}([x, y], P), Laplacian([x, y]), Laplacian{true}([x, y], P),
+        [1, 0] ⋅ Grad([x, y]), [1, 0] ⋅ Grad{true}([x, y], P))
+    for op in ops, field in ([x, y, z], w, unwrap(w))
+        @test_throws DimensionMismatch expand_derivatives.(collect(op(field)))
+    end
+    @test_throws DimensionMismatch Divergence([x, y])(W)
+    @test_throws DimensionMismatch Divergence([x, y])([x y x; y x y])
+    @test_throws ArgumentError Grad([x, y])(M)
+    @test_throws ArgumentError Curl([x, y])(unwrap(M))
+end
 
 @testset "Compositions of Grad, Divergence and Curl" begin
     @variables x y z r θ v[1:3]

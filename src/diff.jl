@@ -1994,8 +1994,9 @@ SU.promote_symtype(::Grad, T::SU.TypeT) = T <: AbstractVector ? Matrix{eltype(T)
 function SU.promote_shape(g::Grad, @nospecialize(sh::SU.ShapeT))
     n = length(g.vars)
     SU.is_array_shape(sh) || return SU.ShapeVecT((1:n,))
-    (sh isa SU.ShapeVecT && isone(length(sh)) && length(only(sh)) == n) ||
-        throw(ArgumentError(lazy"`Grad` applies to scalars and to vector fields with one component per independent variable. Got an argument with shape $sh. Use `LinearAlgebra.dot($g, u)` for the divergence."))
+    (sh isa SU.ShapeVecT && isone(length(sh))) ||
+        throw(ArgumentError(lazy"`Grad` applies to scalars and to vector fields. Got an argument with shape $sh. Use `LinearAlgebra.dot($g, u)` for the divergence."))
+    length(only(sh)) == n || throw(_field_length_error(length(only(sh)), n))
     return SU.ShapeVecT((1:n, 1:n))
 end
 
@@ -2103,12 +2104,11 @@ function SU.promote_shape(div::Divergence, @nospecialize(sh::SU.ShapeT))
     sh = sh::SU.ShapeVecT
     n = length(div.vars)
     if length(sh) == 2
-        length(sh[1]) == length(sh[2]) == n || throw(ArgumentError(lazy"`Divergence` of a matrix requires one row and one column per independent variable. Got shape $sh."))
+        length(sh[1]) == length(sh[2]) == n || throw(DimensionMismatch(lazy"`Divergence` of a matrix requires one row and one column per independent variable. Got shape $sh for $n variables."))
         return SU.ShapeVecT((1:n,))
     end
     isone(length(sh)) || throw(ArgumentError(lazy"`Divergence` requires the argument to be a vector or a matrix. Got shape $sh."))
-    len = prod(length, sh; init = 1)
-    length(div.vars) == len || throw(ArgumentError(lazy"`Divergence` requires the argument to have the same number of elements as the independent variables. Got shape $sh."))
+    length(only(sh)) == n || throw(_field_length_error(length(only(sh)), n))
     return SU.ShapeVecT()
 end
 
@@ -2444,7 +2444,8 @@ function SU.promote_shape(c::Curl{E, 2}, @nospecialize(sh::SU.ShapeT)) where {E}
         return SU.ShapeVecT()
     end
     sh = sh::SU.ShapeVecT
-    length(sh) == 1 && length(sh[1]) == 2 || throw(ArgumentError(lazy"`Curl` requires 2-vector arguments. Got shape $sh."))
+    length(sh) == 1 || throw(ArgumentError(lazy"`Curl` is only defined on vector arguments. Got shape $sh."))
+    length(sh[1]) == 2 || throw(_field_length_error(length(sh[1]), 2))
     return SU.ShapeVecT()
 end
 function SU.promote_shape(c::Curl{E, 3}, @nospecialize(sh::SU.ShapeT)) where {E}
@@ -2453,7 +2454,8 @@ function SU.promote_shape(c::Curl{E, 3}, @nospecialize(sh::SU.ShapeT)) where {E}
         return SU.ShapeVecT((1:3,))
     end
     sh = sh::SU.ShapeVecT
-    length(sh) == 1 && length(sh[1]) == 3 || throw(ArgumentError(lazy"`Curl` requires 3-vector arguments. Got shape $sh."))
+    length(sh) == 1 || throw(ArgumentError(lazy"`Curl` is only defined on vector arguments. Got shape $sh."))
+    length(sh[1]) == 3 || throw(_field_length_error(length(sh[1]), 3))
     return SU.ShapeVecT((1:3,))
 end
 
@@ -2552,8 +2554,9 @@ SU.promote_symtype(::DirectionalDerivative, T::SU.TypeT) = T
 function SU.promote_shape(dd::DirectionalDerivative, @nospecialize(sh::SU.ShapeT))
     SU.is_array_shape(sh) || return SU.ShapeVecT()
     n = length(dd.v)
-    (sh isa SU.ShapeVecT && isone(length(sh)) && length(only(sh)) == n) ||
-        throw(ArgumentError(lazy"`v ⋅ ∇` applies to scalars and to vector fields with one component per independent variable. Got an argument with shape $sh."))
+    (sh isa SU.ShapeVecT && isone(length(sh))) ||
+        throw(ArgumentError(lazy"`v ⋅ ∇` applies to scalars and to vector fields. Got an argument with shape $sh."))
+    length(only(sh)) == n || throw(_field_length_error(length(only(sh)), n))
     return SU.ShapeVecT((1:n,))
 end
 
