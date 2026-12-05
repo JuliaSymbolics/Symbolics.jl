@@ -69,7 +69,7 @@ the limits are explicit rather than silently wrong:
     expansion would require an absolute value. A domain check can inspect leading terms
     beyond the requested output order. If bounded probing cannot find the radicand's
     leading term, a principal fractional power raises an `ArgumentError`.
-  * **Kinks and jumps** are rejected. `abs`, `sign`, `floor`, `ceil`, `trunc`, `round`,
+  * **Kinks and jumps** are rejected. `abs`, `sign`, `floor`, `ceil`, `trunc`,
     `max` and `min` expand only when the leading term of their argument (or of the
     difference of tied `max`/`min` arguments) shows that the same piece applies on both
     sides of the point, as in `max(x^2, 0)` or `floor(1 + x^2)`; `abs(x)` or `floor(1 + x)`

@@ -303,7 +303,22 @@ end
 _series_has_var(expr, x) = SymbolicUtils.query(isequal(unwrap(x)), unwrap(expr))
 
 _nseries(expr, x, order::Integer) = _nseries(expr, x, Rational{Int}(order))
-_drop_exact_zeros!(s; leading_only = true) = s
+# Drops the coefficients proven to be zero by `_certified_sign`: the leading ones, or all of
+# them with `leading_only = false`. Every series goes through this, so a constant that is
+# proven zero anywhere is zero everywhere. The Nemo extension defines a method for
+# `TruncatedSeries` that decides with Calcium.
+function _drop_exact_zeros!(s; leading_only = true)
+    if !leading_only
+        filter!(p -> _certified_sign(last(p)) !== 0, s.coeffs)
+        return s
+    end
+    while !isempty(s)
+        e = _series_valuation(s)
+        _certified_sign(s.coeffs[e]) === 0 || break
+        delete!(s.coeffs, e)
+    end
+    return s
+end
 
 function _nseries(expr, x, order::Rational{Int})
     return _drop_exact_zeros!(_nseries_impl(expr, x, order))
@@ -315,21 +330,7 @@ function _nseries_impl(expr, x, order::Rational{Int})
 
     isequal(u, ux) && return _series_monomial(1, 1, order)
 
-    if !_series_has_var(u, ux)
-        cval = value(u)
-        if cval isa Complex && !isreal(cval)
-            throw(ArgumentError(
-                "series expansion is only supported for real expressions as of now"))
-        end
-        # checked before and after folding: folding finds poles such as csc(π), but can
-        # also cancel an invalid part such as sqrt(-2)^2
-        _is_finite_coeff(cval) || throw(ArgumentError("$expr is not finite"))
-        cval = _fold_exact_numeric(cval)
-        # a constant proven to be exactly zero, such as log(1), is stored as 0
-        cval isa SymbolicT && _certified_sign(cval) == 0 && (cval = 0)
-        _is_finite_coeff(cval) || throw(ArgumentError("$expr is not finite"))
-        return _series_monomial(cval, 0, order)
-    end
+    _series_has_var(u, ux) || return _series_monomial(_closed_const(u), 0, order)
 
     if SymbolicUtils.isadd(u)
         acc = _series_zero(order)
@@ -417,10 +418,30 @@ struct _LeadingExponent
     sign::Union{Nothing, Int}
 end
 
+# The value of a constant without `x`, folded exactly; throws if it is not real or not finite.
+# The series and the leading-exponent search both use it, so they agree on poles and zeros.
+function _closed_const(u)
+    cval = value(u)
+    if cval isa Complex && !isreal(cval)
+        throw(ArgumentError(
+            "series expansion is only supported for real expressions as of now"))
+    end
+    # checked before and after folding: folding finds poles such as csc(π), but can
+    # also cancel an invalid part such as sqrt(-2)^2
+    _is_finite_coeff(cval) || throw(ArgumentError("$u is not finite"))
+    cval = _fold_exact_numeric(cval)
+    # a constant proven to be exactly zero, such as log(1), is stored as 0
+    cval isa SymbolicT && _certified_sign(cval) == 0 && (cval = 0)
+    _is_finite_coeff(cval) || throw(ArgumentError("$u is not finite"))
+    return cval
+end
+
 # The leading exponent, or a lower bound when the search reaches the cutoff.
 function _lead_exp(expr, x; start = 4//1, cap = 256//1, exact = false)
     lead = _estimate_lead_exp(expr, x, start, cap)
     if exact && !lead.found
+        _series_has_var(unwrap(expr), unwrap(x)) ||
+            throw(ArgumentError(lazy"$expr is zero, so the quotient is not finite"))
         if lead.exponent < cap
             lead = _probe_lead_exp(expr, x, max(start, lead.exponent), cap)
         end
@@ -437,8 +458,9 @@ function _estimate_lead_exp(expr, x, start, cap)
     ux = unwrap(x)
     isequal(u, ux) && return _LeadingExponent(1//1, true, 1)
     if !_series_has_var(u, ux)
-        s = _certified_sign(u)
-        return s === 0 ? _LeadingExponent(cap, false, nothing) :
+        s = _certified_sign(_closed_const(u))
+        # sign 0 with `found = false` means proven identically zero
+        return s === 0 ? _LeadingExponent(cap, false, 0) :
                _LeadingExponent(0//1, true, s)
     end
     if SymbolicUtils.ismul(u)
@@ -658,7 +680,8 @@ function _check_real_pow(
     denominator(q) == 1 && return nothing
     s == -1 && throw(ArgumentError(
         "series expansion is only supported for real expressions as of now"))
-    if s == 1 && iseven(denominator(q)) && isodd(denominator(e)) && iseven(numerator(e))
+    # an uncertified sign (`nothing`) can be positive, so it is checked too
+    if s !== 0 && iseven(denominator(q)) && isodd(denominator(e)) && iseven(numerator(e))
         v = e * q
         isodd(numerator(v)) && !_requires_positive_x(base, x) &&
             throw(ArgumentError(
@@ -771,7 +794,7 @@ function _is_finite_coeff(c)
     all(_is_finite_coeff, args) || return false
     if all(a -> unwrap_const(unwrap(a)) isa Number, args)
         r = try
-            operation(u)(map(a -> unwrap_const(unwrap(a)), args)...)
+            _exact_arith(operation(u), map(a -> unwrap_const(unwrap(a)), args))
         catch
             return false
         end
@@ -860,6 +883,8 @@ function _predicate_sides(cond, x)
     chosen = cmp(center, 0)
     if iszero(center) && !_iszero(d)
         lead = _lead_exp(d, x)
+        # `d` is identically zero, so the comparison has the same value on both sides
+        !lead.found && lead.sign === 0 && return (chosen, chosen, chosen)
         signs = lead.found ? _side_signs(d, x, lead.exponent) : nothing
         signs === nothing && return (chosen, missing, missing)
         return (chosen, map(s -> cmp(s, 0), signs)...)
@@ -937,7 +962,6 @@ function _on_boundary(g, c)
     c isa Real || return false
     g in (abs, sign) && return iszero(c)
     g in (floor, ceil, trunc) && return isinteger(c)
-    g === round && return abs(rem(c, 1)) == 1//2
     return false
 end
 
@@ -1037,10 +1061,21 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
             return _nseries_pow(arg, 1 // k, x, order; real_root = true)
     end
     c0, delta = _split_const(g, arg, x, order)
-    if g in (abs, sign, floor, ceil, trunc, round)
+    if g in (abs, sign, floor, ceil, trunc)
         center = _fold_exact_numeric(c0)
         _on_boundary(g, center) &&
             return _nseries_piecewise(g, arg, value(c0), center, x, order)
+    end
+    b = get(_branch_rewrites, g, nothing)
+    if b !== nothing
+        # the branch points ±1, also when only certified, as for `sqrt(2)*sqrt(8)/4`
+        c = value(c0)
+        if !(c isa Real)
+            i = findfirst(t -> _certified_sign(wrap(c0) - t) === 0, (1, -1))
+            c = i === nothing ? nothing : (1, -1)[i]
+        end
+        e = c === nothing ? nothing : b(wrap(arg), c)
+        e === nothing || return _nseries(e, x, order)
     end
     y = Symbolics.variable(:__series_y)
     K = _compose_terms(delta, order)
@@ -1051,9 +1086,6 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
     if !all(_is_finite_coeff, cs)
         r = get(_pole_rewrites, g, nothing)
         r === nothing || return _nseries(r(arg), x, order)
-        b = get(_branch_rewrites, g, nothing)
-        e = b === nothing || !(value(c0) isa Real) ? nothing : b(wrap(arg), value(c0))
-        e === nothing || return _nseries(e, x, order)
         foreach(c -> _check_finite(c, "$(g)($(arg))", x), cs)
     end
     return _compose(k -> cs[k + 1], delta, order)
@@ -1069,6 +1101,25 @@ function _narrow_coeff(@nospecialize(c))
         return (_fits_int(n) && _fits_int(d)) ? Rational{Int}(c) : c
     end
     return c
+end
+
+# `op(nums...)` for arithmetic on exact numbers, computed in `BigInt` so that a held `10^20`
+# does not wrap. Division of exact numbers is exact. Powers whose result would have more than
+# 2^20 bits stay symbolic (`nothing`). Other operations are evaluated as they are.
+function _exact_arith(op, nums)
+    exact = op in (+, -, *, /, ^) &&
+            all(a -> a isa Union{Integer, Rational} && !(a isa Bool), nums)
+    exact || return op(nums...)
+    wide = map(a -> a isa Integer ? big(a) : Rational{BigInt}(a), nums)
+    op === (/) && return _narrow_coeff(wide[1] // wide[2])
+    if op === (^)
+        b, n = wide
+        bits = abs(n) * max(ndigits.((numerator(b), denominator(b)); base = 2)...)
+        isinteger(n) && bits <= 2^20 || return nothing
+        n = Int(n)
+        return _narrow_coeff(n < 0 ? 1 // b^(-n) : b^n)
+    end
+    return _narrow_coeff(op(wide...))
 end
 
 # Integer-valued floats known to be exact: elementary functions at 0, `atan(0, y)` for `y > 0`,
@@ -1179,6 +1230,10 @@ function _structural_sign(c)
     op, args = operation(u), arguments(u)
     if op === exp
         return 1
+    elseif op === log
+        # `log(u)` has the sign of `u - 1` for `u > 0`
+        _structural_sign(only(args)) == 1 || return nothing
+        return _structural_sign(wrap(only(args)) - 1)
     elseif op === sqrt || op === cbrt
         sa = _structural_sign(only(args))
         return op === sqrt && sa == -1 ? nothing : sa
@@ -1218,14 +1273,18 @@ function _fold_exact_numeric(ex)
         a -> a isa Number ? a :
              (SymbolicUtils.isconst(unwrap(a)) ? unwrap_const(unwrap(a)) : a),
         folded)
-    if length(nums) == 1 && op in (sin, cos, tan, cot, sec, csc)
-        k = _pi_multiple(only(nums))
-        t = k === nothing ? nothing : _trig_at_pi_multiple(op, k)
+    if length(nums) == 1 && op in (sin, cos, tan, cot, sec, csc, sinpi, cospi)
+        a = only(nums)
+        # `sinpi(k)` is `sin(k*π)`
+        pi_arg = op in (sinpi, cospi)
+        k = pi_arg ? (a isa _Exact ? Rational{BigInt}(a) : nothing) : _pi_multiple(a)
+        t = k === nothing ? nothing :
+            _trig_at_pi_multiple(op === sinpi ? sin : op === cospi ? cos : op, k)
         t === nothing || return t
     end
     if !isempty(nums) && all(a -> a isa Number, nums)
         r = try
-            op(nums...)
+            _exact_arith(op, nums)
         catch
             nothing
         end

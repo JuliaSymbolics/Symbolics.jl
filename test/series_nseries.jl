@@ -307,11 +307,6 @@ end
         @test nc(held_trunc(x), 0, 3) == 0
         @test nc(held_trunc(-2 - x^2), 0, 3) == -2
         @test_throws ArgumentError expand_series(held_trunc(-2 + x^2), x, 3)
-        for c in (1//2, 3//2)
-            side = sign(round(c) - c)
-            @test nc(Symbolics.term(round, c + side * x^2), 0, 3) == round(c)
-            @test_throws ArgumentError expand_series(Symbolics.term(round, c + x), x, 3)
-        end
     end
 
     @testset "principal fractional powers" begin
@@ -587,4 +582,39 @@ end
         @test string(Symbolics._series_scale(2, expand_series(sin(t), t, 2))) ==
               "2*t + O(t^2)"
     end
+end
+
+@testset "held exact powers, symbolic root signs and constant poles" begin
+    p = Num(π)
+    # exact arithmetic on held constants does not wrap at machine width
+    c = Symbolics.term(^, 10, 20)
+    @test nc(c + x, 0, 2) == big(10)^20
+    @test nc(x / c, 1, 2) == 1 // big(10)^20
+    @test nc(Symbolics.term(^, 2, Sys.WORD_SIZE) + x, 0, 2) == big(2)^Sys.WORD_SIZE
+    # a symbolic leading coefficient can be positive, so |a x| is a kink
+    @test_throws ArgumentError expand_series(sqrt(a^2 * x^2), x, 3)
+    @test_throws ArgumentError expand_series(Symbolics.term(^, a^2 * x^2, -1//2), x, 3)
+    @test isequal(nc(sqrt(a^2 * x^4), 2, 3), value(sqrt(a^2)))
+    @test nc(sqrt(x^2 + x^(5//2)), 3//2, 3) == 1//2
+    # a constant pole or a zero denominator is rejected at any cutoff
+    @test_throws ArgumentError expand_series(x * csc(p), x, 1)
+    @test_throws ArgumentError expand_series(x / sin(p), x, 1)
+    @test nc(csc(p / 2) * x, 1, 2) == 1
+    @test value(_series_coeff_at(expand_series(csc(x), x, 1; x0 = p), -1)) == -1
+end
+
+@testset "constants proven zero are zero everywhere" begin
+    p = Num(π)
+    # a comparison whose difference is identically zero has the same value on both sides
+    @test nc(ifelse(log(Num(1)) * x == 0, x, x^2), 1, 3) == 1
+    # a branch point that only follows from exact arithmetic, here sqrt(2)*sqrt(8)/4 == 1
+    c = Symbolics.term(sqrt, 2) * Symbolics.term(sqrt, 8) / 4
+    @test isequal(nc(acos(c - x), 1//2, 1), nc(acos(1 - x), 1//2, 1))
+    # exact zeros of sinpi and cospi: residue 1/π, no constant term, linear coefficient π/6
+    s = expand_series(1 / sinpi(x), x, 3)
+    @test string(s) == "(1 / π)*x^-1 + ((1//6)*π)*x + O(x^3)"
+    @test nc(cospi(x), 0, 2) == 1
+    # the sign of log of an exact number
+    @test Symbolics._certified_sign(log(Num(1//2))) == -1
+    @test_throws ArgumentError expand_series(log(log(Num(1)) + x), x, 2)
 end

@@ -37,4 +37,9 @@ using Test
     @test string(expand_series(max(r - 1 + x, p / 4), x, 2)) == "π / 4 + O(x^2)"
     # log(1) is exactly 0, so the tie with x^2 is decided by the x^2 term
     @test string(expand_series(min(p, max(log(Num(1)), x^2)), x, 3)) == "x^2 + O(x^3)"
+    # a certified branch point of acos
+    e = Symbolics.term(sqrt, 2) * Symbolics.term(sqrt, 8) / 4
+    @test isequal(expand_series(acos(e - x), x, 1).coeffs, expand_series(acos(1 - x), x, 1).coeffs)
+    zero_cmp = ifelse(log(Num(1)) * x == 0, x, x^2)
+    @test expand_series(zero_cmp, x, 3).coeffs == Dict(1//1 => 1)
 end
