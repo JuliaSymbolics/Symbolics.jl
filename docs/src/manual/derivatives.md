@@ -203,8 +203,8 @@ julia> L = Laplacian([r, θ, φ], Symbolics.Spherical());
 julia> expand_derivatives(L(r^2 * sin(θ)^2), true)
 4(cos(θ)^2) + 4(sin(θ)^2)
 
-julia> expand_derivatives(L(r^2 * sin(θ)^2), true; trig_reduce = true)
-4//1
+julia> isequal(expand_derivatives(L(r^2 * sin(θ)^2), true; trig_reduce = true), 4)
+true
 ```
 
 ### Vector fields

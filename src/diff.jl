@@ -872,8 +872,8 @@ julia> L = Laplacian([r, θ, φ], Symbolics.Spherical());
 julia> expand_derivatives(L(r^2 * sin(θ)^2), true)
 4(cos(θ)^2) + 4(sin(θ)^2)
 
-julia> expand_derivatives(L(r^2 * sin(θ)^2), true; trig_reduce = [θ])
-4//1
+julia> isequal(expand_derivatives(L(r^2 * sin(θ)^2), true; trig_reduce = [θ]), 4)
+true
 ```
 """
 function expand_derivatives(O::BasicSymbolic, simplify=false; throw_no_derivative=false, trig_reduce=false)
@@ -2627,7 +2627,7 @@ function (z::ZeroVectorOperator)(x)
 end
 
 Base.:(==)(a::ZeroVectorOperator, b::ZeroVectorOperator) = a.outer == b.outer && a.inner == b.inner
-Base.hash(a::ZeroVectorOperator, u::UInt) = hash(a.inner, hash(a.outer, u ⊻ 0x6b1d4e8a3f09c521))
+Base.hash(a::ZeroVectorOperator, u::UInt) = hash(a.inner, hash(a.outer, u ⊻ (0x6b1d4e8a3f09c521 % UInt)))
 Base.show(io::IO, z::ZeroVectorOperator) = print(io, z.outer, " ∘ ", z.inner)
 
 function _same_coords(a, b)
@@ -2951,12 +2951,12 @@ is_laplacian(t) = iswrapped(t) && is_laplacian(unwrap(t))
 
 for (Op, salt) in ((:Grad, 0x4a8d3b2c91e7f605), (:Divergence, 0x2f61c09d84b3ae17), (:Curl, 0x9c3e5a17d2b0f468))
     @eval Base.:(==)(a::$Op{E}, b::$Op{E}) where {E} = isequal(a.vars, b.vars) && isequal(a.scale, b.scale)
-    @eval Base.hash(a::$Op{E}, u::UInt) where {E} = hash(a.scale, hash(a.vars, hash(E, u ⊻ $salt)))
+    @eval Base.hash(a::$Op{E}, u::UInt) where {E} = hash(a.scale, hash(a.vars, hash(E, u ⊻ ($salt % UInt))))
 end
 Base.:(==)(a::Laplacian{E}, b::Laplacian{E}) where {E} = a.grad == b.grad && a.div == b.div
 Base.hash(a::Laplacian{E}, u::UInt) where {E} = hash(a.div, hash(a.grad, u))
 Base.:(==)(a::DirectionalDerivative{E}, b::DirectionalDerivative{E}) where {E} = isequal(a.v, b.v) && a.grad == b.grad
-Base.hash(a::DirectionalDerivative{E}, u::UInt) where {E} = hash(a.grad, hash(a.v, u ⊻ 0x7e41a9c5b2d8036f))
+Base.hash(a::DirectionalDerivative{E}, u::UInt) where {E} = hash(a.grad, hash(a.v, u ⊻ (0x7e41a9c5b2d8036f % UInt)))
 
 # The built-in system with the scale factors of `op`, if there is one. Operators are equal
 # when their variables and scale factors are, so a user system is shown by its scale factors.
