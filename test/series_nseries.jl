@@ -591,6 +591,16 @@ end
     @test nc(c + x, 0, 2) == big(10)^20
     @test nc(x / c, 1, 2) == 1 // big(10)^20
     @test nc(Symbolics.term(^, 2, Sys.WORD_SIZE) + x, 0, 2) == big(2)^Sys.WORD_SIZE
+    # exact powers that are not folded stay exact
+    @test isequal(nc(log((2 + x)^(1//3)), 0, 2), value(log(Symbolics.term(^, 2, 1//3))))
+    @test nc(log((2 + x)^(1//3)), 1, 2) == 1//6
+    big_power = Symbolics.term(^, 2, 2^20 + 1)
+    @test isequal(nc(big_power + x, 0, 2), value(big_power))
+    @test isequal(nc(Symbolics.term(^, 4, 1//2) + x, 0, 2), value(Symbolics.term(^, 4, 1//2)))
+    r = Symbolics.term(^, -4, 1//2)
+    @test_throws ArgumentError expand_series(r + x, x, 2)
+    @test_throws ArgumentError expand_series(r * x, x, 1)
+    @test_throws ArgumentError expand_series(Symbolics.term(^, 0, -1//2) + x, x, 2)
     # a symbolic leading coefficient can be positive, so |a x| is a kink
     @test_throws ArgumentError expand_series(sqrt(a^2 * x^2), x, 3)
     @test_throws ArgumentError expand_series(Symbolics.term(^, a^2 * x^2, -1//2), x, 3)
@@ -607,6 +617,9 @@ end
     p = Num(π)
     # a comparison whose difference is identically zero has the same value on both sides
     @test nc(ifelse(log(Num(1)) * x == 0, x, x^2), 1, 3) == 1
+    @test nc(ifelse(log(Num(1)) * a * x == 0, x, x^2), 1, 3) == 1
+    # a difference that is not identically zero still makes a jump at the center
+    @test_throws ArgumentError expand_series(ifelse(log(Num(1)) * a * x + x^3 == 0, 1, x^2), x, 3)
     # a branch point that only follows from exact arithmetic, here sqrt(2)*sqrt(8)/4 == 1
     c = Symbolics.term(sqrt, 2) * Symbolics.term(sqrt, 8) / 4
     @test isequal(nc(acos(c - x), 1//2, 1), nc(acos(1 - x), 1//2, 1))

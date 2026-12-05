@@ -451,7 +451,8 @@ function _lead_exp(expr, x; start = 4//1, cap = 256//1, exact = false)
     return lead
 end
 
-_multiply_signs(a, b) = a === nothing || b === nothing ? nothing : a * b
+# the factors are validated finite, so one zero factor makes the product zero
+_multiply_signs(a, b) = a === 0 || b === 0 ? 0 : a === nothing || b === nothing ? nothing : a * b
 
 function _estimate_lead_exp(expr, x, start, cap)
     u = unwrap(expr)
@@ -1104,8 +1105,9 @@ function _narrow_coeff(@nospecialize(c))
 end
 
 # `op(nums...)` for arithmetic on exact numbers, computed in `BigInt` so that a held `10^20`
-# does not wrap. Division of exact numbers is exact. Powers whose result would have more than
-# 2^20 bits stay symbolic (`nothing`). Other operations are evaluated as they are.
+# does not wrap. Division of exact numbers is exact. Fractional powers and powers whose result
+# would have more than 2^20 bits stay symbolic (`nothing`). Other operations are evaluated as
+# they are.
 function _exact_arith(op, nums)
     exact = op in (+, -, *, /, ^) &&
             all(a -> a isa Union{Integer, Rational} && !(a isa Bool), nums)
@@ -1114,6 +1116,8 @@ function _exact_arith(op, nums)
     op === (/) && return _narrow_coeff(wide[1] // wide[2])
     if op === (^)
         b, n = wide
+        ((iszero(b) && n < 0) || (b < 0 && !isinteger(n))) &&
+            throw(DomainError(b, "$b^$n is not a finite real number"))
         bits = abs(n) * max(ndigits.((numerator(b), denominator(b)); base = 2)...)
         isinteger(n) && bits <= 2^20 || return nothing
         n = Int(n)
@@ -1288,7 +1292,10 @@ function _fold_exact_numeric(ex)
         catch
             nothing
         end
-        if r isa Integer || r isa Rational
+        # held, since `maketerm` would evaluate it in Float64 or wrapping Int arithmetic
+        if r === nothing && op === (^)
+            return Symbolics.term(op, nums...)
+        elseif r isa Integer || r isa Rational
             return r
         elseif r isa AbstractFloat && isfinite(r) && any(a -> a isa AbstractFloat, nums)
             return Float64(r)
