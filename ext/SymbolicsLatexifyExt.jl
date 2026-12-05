@@ -265,12 +265,28 @@ Base.show(io::IO, ::MIME"text/latex", x::AbstractArray{<:Symbolics.RCNum}) = pri
 # each context. The per-context hook (and the `Symbolics._toexpr_op` hook used below) is
 # defined in `Symbolics` so downstream packages can extend it via `import Symbolics`
 # without reaching into this extension with `Base.get_extension`.
-Symbolics._toexpr_op(::Symbolics.Grad, args; latexwrapper) =
-    Expr(:call, :_derop, "\\nabla", _toexpr(only(args); latexwrapper))
-Symbolics._toexpr_op(::Symbolics.Divergence, args; latexwrapper) =
-    Expr(:call, :_derop, "\\nabla \\cdot", _toexpr(only(args); latexwrapper))
-Symbolics._toexpr_op(::Symbolics.Curl, args; latexwrapper) =
-    Expr(:call, :_derop, "\\nabla \\times", _toexpr(only(args); latexwrapper))
+function _nabla(op)
+    op.scale === nothing && return "\\nabla"
+    cs = Symbolics._coordinate_system(op)
+    cs === nothing || return "\\nabla_{\\mathrm{$(nameof(cs))}}"
+    return "\\nabla_{(" * join((latexify(Num(h); env = :raw) for h in op.scale), ", ") * ")}"
+end
+Symbolics._toexpr_op(op::Symbolics.Grad, args; latexwrapper) =
+    Expr(:call, :_derop, _nabla(op), _toexpr(only(args); latexwrapper))
+Symbolics._toexpr_op(op::Symbolics.Divergence, args; latexwrapper) =
+    Expr(:call, :_derop, "$(_nabla(op)) \\cdot", _toexpr(only(args); latexwrapper))
+Symbolics._toexpr_op(op::Symbolics.Curl, args; latexwrapper) =
+    Expr(:call, :_derop, "$(_nabla(op)) \\times", _toexpr(only(args); latexwrapper))
+# a Cartesian `Laplacian` keeps the default rendering
+function Symbolics._toexpr_op(op::Symbolics.Laplacian, args; latexwrapper)
+    op.grad.scale === nothing && return nothing
+    ∇ = _nabla(op.grad)
+    return Expr(:call, :_derop, "$∇ \\cdot $∇", _toexpr(only(args); latexwrapper))
+end
+function Symbolics._toexpr_op(op::Symbolics.DirectionalDerivative, args; latexwrapper)
+    v = join((latexify(Num(vi); env = :raw) for vi in op.v), ", ")
+    return Expr(:call, :_derop, "\\left( \\left[ $v \\right] \\cdot $(_nabla(op.grad)) \\right)", _toexpr(only(args); latexwrapper))
+end
 
 function Symbolics._toexpr_metadata(O; latexwrapper = default_latex_wrapper)
     md = SymbolicUtils.metadata(O)

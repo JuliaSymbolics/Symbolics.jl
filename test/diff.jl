@@ -1195,7 +1195,11 @@ let
     )
 
 
+    # composing the operators gives zero
     out = (∇e × ∇e).(scalarize(y))
+    @test all(o -> length(o) == 3 && all(c -> SymbolicUtils._iszero(Symbolics.unwrap(c)), o), out)
+    # applying them one after the other leaves mixed partials that are not ordered canonically
+    out = map(yi -> Curl{true}(x)(∇e(yi)), scalarize(y))
     @test all(
         isequal.(
             out,
@@ -1246,7 +1250,9 @@ let
     @test_throws ArgumentError LinearAlgebra.cross(Grad{false}(c), Grad{false}([c[1], c[2]]))(1)
     @test_throws ArgumentError Curl{false}([c[1]])
     @test_throws ArgumentError Curl{false}([c[1], c[2], c[3], c[3]])
-    @test_throws ArgumentError Grad{false}([a, b])([a, b])
+    # a vector field must have one component per variable
+    @test_throws DimensionMismatch Grad{false}([a, b])([a, b, a])
+    @test_throws ArgumentError Grad{false}([a, b])([a b; b a])
     @test_throws ArgumentError Divergence{false}([a, b])(a)
     @test_throws ArgumentError Divergence{false}([a, b])(c)
     # `∇ × v` over two variables is the scalar curl, sharing `Curl`'s definition.
@@ -1827,4 +1833,384 @@ end
     eq = Differential(a)(f) ~ lap(f)
     @test Symbolics.is_laplacian(eq.rhs) && !Symbolics.is_vector_operator(eq.lhs)
     @test Symbolics.hasnode(Symbolics.is_laplacian, eq.rhs + 1)
+end
+
+@testset "Vector calculus in orthogonal curvilinear coordinates" begin
+    @variables r θ φ z q[1:3] u(..) w(..)
+    E(x) = Num(simplify(expand_derivatives(x)))
+    EV(x) = simplify.(expand_derivatives.(collect(x)))
+    P, C, S = Symbolics.Polar(), Symbolics.Cylindrical(), Symbolics.Spherical()
+
+    @test isequal(E(Laplacian([r, θ], P)(r^2)), 4)
+    @test isequal(EV(Grad([r, θ], P)(r * θ)), Num[θ, 1])
+    @test isequal(E(Divergence([r, θ], P)([1, 0])), 1 / r)
+    @test isequal(E(Curl([r, θ], P)([0, r])), 2)
+    @test isequal(E(Grad([r, θ], P) × [0, r]), 2)
+    @test isequal(EV(Curl([r, θ, z], C)([0, r, 0])), Num[0, 0, 2])
+    @test isequal(E(Laplacian([r, θ, φ], S)(1 / r)), 0)
+    @test isequal(E(Laplacian(q, S)(q[1]^2)), 6)
+    @test isequal(E(expand_derivatives(Differential(r)(Laplacian([r, θ], P)(r^3)))), 9)
+
+    ∇ = Grad([r, θ, φ], S)
+    f = r^2 * sin(θ) * cos(φ)
+    @test all(iszero, EV(∇ × ∇(f)))
+    @test iszero(E(∇ ⋅ (∇ × [r * cos(θ), sin(θ) * φ, r^2])))
+    @test isequal(simplify(expand_derivatives(Laplacian{true}([r, θ, φ], S)(f))), E(Laplacian([r, θ, φ], S)(f)))
+
+    @test isequal(EV(Laplacian([r, θ, z], C)([r^2 * θ, r * z, sin(θ)])), Num[3θ, 2, -sin(θ) / r^2])
+    Dr, Dθ, U, W = Differential(r), Differential(θ), u(r, θ), w(r, θ)
+    polar = [Dr(r * Dr(U)) / r + Dθ(Dθ(U)) / r^2 - U / r^2 - 2Dθ(W) / r^2, Dr(r * Dr(W)) / r + Dθ(Dθ(W)) / r^2 - W / r^2 + 2Dθ(U) / r^2]
+    @test all(iszero, E.(Laplacian{true}([r, θ], P)([U, W]) .- polar))
+    @variables V(r, θ)[1:2]
+    @test isequal(EV(Laplacian([r, θ], P)(V)), EV(Laplacian([r, θ], P)([V[1], V[2]])))
+    @test isequal(EV(Laplacian([r, θ, z])([r^2, θ, z^3])), Num[2, 0, 6z])
+    ∇P = Grad{true}([r, θ], P)
+    convective = [U * Dr(U) + W * Dθ(U) / r - W^2 / r, U * Dr(W) + W * Dθ(W) / r + U * W / r]
+    @test all(iszero, E.(([U, W] ⋅ ∇P)([U, W]) .- convective))
+    @test isequal(EV(([0, r] ⋅ Grad([r, θ], P))([0, r])), Num[-r, 0])
+    @test isequal(EV(([1, z] ⋅ Grad([r, z]))([r^2, z])), Num[2r, z])
+    @test_throws DimensionMismatch ([0, r] ⋅ ∇P)([r, θ, z])
+    @test_throws DimensionMismatch Laplacian([r, θ, z], C)([r, θ])
+    @test isequal(EV(Laplacian([r, θ], P)([1, 0])), Num[-1 / r^2, 0])
+    @test_throws DimensionMismatch Grad([r, θ], P)([r, 0, 1])
+
+    @test Grad([r, θ], P) == Grad([r, θ]; scale = [1, r])
+    @test Grad([r, θ]; scale = [1, 1]) == Grad([r, θ]) && hash(Grad([r, θ]; scale = [1, 1])) == hash(Grad([r, θ]))
+    @test Grad([r, θ], P) != Grad([r, θ])
+    @test !isequal(Laplacian([r, θ], P)(r^2), Laplacian([r, θ])(r^2))
+    @test_throws ArgumentError Grad([r, θ]; scale = [1])
+    @test_throws ArgumentError Grad([r, θ]; scale = [0, r])
+    @test_throws ArgumentError Grad([r, θ], S)
+    @test_throws ArgumentError Symbolics.to_cartesian(P, [r, θ, z])
+
+    @test sprint(show, Grad([r, θ]; scale = [1, r])) == "∇[Polar]"
+    @test sprint(show, Curl([r, θ, z], C)) == "∇[Cylindrical]×"
+    @test sprint(show, Grad([r, θ]; scale = [1, 2])) == "∇[1, 2]"
+    @test sprint(show, Laplacian([r, θ, φ], S)(1 / r)) == "∇[Spherical]⋅∇(1 / r)"
+    # a Laplacian needs the same scale factors in its gradient and divergence
+    @test Laplacian([r, θ], P) isa Laplacian{false}
+    @test_throws ArgumentError Laplacian{false}(Grad([r, θ], P), Divergence([r, θ]))
+    @test !(Divergence([r, θ])(Grad([r, θ], P)) isa Laplacian)
+
+    for (cs, v) in ((P, [r, θ]), (C, [r, θ, z]), (S, [r, θ, φ]))
+        R = reduce(hcat, Symbolics.to_cartesian(cs, v, e) for e in eachcol(Matrix(I, length(v), length(v))))
+        @test all(iszero, simplify.(transpose(R) * R - I))
+    end
+end
+
+# Coordinate systems defined outside Symbolics, for the testset below
+struct TestParabolic <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestParabolic, q) = (h = sqrt(q[1]^2 + q[2]^2); [h, h, 1])
+Symbolics.to_cartesian(::TestParabolic, q) = [(q[1]^2 - q[2]^2) / 2, q[1] * q[2], q[3]]
+struct TestPlane <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestPlane, q) = [1, q[1]]
+struct TestElliptic <: Symbolics.OrthogonalCoordinateSystem
+    a
+end
+Base.nameof(::TestElliptic) = :Elliptic
+Symbolics.scale_factors(e::TestElliptic, q) = (h = e.a * sqrt(sinh(q[1])^2 + sin(q[2])^2); [h, h, 1])
+Symbolics.to_cartesian(e::TestElliptic, q) = [e.a * cosh(q[1]) * cos(q[2]), e.a * sinh(q[1]) * sin(q[2]), q[3]]
+struct TestNoScale <: Symbolics.OrthogonalCoordinateSystem end
+struct TestShort <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestShort, q) = [1, q[1]]
+struct TestNegative <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestNegative, q) = [1, -2]
+struct TestSkew <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestSkew, q) = [1, sqrt(2)]
+Symbolics.to_cartesian(::TestSkew, q) = [q[1] + q[2], q[2]]
+struct TestBadPolar <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestBadPolar, q) = [1, q[1]^2]
+Symbolics.to_cartesian(::TestBadPolar, q) = [q[1] * cos(q[2]), q[1] * sin(q[2])]
+struct TestNotOrthogonal <: Symbolics.CoordinateSystem end
+struct TestDegenerate <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestDegenerate, q) = [1, 1]
+Symbolics.to_cartesian(::TestDegenerate, q) = [q[1], q[1]]
+struct TestOnlyAbove2 <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestOnlyAbove2, q) = [1, sqrt(q[1] - 2)]
+Symbolics.to_cartesian(::TestOnlyAbove2, q) = [q[1], sqrt(q[1] - 2) * q[2]]
+struct TestTypedBadPolar <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestTypedBadPolar, q::Vector{Num}) = [1, q[1]^2]
+Symbolics.to_cartesian(::TestTypedBadPolar, q::Vector{Num}) = [q[1] * cos(q[2]), q[1] * sin(q[2])]
+struct TestSwapped <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestSwapped, q) = [q[1], 1]
+Symbolics.to_cartesian(::TestSwapped, q) = [q[1] * cos(q[2]), q[1] * sin(q[2])]
+struct TestLeftPolar <: Symbolics.OrthogonalCoordinateSystem end
+Symbolics.scale_factors(::TestLeftPolar, q) = [q[2], 1]
+Symbolics.to_cartesian(::TestLeftPolar, q) = [q[2] * cos(q[1]), q[2] * sin(q[1])]
+
+@testset "User-defined coordinate systems" begin
+    @variables u v z r θ a w[1:2]
+    # a valid system works with every operator and prints with its scale factors
+    L = Laplacian([u, v, z], TestParabolic())
+    @test iszero(simplify(expand_derivatives(L(u^2 - v^2))))
+    @test sprint(show, L) == "∇[sqrt(u^2 + v^2), sqrt(u^2 + v^2), 1]⋅∇"
+    @test sprint(show, Grad([u, v, z], TestParabolic())) == "∇[sqrt(u^2 + v^2), sqrt(u^2 + v^2), 1]"
+    # a user system with the scale factors of a built-in one gives the same operator,
+    # whichever is built first
+    @test sprint(show, Grad([r, θ], TestPlane())) == "∇[Polar]"
+    @test Grad([r, θ], TestPlane()) == Grad([r, θ], Symbolics.Polar())
+    # the variables are checked before the scale factors are computed
+    @test_throws "Cannot take derivative w.r.t constant 1" Grad([u, 1, z], TestParabolic())
+    @test Grad([u, v, z], TestParabolic()) == Grad([u, v, z]; scale = Symbolics.scale_factors(TestParabolic(), [u, v, z]))
+    @test isnothing(Symbolics.check_coordinate_system(TestElliptic(a), [u, v, z]))
+    @test isnothing(Symbolics.check_coordinate_system(Symbolics.Spherical(), [r, θ, z]))
+    # systems that make no sense are rejected
+    @test_throws "does not define `Symbolics.scale_factors" Grad([u, v], TestNoScale())
+    @test_throws "gives 2 scale factors for 3" Grad([u, v, z], TestShort())
+    @test_throws "positive and finite" Grad([u, v], TestNegative())
+    @test_throws "positive and finite" Grad([r, θ]; scale = [0, r])
+    @test_throws "must be real" Grad([r, θ]; scale = [1, im])
+    @test_throws "real scalar expressions" Grad([r, θ]; scale = [1, w])
+    @test_throws "distinct independent variables" Grad([r, r], Symbolics.Polar())
+    @test_throws "is not orthogonal" Grad([u, v], TestSkew())
+    @test_throws "disagrees with `to_cartesian`" Laplacian([r, θ], TestBadPolar())
+    @test_throws "is not right-handed" Curl([θ, r], TestLeftPolar())
+    @test_throws ArgumentError Symbolics.check_coordinate_system(TestSkew(), [u, v])
+    @test_throws "does not define `Symbolics.to_cartesian" Symbolics.to_cartesian(TestShort(), [u, v], [1, 0])
+    # `check = false` skips the comparison with `to_cartesian`
+    @test Grad([u, v], TestSkew(); check = false) isa Grad{false}
+    # only orthogonal systems are accepted
+    @test_throws "not an `OrthogonalCoordinateSystem`" Grad([u, v], TestNotOrthogonal())
+    @test Symbolics.Polar() isa Symbolics.OrthogonalCoordinateSystem
+    # a singular map, a system that is not real at any sample point, array variables and
+    # methods typed for `Vector{Num}`
+    @test_throws "the map is singular" Grad([u, v], TestDegenerate())
+    @test_throws "could not be checked" Grad([u, v], TestOnlyAbove2())
+    @test Grad([u, v], TestOnlyAbove2(); check = false) isa Grad{false}
+    @variables q[1:2]
+    @test_throws "disagrees with `to_cartesian`" Grad(q, TestBadPolar())
+    @test_throws "disagrees with `to_cartesian`" Grad(q, TestTypedBadPolar())
+    @test sprint(show, Grad(q, Symbolics.Polar())) == "∇[Polar]"
+    # swapped scale factors are caught although they agree where the coordinates are equal
+    @test_throws "disagrees with `to_cartesian`" Grad([r, θ], TestSwapped())
+end
+
+@testset "Dependence, substitution and laziness of curvilinear operators" begin
+    @variables t r θ a f(..) u(..) V(r, θ)[1:2]
+    P = Symbolics.Polar()
+    # dependence through the scale factors only
+    div = Divergence([r, θ], P)([u(t), 0])
+    @test isequal(Symbolics.jacobian([div], [r]), reshape(Num[-u(t) / r^2], 1, 1))
+    @test Symbolics.jacobian_sparsity([div], [r, θ]) == sparse([1], [1], true, 1, 2)
+    @test isequal(expand_derivatives(Differential(r)(div)), -u(t) / r^2)
+    # substitution reaches the scale factors
+    g = Grad([r, θ]; scale = [a, a * r])
+    @test isequal(substitute(g(f(r, θ)), Dict(a => 2)), Grad([r, θ]; scale = [2, 2r])(f(r, θ)))
+    @test_throws "positive and finite" substitute(g(f(r, θ)), Dict(a => -1))
+    # the error lists the scale factors plainly
+    @test_throws "Got 0 in [0, 0]." substitute(g(f(r, θ)), Dict(a => 0))
+    # after a substitution the operator prints with its new scale factors
+    @test sprint(show, SymbolicUtils.operation(unwrap(substitute(Grad([r, θ], P)(f(r, θ)), Dict(r => 2))))) == "∇[1, 2]"
+    # a numeric scale factor with a zero imaginary part is real
+    @test Grad([r, θ]; scale = [1, 2 + 0im]) == Grad([r, θ]; scale = [1, 2])
+    @test SymbolicUtils.symtype(Grad([r, θ]; scale = [1, 2 + 0im]).scale[2]) <: Real
+    # an element of a lazy operator depends on the variables of its scale factors
+    gr = Grad([r, θ]; scale = [1, a * r])(f(r, θ))[2]
+    @test isequal(Symbolics.jacobian([gr], [a]), reshape([expand_derivatives(Differential(a)(gr))], 1, 1))
+    # the lazy vector Laplacian is one `Laplacian` term
+    L = Laplacian([r, θ], P)
+    @test Symbolics.is_laplacian(L(V)) && Symbolics.is_vector_operator(L(V))
+    @test sprint(show, L([r^2 * θ, 0])) == "(∇[Polar]⋅∇(SymbolicUtils.array_literal((2,), (r^2)*θ, 0)))[1:2]"
+    @test isequal(simplify.(collect(expand_derivatives(L([r^2 * θ, 0])))), Num[3θ, 2])
+    @test isequal(simplify(expand_derivatives(L([r^2 * θ, 0])[1])), 3θ)
+    @test isequal(simplify.(collect(expand_derivatives(Differential(r)(L([r^2 * θ, 0]))))), Num[0, 0])
+    @test isequal(simplify.(collect(expand_derivatives(L(V)))), simplify.(expand_derivatives.(Laplacian{true}([r, θ], P)(V))))
+    @test_throws DimensionMismatch L([r, θ, 1])
+    @test_throws DimensionMismatch Laplacian([r, θ])([f(r, θ), f(r, θ), f(r, θ)])
+    # operators of different kinds hash differently
+    @test hash(Grad([r, θ])) != hash(Divergence([r, θ])) && hash(Grad([r, θ])) != hash(Grad{true}([r, θ]))
+    @test_throws "scale factors 1 and" Laplacian{false}(Grad([r, θ]), Divergence([r, θ], P))
+end
+
+@testset "simplify and trig_reduce in expand_derivatives" begin
+    @variables x θ
+    D = Differential(x)
+    # the result of a derivative is simplified, not only of other expressions
+    @test isequal(expand_derivatives(D(x * sin(x)^2 + x * cos(x)^2), true), 1)
+    ex = D(x * (cos(x)^4 - sin(x)^4 - cos(2x)))
+    @test !SymbolicUtils._iszero(unwrap(expand_derivatives(ex, true)))
+    @test SymbolicUtils._iszero(unwrap(expand_derivatives(ex, true; trig_reduce = true)))
+    # without `simplify` the keyword does nothing
+    @test isequal(expand_derivatives(ex; trig_reduce = true), expand_derivatives(ex))
+    # array literals are simplified elementwise
+    L = Laplacian([x, θ]; scale = [1, x])
+    @test isequal(collect(expand_derivatives(L([x * sin(θ)^2 + x * cos(θ)^2, 0]), true)), Num[0, 0])
+end
+
+@testset "Construction of vector operators from tuples and empty variables" begin
+    @variables x y z r θ
+    for Op in (Grad, Divergence, Laplacian)
+        @test Op((x, y)) == Op([x, y])
+        @test_throws "requires at least one independent variable" Op(Num[])
+        @test_throws "requires at least one independent variable" Op(())
+    end
+    @test Curl((x, y, z)) == Curl([x, y, z]) && Curl((x, y)) == Curl([x, y])
+    @test Grad((r, θ), Symbolics.Polar()) == Grad([r, θ], Symbolics.Polar())
+    @test_throws "requires symbolic independent variables" Grad((x, 1))
+end
+
+@testset "Products and powers of vector operators" begin
+    @variables t x y z r θ
+    P = Symbolics.Polar()
+    Dt = Differential(t)
+    for op in (Grad([x, y]), Divergence([x, y]), Curl([x, y]), Laplacian([x, y]))
+        @test (Dt * op) isa ComposedFunction && (op * Dt) isa ComposedFunction
+    end
+    @test isequal(collect(expand_derivatives((Dt * Grad([x, y]))(t * x * y))), Num[y, x])
+    @test isequal(expand_derivatives((Dt * Divergence([r, θ], P))([t * r^2, 0])), 3r)
+    L = Laplacian([x, y])
+    @test isequal(expand_derivatives((L^2)(x^4 * y^2)), 48x^2 + 24y^2)
+    @test isequal(expand_derivatives((L * L)(x^4 * y^2)), 48x^2 + 24y^2)
+    @test (L^0)(x) === x && L^1 === L
+    n = -1
+    @test_throws DomainError L^n
+end
+
+@testset "Sparsity of lazy vector operators with symbolic scale factors" begin
+    @variables r θ a
+    div = Divergence([r, θ]; scale = [a, a * r])([r^2, 0])
+    @test Symbolics.hessian_sparsity(div, [r, a]) == Symbolics.hessian_sparsity(expand_derivatives(div), [r, a])
+    @test !Symbolics.isaffine(Laplacian([r, θ]; scale = [a, a * r])(r^2), [a])
+end
+
+@testset "Vector operators of complex fields" begin
+    @variables x y z r θ
+    P = Symbolics.Polar()
+    E(v) = simplify.(expand_derivatives.(collect(v)))
+    @test isequal(E(Grad([x, y])(complex(x^2, y))), Complex{Num}[2x, im])
+    @test isequal(E(Grad{true}([r, θ], P)(complex(r, θ))), Complex{Num}[1, im / r])
+    @test isequal(simplify(expand_derivatives(Divergence([r, θ], P)([complex(r, r^2), 0]))), Complex{Num}(2, 3r))
+    @test isequal(E(Curl([x, y, z])([complex(y, z), 0, x])), Complex{Num}[0, -1 + im, -1])
+    @test isequal(simplify(expand_derivatives(Curl([x, y])([complex(0, y), complex(x, 0)]))), Complex{Num}(1, -1))
+    @test isequal(E(Laplacian([r, θ], P)([complex(r, r^2), 0])), Complex{Num}[complex(0, 3), 0])
+    @test isequal(E(([1, 0] ⋅ Grad([x, y]))([complex(x, x^2), y])), Complex{Num}[complex(1, 2x), 0])
+end
+
+@testset "Curl of a gradient and divergence of a curl" begin
+    @variables x y z r θ φ f(..) F(..)
+    S = Symbolics.Spherical()
+    for (vars, cs) in (([x, y, z], Symbolics.Cartesian()), ([r, θ, z], Symbolics.Cylindrical()), ([r, θ, φ], S))
+        g, c, d = Grad(vars, cs), Curl(vars, cs), Divergence(vars, cs)
+        @test (c ∘ g) isa Symbolics.ZeroVectorOperator && c(g) == c ∘ g
+        @test isequal((c ∘ g)(f(vars...)), Num[0, 0, 0])
+        @test isequal((d ∘ c)([F(vars...), 0, vars[1]]), Num(0))
+        @test_throws ArgumentError (c ∘ g)([vars[1], 0, 0])
+    end
+    @test isequal((Curl([x, y]) ∘ Grad([x, y]))(f(x, y)), Num(0))
+    zs = (Curl([x, y, z]) ∘ Grad([x, y, z]))(unwrap(f(x, y, z)))
+    @test zs isa Vector{<:SymbolicUtils.BasicSymbolic} && length(zs) == 3 && all(SymbolicUtils._iszero, zs)
+    # different variables or scale factors compose as usual
+    @test (Curl([x, y, z]) ∘ Grad([y, x, z])) isa ComposedFunction
+    @test (Curl([r, θ, φ], S) ∘ Grad([r, θ, φ])) isa ComposedFunction
+end
+
+@testset "Cartesian and coordinate utilities" begin
+    @variables x y z r θ φ u(..) a
+    C, P, S = Symbolics.Cartesian(), Symbolics.Polar(), Symbolics.Spherical()
+    @test Grad([x, y, z], C) == Grad([x, y, z]) && sprint(show, Laplacian([x, y], C)) == "∇⋅∇"
+    @test Symbolics.scale_factors(C, [x, y]) == [1, 1] && isequal(Symbolics.to_cartesian(C, [x, y]), [x, y])
+    @test isequal(Symbolics.basis_vectors(P, [r, θ]), Num[cos(θ) -sin(θ); sin(θ) cos(θ)])
+    @test isequal(Symbolics.basis_vectors(C, [x, y]), Num[1 0; 0 1])
+    Q = Symbolics.basis_vectors(S, [r, θ, φ])
+    @test all(SymbolicUtils._iszero ∘ unwrap, simplify.(transpose(Q) * Q - I))
+    @test isequal(Symbolics.volume_element(S, [r, θ, φ]), r^2 * sin(θ))
+    @test isequal(Symbolics.volume_element(C, [x, y]), Num(1))
+    v = [u(r), a]
+    @test isequal(simplify.(Symbolics.from_cartesian(P, [r, θ], Symbolics.to_cartesian(P, [r, θ], v)); expand = true), v)
+    @test isequal(Symbolics.from_cartesian(P, [x, y]), [sqrt(x^2 + y^2), atan(y, x)])
+    @test isequal(Symbolics.from_cartesian(S, [0, 0, 2]), [2.0, 0.0, 0.0])
+    pt = Dict(r => 0.7, θ => 0.4, φ => 1.1)
+    xs = [Float64(Symbolics.value(substitute(c, pt; fold = Val(true)))) for c in Symbolics.to_cartesian(S, [r, θ, φ])]
+    @test Symbolics.from_cartesian(S, xs) ≈ [0.7, 0.4, 1.1]
+    struct Skewed <: Symbolics.OrthogonalCoordinateSystem end
+    @test_throws "does not define `Symbolics.from_cartesian" Symbolics.from_cartesian(Skewed(), [x, y])
+    @test_throws "does not define `Symbolics.to_cartesian" Symbolics.basis_vectors(Skewed(), [x, y])
+    @test_throws DimensionMismatch Symbolics.from_cartesian(P, [r, θ], [1, 0, 0])
+end
+
+@testset "Directional derivative" begin
+    @variables x y r θ a f(..) V(r, θ)[1:2]
+    P = Symbolics.Polar()
+    E(v) = simplify.(collect(expand_derivatives(v)))
+    dd = [1, 0] ⋅ Grad([r, θ], P)
+    @test dd isa Symbolics.DirectionalDerivative{false} && dd == Symbolics.DirectionalDerivative([1, 0], Grad([r, θ], P))
+    @test sprint(show, dd) == "([1, 0]⋅∇[Polar])"
+    @test hash(dd) == hash([1, 0] ⋅ Grad([r, θ], P)) && dd != [0, 1] ⋅ Grad([r, θ], P)
+    @test Symbolics.is_vector_operator(dd(f(r, θ))) && Symbolics.is_vector_operator(dd(V))
+    @test isequal(expand_derivatives(dd(f(r, θ))), Differential(r)(f(r, θ)))
+    @test isequal(E(dd([r * cos(θ), -r * sin(θ)])), Num[cos(θ), -sin(θ)])
+    @test isequal(E(dd(V)), E(([1, 0] ⋅ Grad{true}([r, θ], P))(V)))
+    @test isequal(expand_derivatives(Differential(r)(dd(r^3))), 6r)
+    @test ([1, 0] ⋅ Grad{true}([x, y]))(x^2) isa Num
+    # dependence on and substitution into the field `v`
+    da = [a, 0] ⋅ Grad([r, θ])
+    @test isequal(Symbolics.jacobian([da(r^2)], [a]), reshape(Num[2r], 1, 1))
+    @test isequal(substitute_in_deriv(da(f(r, θ)), Dict(a => 2)), ([2, 0] ⋅ Grad([r, θ]))(f(r, θ)))
+    # `v` is not conjugated and must be real
+    @test_throws "requires a real vector field" [complex(x, y), 0] ⋅ Grad([x, y])
+    @test_throws DimensionMismatch [1, 0, 0] ⋅ Grad([x, y])
+    @test_throws DimensionMismatch dd([r, θ, 1])
+    # broadcasting applies it to each component
+    @test isequal(expand_derivatives.(dd.([r^2, θ])), Num[2r, 0])
+end
+
+@testset "Vector gradient and tensor divergence" begin
+    @variables x y r θ z V(r, θ)[1:2] T(r, θ)[1:2, 1:2]
+    P = Symbolics.Polar()
+    E(v) = simplify.(collect(expand_derivatives(v)))
+    @test isequal(E(Grad([x, y])([x^2 * y, y])), Num[2x*y x^2; 0 1])
+    @test isequal(E(Grad([r, θ], P)([r^2, 0])), Num[2r 0; 0 r])
+    @test Grad([r, θ], P)(V) isa Symbolics.Arr{Num, 2} && Grad{true}([r, θ], P)(V) isa Matrix{Num}
+    @test isequal(E(Divergence([x, y])([x*y x; y^2 0])), Num[y, 0])
+    @test Divergence([r, θ], P)(T) isa Symbolics.Arr{Num, 1}
+    v = [r^2 * θ, sin(θ) * r^3]
+    # ∇ ⋅ (∇v) = ∇²v, ∇ ⋅ (∇v)ᵀ = ∇(∇ ⋅ v), tr(∇v) = ∇ ⋅ v and ∇ ⋅ (p I) = ∇p
+    G, Dv = Grad([r, θ], P), Divergence([r, θ], P)
+    @test isequal(E(Dv(G(v))), E(Laplacian([r, θ], P)(v)))
+    @test isequal(E(Dv(permutedims(E(G(v))))), E(G(simplify(expand_derivatives(Dv(v))))))
+    @test isequal(simplify(sum(E(G(v))[i, i] for i in 1:2)), simplify(expand_derivatives(Dv(v))))
+    @test isequal(E(Dv(r^2 * θ * Matrix{Num}(I, 2, 2))), E(G(r^2 * θ)))
+    @test_throws ArgumentError Divergence([x, y])([x y x; y x y])
+end
+
+@testset "Return types follow the argument" begin
+    @variables x y z
+    v2, v3 = [x * y, x], [x * y, z, x]
+    @test Divergence([x, y])(v2) isa Num && Divergence{true}([x, y])(v2) isa Num
+    @test Curl([x, y])(v2) isa Num && Curl{true}([x, y])(v2) isa Num
+    @test Curl([x, y, z])(v3) isa Symbolics.Arr{Num, 1} && Curl{true}([x, y, z])(v3) isa Vector{Num}
+    @test Divergence([x, y])([1, 0]) isa Num && Curl([x, y, z])([1, 0, 0]) isa Symbolics.Arr{Num, 1}
+    @test Divergence([x, y])(unwrap.(v2)) isa SymbolicUtils.BasicSymbolic
+    @test Curl{true}([x, y, z])(unwrap.(v3)) isa AbstractVector{<:SymbolicUtils.BasicSymbolic}
+    @test Laplacian([x, y]; scale = [1, x])(unwrap.(v2)) isa SymbolicUtils.BasicSymbolic
+end
+
+
+@testset "Compositions of Grad, Divergence and Curl" begin
+    @variables x y z r θ v[1:3]
+    P = Symbolics.Polar()
+    g = Grad([x, y, z])
+    # ∇ ⋅ ∇ with the same coordinates is the Laplacian, also as a composition
+    @test (Divergence([x, y, z]) ∘ g) isa Laplacian{false}
+    @test (Divergence([r, θ], P) ∘ Grad([r, θ], P)) == Laplacian([r, θ], P)
+    @test (Divergence([r, θ]) ∘ Grad([r, θ], P)) isa ComposedFunction
+    # ∇ ⋅ (∇ ×) is zero in three dimensions
+    @test iszero(expand_derivatives.(dot(g, Curl([x, y, z]))(v)))
+    # v ⋅ ∇ for a symbolic vector of known length
+    @test dot(unwrap(v), g) == dot(v, g)
+    @test_throws ArgumentError dot(unwrap(x), g)
+end
+
+@testset "Curvilinear operators on slices of computed vector fields" begin
+    @variables r θ
+    P = Symbolics.Polar()
+    sliced = (r * Symbolics.Arr([r^2, θ, r^3]))[1:2]
+    explicit = [r^3, r * θ]
+    same(a, b) = isequal(simplify.(Num.(collect(a))), simplify.(Num.(collect(b))))
+    for op in (Laplacian([r, θ], P), Grad([r, θ], P), [0, 1] ⋅ Grad([r, θ], P))
+        @test same(expand_derivatives(op(sliced)), expand_derivatives(op(explicit)))
+        @test same(expand_derivatives.(collect(op(sliced))), expand_derivatives.(collect(op(explicit))))
+    end
+    @test isequal(simplify(expand_derivatives(Divergence([r, θ], P)(sliced))), 1 + 4r^2)
+    @test isequal(simplify(expand_derivatives(Curl([r, θ], P)(sliced))), 2θ)
 end
