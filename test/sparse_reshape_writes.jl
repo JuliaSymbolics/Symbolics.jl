@@ -1,0 +1,139 @@
+function test_sparse_reshape_writes(generate_iip)
+    @variables a b
+    args = [a, b]
+    @testset "stored zero with selectors $selectors" for (m, dims, selectors) in (
+            (2, (6, 1), (3:4, :)),
+            (2, (6, 1), ([3, 4], :)),
+            (3, (9, 1), (4:2:6, :)),
+            (2, (6, 1), (3:4, 1)),
+            (2, (2, 1, 3), (:, 1, 2:2)),
+        )
+        storage = sparse([1, m], [2, 2], [7.0, 0.0], m, 3)
+        rhs = transpose(view(reshape(storage, dims), selectors...))
+        for skipzeros in (false, true)
+            f! = eval(generate_iip(rhs, args, skipzeros))
+            out = sparse([1, 1], [1, 2], fill(NaN, 2), 1, 2)
+            @invokelatest f!(out, [3.0, 5.0])
+            @test isequal(findnz(out), ([1, 1], [1, 2], [7.0, skipzeros ? NaN : 0.0]))
+        end
+    end
+    @testset "array-valued sparse reshape with size $dims" for dims in ((4, 1), (2, 1, 2))
+        rhs = reshape(sparse([1, 2], [1, 2], [[a, 2a], [b, 2b]], 2, 2), dims)
+        f! = eval(generate_iip(rhs, args, false))
+        storage = sparse([1, 4], [1, 1], [fill(NaN, 2), fill(NaN, 2)], 4, 1)
+        out = dims == size(storage) ? storage : reshape(storage, dims)
+        @invokelatest f!(out, [3.0, 5.0])
+        @test findnz(storage) == ([1, 4], [1, 1], [[3.0, 6.0], [5.0, 10.0]])
+    end
+    return @testset "partial view generation allocations" begin
+        function generation_bytes(m, rows)
+            storage = sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m)
+            rhs = transpose(view(reshape(storage, 2m, m ÷ 2), rows, :))
+            generate_iip(rhs, args, false)
+            return @allocated generate_iip(rhs, args, false)
+        end
+        @test generation_bytes(256, 1:511) <= generation_bytes(32, 1:63) + 16_384
+        @test generation_bytes(1024, 1:2:2048) <= generation_bytes(512, 1:2:1024) + 16_384
+    end
+end
+
+function test_sparse_wrapper_writes(generate_iip)
+    @variables a b
+    args = [a, b]
+    S = sparse([2, 1], [1, 3], [a, b], 2, 3)
+    Z = sparse([2, 1], [1, 3], [(2 + 3im) * a, (7 - 11im) * b], 2, 3)
+    nans(n, T = Float64) = fill(T(NaN), n)
+    cases = (
+        (
+            "transpose", transpose(S), [0.0 3.0; 0.0 0.0; 5.0 0.0],
+            () -> sparse([1, 3], [2, 1], nans(2), 3, 2),
+            () -> transpose(sparse([2, 1], [1, 3], nans(2), 2, 3)),
+        ),
+        (
+            "complex adjoint", adjoint(Z), [0 6 - 9im; 0 0; 35 + 55im 0],
+            () -> sparse([1, 3], [2, 1], nans(2, ComplexF64), 3, 2),
+            () -> adjoint(sparse([2, 1], [1, 3], nans(2, ComplexF64), 2, 3)),
+        ),
+        (
+            "real adjoint", adjoint(S), [0.0 3.0; 0.0 0.0; 5.0 0.0],
+            () -> sparse([1, 3], [2, 1], nans(2), 3, 2),
+            () -> adjoint(sparse([2, 1], [1, 3], nans(2), 2, 3)),
+        ),
+        (
+            "rank-one reshape", reshape(S, 6), [0.0, 3.0, 0.0, 0.0, 5.0, 0.0],
+            () -> sparsevec([2, 5], nans(2), 6),
+            () -> reshape(sparse([2, 1], [1, 3], nans(2), 2, 3), 6),
+        ),
+        (
+            "rank-two reshape", reshape(sparsevec([2, 5], [a, b], 6), 3, 2),
+            [0.0 0.0; 3.0 5.0; 0.0 0.0],
+            () -> sparse([2, 2], [1, 2], nans(2), 3, 2),
+            () -> reshape(sparsevec([2, 5], nans(2), 6), 3, 2),
+        ),
+        (
+            "adjoint of a rank-one reshape", adjoint(reshape(Z, 6)),
+            [0 6 - 9im 0 0 35 + 55im 0],
+            () -> sparse([1, 1], [2, 5], nans(2, ComplexF64), 1, 6),
+            () -> adjoint(sparsevec([2, 5], nans(2, ComplexF64), 6)),
+        ),
+    )
+    @testset "$name" for (name, rhs, expected, materialized, wrapped) in cases
+        f! = eval(generate_iip(rhs, args, false))
+        @testset "$kind destination" for (kind, destination) in
+            (("materialized", materialized), ("wrapped", wrapped))
+            out = destination()
+            @invokelatest f!(out, [3.0, 5.0])
+            @test collect(out) == expected
+            @test nnz(out isa Union{SparseMatrixCSC, SparseVector} ? out : parent(out)) == 2
+        end
+        @testset "dense destination" begin
+            out = fill(float(eltype(expected))(NaN), size(expected))
+            @invokelatest f!(out, [3.0, 5.0])
+            @test out == expected
+        end
+    end
+    return
+end
+
+function test_rank_three_dense_writes(generate)
+    @variables a b u[1:6]
+    rhs = reshape(sparse([2, 1], [1, 3], [a, b], 2, 3), 3, 1, 2)
+    oop, iip = generate(rhs, [a, b], false)
+    f, f! = eval(oop), eval(iip)
+    result = @invokelatest f([3.0, 5.0])
+    out = fill!(similar(result, Float64), NaN)
+    @invokelatest f!(out, [3.0, 5.0])
+    @test vec(out) == [0.0, 3.0, 0.0, 0.0, 5.0, 0.0]
+
+    f_skip! = eval(last(generate(rhs, [a, b], true)))
+    out = fill!(similar(result, Float64), NaN)
+    @invokelatest f_skip!(out, [3.0, 5.0])
+    @test isequal(vec(out), [NaN, 3.0, NaN, NaN, 5.0, NaN])
+
+    aliased_rhs = reshape(sparsevec([5], [u[2]], 6), 3, 1, 2)
+    g! = eval(last(generate(aliased_rhs, collect(u), false)))
+    buffer = collect(1.0:6.0)
+    @invokelatest g!(buffer, buffer)
+    return @test buffer == [0.0, 0.0, 0.0, 0.0, 2.0, 0.0]
+end
+
+function test_similar_destination_writes(generate)
+    @variables a b
+    S = sparse([2, 1], [1, 3], [a, b], 2, 3)
+    @testset "$name" for (name, rhs) in (
+            ("transpose", transpose(S)), ("adjoint", adjoint(S)),
+            ("rank-one reshape", reshape(S, 6)), ("rank-two reshape", reshape(S, 3, 2)),
+            ("rank-three reshape", reshape(S, 3, 1, 2)),
+            ("reshaped transpose", reshape(transpose(S), 6)),
+        )
+        oop, iip = generate(rhs, [a, b], false)
+        f, f! = eval(oop), eval(iip)
+        result = @invokelatest f([3.0, 5.0])
+        out = similar(result, Float64)
+        storage = out isa Array ? out : parent(out)
+        fill!(storage isa Array ? storage : nonzeros(storage), NaN)
+        @invokelatest f!(out, [3.0, 5.0])
+        @test collect(out) == collect(result)
+    end
+    return
+end
