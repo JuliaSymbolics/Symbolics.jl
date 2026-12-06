@@ -1344,40 +1344,63 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
-# For symbolic leaf queries, `D(arg)` is query-free if `D.x` is outside the queries
-# and `arg` is affine in them with numeric coefficients.
-function _is_constant_differential(e, queries)
-    is_derivative(e) || return false
-    D = operation(e)
-    isinteger(D.order) || return false
-    haskey(queries, D.x) && return false
-    return _is_affine_numeric(only(arguments(e)), queries)
+# Classification of a subexpression for differential pruning with symbolic leaf queries:
+# query-free, affine in the queries with numeric coefficients, or neither.
+const _QUERY_FREE = 0
+const _AFFINE_NUMERIC = 1
+const _UNPROVED = 2
+
+function _differential_class(e, queries, cache::IdDict{Any, Int})
+    c = get(cache, e, nothing)
+    c === nothing || return c
+    c = _differential_class_uncached(e, queries, cache)
+    cache[e] = c
+    return c
 end
 
-function _is_query_free(e, queries)
-    haskey(queries, e) && return false
-    iscall(e) || return true
-    is_derivative(e) && return _is_constant_differential(e, queries)
-    # A registered derivative can depend on coefficients stored in the callable.
-    op = operation(e)
-    any(f -> op === f, (+, -, *, /, ^)) || return false
-    return all(a -> _is_query_free(a, queries), arguments(e))
-end
-
-function _is_affine_numeric(e, queries)
-    (haskey(queries, e) || _is_query_free(e, queries)) && return true
-    iscall(e) || return false
+function _differential_class_uncached(e, queries, cache)
+    haskey(queries, e) && return _AFFINE_NUMERIC
+    iscall(e) || return _QUERY_FREE
     op = operation(e)
     args = arguments(e)
-    op === (+) && return all(a -> _is_affine_numeric(a, queries), args)
-    if op === (*)
-        nonnumeric = filter(a -> !(unwrap_const(a) isa Number), args)
-        return length(nonnumeric) == 1 && _is_affine_numeric(only(nonnumeric), queries)
+    if is_derivative(e)
+        isinteger(op.order) && !haskey(queries, op.x) || return _UNPROVED
+        inner = _differential_class(only(args), queries, cache)
+        return inner <= _AFFINE_NUMERIC ? _QUERY_FREE : _UNPROVED
     end
-    if op === (/) && unwrap_const(args[2]) isa Number
-        return _is_affine_numeric(args[1], queries)
+    # A registered derivative can depend on coefficients stored in the callable.
+    any(f -> op === f, (+, -, *, /, ^)) || return _UNPROVED
+    classes = map(a -> _differential_class(a, queries, cache), args)
+    all(==(_QUERY_FREE), classes) && return _QUERY_FREE
+    if op === (+)
+        return all(<=(_AFFINE_NUMERIC), classes) ? _AFFINE_NUMERIC : _UNPROVED
+    elseif op === (*)
+        nonnumeric = findall(a -> !(unwrap_const(a) isa Number), args)
+        length(nonnumeric) == 1 && classes[only(nonnumeric)] <= _AFFINE_NUMERIC &&
+            return _AFFINE_NUMERIC
+    elseif op === (/) && unwrap_const(args[2]) isa Number
+        return classes[1] <= _AFFINE_NUMERIC ? _AFFINE_NUMERIC : _UNPROVED
     end
-    return false
+    return _UNPROVED
+end
+
+function _has_constant_endpoints(I)
+    domain = I.domain.domain
+    domain isa AbstractInterval || return false
+    return all(b -> unwrap_const(unwrap(b)) isa Number, IntervalSets.endpoints(domain))
+end
+
+# Operations whose fields can carry query dependencies that only appear once
+# derivatives are expanded, outside the argument tree seen by the sparsity walk.
+function _is_transparent_operation(op)
+    op isa Integral && return _has_constant_endpoints(op)
+    return op isa Differential || op isa SymbolicT || Base.issingletontype(typeof(op))
+end
+
+function _has_opaque_operation(e)
+    iscall(e) || return false
+    _is_transparent_operation(operation(e)) || return true
+    return any(_has_opaque_operation, arguments(e))
 end
 
 """
@@ -1415,9 +1438,12 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
         ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    prune_differentials = all(issym, u)
+    prune_differentials = all(issym, u) && !_has_opaque_operation(expr)
+    cache = IdDict{Any, Int}()
     substitute_leaves(x) = get(dict, x) do
-        prune_differentials && _is_constant_differential(x, dict) ? _scalar : x
+        prune = prune_differentials && is_derivative(x) &&
+            _differential_class(x, dict, cache) == _QUERY_FREE
+        prune ? _scalar : x
     end
     f = Rewriters.Prewalk(substitute_leaves; maketerm = basic_mkterm)(expr)
     lp = unwrap_const(linearity_propagator(f))

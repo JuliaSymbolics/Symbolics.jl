@@ -2,6 +2,7 @@ using Symbolics, Test
 using ADTypes: ADTypes
 using DomainSets: ClosedInterval
 using SparseArrays: findnz
+import Symbolics.SymbolicUtils as SU
 @variables t, x(t), y(t), z(t)
 @test Symbolics.islinear(x + y,[x,y])
 @test Symbolics.islinear(x,[x,y])
@@ -82,6 +83,12 @@ end
 @register_derivative (s::ReviewScale)(z) 1 Symbolics.unwrap(s.k)
 @register_symbolic opaque(z)
 
+struct CountingQueries <: AbstractDict{Any, Any}
+    queries::Dict{Any, Any}
+    lookups::Base.RefValue{Int}
+end
+Base.haskey(q::CountingQueries, k) = (q.lookups[] += 1; haskey(q.queries, k))
+
 @testset "Differentials in Hessian sparsity" begin
     @variables s t x
     D = Differential(t)
@@ -141,6 +148,48 @@ end
         end
         @test !Symbolics.isaffine(moving_integral(x), [x])
         @test !Symbolics.islinear(x * moving_integral(x), [x])
+    end
+
+    @testset "Hidden dependency in a sibling term" begin
+        moving(q) = Integral(s in ClosedInterval(0, t * q^2))(s)
+        split_integral(v) = D(only(v)) + moving(only(v))
+        split_differential(v) = D(only(v)) + D(moving(only(v)))
+        for (f, expected) in ((split_integral, 216), (split_differential, 144))
+            expr = f([x])
+            @test Symbolics.hessian_sparsity(expr, [x]) == [true;;]
+            @test ADTypes.hessian_sparsity(f, [2.0], detector) == [true;;]
+            H = Symbolics.sparsehessian(expr, [x])
+            @test isequal(substitute(H[1, 1], point; fold = Val(true)), expected)
+            @test !Symbolics.isaffine(expr, [x])
+        end
+
+        split_registered(v) = exp(D(only(v)) + D(ReviewScale(only(v))(t)))
+        expr = split_registered([x])
+        @test Symbolics.hessian_sparsity(expr, [x]) == [true;;]
+        @test ADTypes.hessian_sparsity(split_registered, [2.0], detector) == [true;;]
+        @test isequal(Symbolics.sparsehessian(expr, [x]), [exp(x);;])
+        @test !Symbolics.isaffine(expr, [x])
+    end
+
+    @testset "Nested affine differential arguments" begin
+        xv = Symbolics.unwrap(x)
+        # `Term` keeps the nested branch ahead of `x` in each sum.
+        function nested(n)
+            e = xv
+            for _ in 1:n
+                sum_args = SU.ArgsT{SU.SymReal}([e, xv])
+                e = Symbolics.unwrap(D(SU.Term{SU.SymReal}(+, sum_args; type = Real)))
+            end
+            return e
+        end
+        function lookups(n)
+            q = CountingQueries(Dict{Any, Any}(xv => 1), Ref(0))
+            Symbolics._differential_class(nested(n), q, IdDict{Any, Int}())
+            return q.lookups[]
+        end
+        @test lookups(40) <= 2 * lookups(20) + 2
+        expr = xv^2 + xv * nested(40)
+        @test findnz(Symbolics.hessian_sparsity(expr, [x])) == ([1], [1], [true])
     end
 
     @testset "Derivative order" begin
