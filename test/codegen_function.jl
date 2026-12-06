@@ -51,6 +51,14 @@ end
     end
 end
 
+@testset "codegen_function with a sparse wrapper into the buffer from similar(f(args))" begin
+    test_similar_destination_writes() do rhs, args, skipzeros
+        return Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [args]; checkbounds = true, skipzeros
+        )
+    end
+end
+
 @testset "codegen_function with a rank-three sparse reshape" begin
     @variables a
     rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)

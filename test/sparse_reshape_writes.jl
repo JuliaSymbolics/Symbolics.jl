@@ -116,3 +116,24 @@ function test_rank_three_dense_writes(generate)
     @invokelatest g!(buffer, buffer)
     return @test buffer == [0.0, 0.0, 0.0, 0.0, 2.0, 0.0]
 end
+
+function test_similar_destination_writes(generate)
+    @variables a b
+    S = sparse([2, 1], [1, 3], [a, b], 2, 3)
+    @testset "$name" for (name, rhs) in (
+            ("transpose", transpose(S)), ("adjoint", adjoint(S)),
+            ("rank-one reshape", reshape(S, 6)), ("rank-two reshape", reshape(S, 3, 2)),
+            ("rank-three reshape", reshape(S, 3, 1, 2)),
+            ("reshaped transpose", reshape(transpose(S), 6)),
+        )
+        oop, iip = generate(rhs, [a, b], false)
+        f, f! = eval(oop), eval(iip)
+        result = @invokelatest f([3.0, 5.0])
+        out = similar(result, Float64)
+        storage = out isa Array ? out : parent(out)
+        fill!(storage isa Array ? storage : nonzeros(storage), NaN)
+        @invokelatest f!(out, [3.0, 5.0])
+        @test collect(out) == collect(result)
+    end
+    return
+end

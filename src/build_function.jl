@@ -722,8 +722,19 @@ end
 
 _is_sparse_backed(x) = x isa AbstractSparseArray || (parent(x) !== x && _is_sparse_backed(parent(x)))
 
-function _zero_dense_output!(out)
-    if eltype(out) <: Number && !_is_sparse_backed(out)
+_full_sparse_storage(x::Union{SparseMatrixCSC, SparseVector}) = x
+function _full_sparse_storage(
+        x::Union{Base.ReshapedArray, LinearAlgebra.Transpose, LinearAlgebra.Adjoint}
+    )
+    return _full_sparse_storage(parent(x))
+end
+_full_sparse_storage(x) = nothing
+
+function _zero_output!(out)
+    storage = _full_sparse_storage(out)
+    if storage !== nothing
+        eltype(storage) <: Number && fill!(SparseArrays.nonzeros(storage), zero(eltype(storage)))
+    elseif eltype(out) <: Number && !_is_sparse_backed(out)
         fill!(out, zero(eltype(out)))
     end
     return nothing
@@ -736,7 +747,7 @@ function _set_sparse_entries(out, indices, values, checkbounds, skipzeros)
     names = [Symbol(:ˍ₋sparse_entry, i) for i in eachindex(values)]
     # Every value is evaluated before the zero fill because `out` may alias an argument.
     assignments = Assignment[Assignment(n, _tuple_codegen(v)) for (n, v) in zip(names, values)]
-    zero_fill = LiteralExpr(:($_zero_dense_output!($out)))
+    zero_fill = LiteralExpr(:($_zero_output!($out)))
     push!(assignments, Assignment(:ˍ₋sparse_zero_fill, zero_fill))
     writes = [AtIndex(i, n) for (i, n) in zip(indices, names)]
     return Let(assignments, SetArray(!checkbounds, out, writes, true), false)
