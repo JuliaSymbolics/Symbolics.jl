@@ -69,7 +69,7 @@ SymbolicUtils.promote_shape(::typeof(scbrt), @nospecialize(sh::SymbolicUtils.Sha
 end
 
 """
-    cardano_cbrt(Q, R, k)
+    cardano_cbrt(Q, R, k, D = Q^3 + R^2)
 
 The cube roots `S` (`k = 1`) and `T` (`k = 2`) in Cardano's formula for the depressed
 cubic, with `S^3 = R + √(Q^3 + R^2)`, `T^3 = R - √(Q^3 + R^2)` and `S * T = -Q`.
@@ -81,11 +81,14 @@ nonnegative discriminant gives real cube roots, with the smaller recovered from
 cancels, where `V = R - √(Q^3 + R^2)`. Then `T = -Q / S` when `S` is nonzero,
 and `T` is the principal cube root of `V` when `S` is zero.
 Returns a symbolic term unless `Q` and `R` are both numbers.
+
+`D` is an expression for the discriminant `Q^3 + R^2` that generated C code may evaluate
+in place of `Q^3 + R^2`; numeric evaluation and derivatives do not use it.
 """
-function cardano_cbrt(Q, R, k)
+function cardano_cbrt(Q, R, k, D = Q^3 + R^2)
     Q, R = unwrap(Q), unwrap(R)
     if !(Q isa Number && R isa Number)
-        return term(cardano_cbrt, Q, R, k)
+        return term(cardano_cbrt, Q, R, k, unwrap(D))
     end
     D = Q^3 + R^2
     real_coefficients = Q isa Real && R isa Real
@@ -114,7 +117,7 @@ function cardano_cbrt(Q, R, k)
     return k == 1 ? S : T
 end
 
-function SymbolicUtils.promote_symtype(::typeof(cardano_cbrt), ::Type{A}, ::Type{B}, ::Type) where {
+function SymbolicUtils.promote_symtype(::typeof(cardano_cbrt), ::Type{A}, ::Type{B}, ::Type...) where {
         A, B,
     }
     return promote_type(A, B)
@@ -126,8 +129,8 @@ end
 # With s = √(Q^3 + R^2), S^3 = R + s and T^3 = R - s on either branch, so implicit
 # differentiation gives ∂S/∂R = S / 3s, ∂S/∂Q = Q^2 / (2s S^2) and the same with
 # the sign flipped for T; 3 - 2k is that sign.
-@register_derivative cardano_cbrt(Q, R, k) I begin
-    C = cardano_cbrt(Q, R, k)
+@register_derivative cardano_cbrt(Q, R, k, D) I begin
+    C = cardano_cbrt(Q, R, k, D)
     s = term(ssqrt, Q^3 + R^2)
     if I == 1
         (3 - 2k) * Q^2 / (2 * s * C^2)
@@ -139,21 +142,21 @@ end
 end
 
 """
-    cardano_root(Q, R)
+    cardano_root(Q, R, D = Q^3 + R^2)
 
 The root `y = S + T` of the depressed cubic `y^3 + 3Q*y - 2R = 0`, with `S` and `T`
-given by [`cardano_cbrt`](@ref). Returns a symbolic term unless `Q` and `R` are both
-numbers.
+given by [`cardano_cbrt`](@ref), which also describes `D`. Returns a symbolic term
+unless `Q` and `R` are both numbers.
 """
-function cardano_root(Q, R)
+function cardano_root(Q, R, D = Q^3 + R^2)
     Q, R = unwrap(Q), unwrap(R)
     if !(Q isa Number && R isa Number)
-        return term(cardano_root, Q, R)
+        return term(cardano_root, Q, R, unwrap(D))
     end
     return cardano_cbrt(Q, R, 1) + cardano_cbrt(Q, R, 2)
 end
 
-function SymbolicUtils.promote_symtype(::typeof(cardano_root), ::Type{A}, ::Type{B}) where {
+function SymbolicUtils.promote_symtype(::typeof(cardano_root), ::Type{A}, ::Type{B}, ::Type...) where {
         A, B,
     }
     return promote_type(A, B)
@@ -164,13 +167,25 @@ end
 
 # Differentiating the cubic itself stays finite on a simple root where `∂S` and `∂T`
 # are both singular (`Q^3 + R^2 = 0`).
-@register_derivative cardano_root(Q, R) I begin
-    y = cardano_root(Q, R)
+@register_derivative cardano_root(Q, R, D) I begin
+    y = cardano_root(Q, R, D)
     if I == 1
         -y / (y^2 + Q)
-    else
+    elseif I == 2
         2 / (3 * (y^2 + Q))
+    else
+        SConst(0)
     end
+end
+
+is_expanded_polynomial(y) = !isdiv(y) && isequal(expand(y), y)
+
+# Expanded in independent coefficients, the discriminant of a repeated root cancels
+# exactly; after a compound is substituted for a coefficient, it can cancel
+# catastrophically instead, so `expand_cardano_for_c` regroups it then.
+function cardano_discriminant(Q, R)
+    D = Q^3 + R^2
+    return all(is_expanded_polynomial, (Q, R)) ? expand(D) : D
 end
 
 function slog(n)

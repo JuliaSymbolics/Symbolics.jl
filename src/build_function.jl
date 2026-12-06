@@ -817,14 +817,9 @@ function expand_cardano_for_c(O, pow_available)
     op = operation(O)
     op === cardano_cbrt || op === cardano_root || return O
     args = arguments(O)
-    Q, R = args[1], args[2]
-    power(x, n) = cardano_power(x, n, pow_available)
-    # The expanded discriminant resolves repeated roots of plain coefficients, but cancels
-    # catastrophically on compounds substituted for them.
-    D = if all(y -> !isdiv(y) && isequal(expand(y), y), (Q, R))
-        expand(Q^3 + R^2)
-    else
-        power(Q, 3) + power(R, 2)
+    Q, R, D = args[1], args[2], args[op === cardano_cbrt ? 4 : 3]
+    if !is_expanded_polynomial(D)
+        D = cardano_power(Q, 3, pow_available) + cardano_power(R, 2, pow_available)
     end
     sqrtD = term(ssqrt, D)
     S = term(scbrt, R + sqrtD)

@@ -370,6 +370,41 @@ end
     end
 end
 
+@testset "CTarget factored Cardano coefficient" begin
+    @variables x a b p q
+    root = only(
+        filter(symbolic_solve(x^3 + a * x + b, x)) do r
+            isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0, b => 2.0)))))
+        end
+    )
+    inputs = (1000001.0, 1000000.0)
+    @testset "$coefficient" for coefficient in (3 * (p - q), 3 * (q - p))
+        code = build_function(
+            [substitute(root, Dict(a => coefficient, b => 2))], p, q; target = Symbolics.CTarget()
+        )
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            diffeqf(&r, $(join(inputs, ", ")));
+            printf("%.17g\\n", r);
+            return 0;
+        }
+        """
+        A = Symbolics.value(substitute(coefficient, Dict(p => inputs[1], q => inputs[2])))
+        with_compiled_c(code, driver) do executable
+            r = parse(Float64, readchomp(`$executable`))
+            @test isfinite(r)
+            if A == 3
+                @test abs(r^3 + 3r + 2) <= 32eps(Float64) * (abs(r)^3 + 3abs(r) + 2)
+            else
+                @test A == -3
+                @test r == -2
+            end
+        end
+    end
+end
+
 @testset "CTarget Cardano zero discriminant" begin
     @variables x a b c d
     @testset "$polynomial" for (polynomial, parameters, sample, cases) in (
@@ -467,14 +502,14 @@ end
 
 @testset "CTarget Cardano radicals and root derivatives" begin
     @variables x a b
-    radical(k) = Symbolics.term(Symbolics.cardano_cbrt, a, b, k; type = Real)
+    radical(k) = Symbolics.cardano_cbrt(a, b, k)
     root = only(
         filter(symbolic_solve(x^3 + a * x + b, x)) do r
             isreal(eval(Symbolics.toexpr(substitute(r, Dict(a => 3.0, b => 2.0)))))
         end
     )
     droot = [expand_derivatives(Differential(v)(root)) for v in (a, b)]
-    nested = Symbolics.term(Symbolics.cardano_root, radical(1), b; type = Real)
+    nested = Symbolics.cardano_root(radical(1), b)
     code = build_function(
         [radical(1), radical(2), droot..., nested], a, b; target = Symbolics.CTarget()
     )
