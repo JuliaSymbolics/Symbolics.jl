@@ -19,6 +19,13 @@ Dx = Differential(x)
 
 test_equal(a, b) = @test isequal(unwrap_const(simplify(unwrap(a))), unwrap_const(simplify(unwrap(b))))
 
+@testset "Scalar constant derivatives" begin
+    for c in (2, 2.0, Num(3//2), 3//2, π)
+        @test iszero(Symbolics.derivative(c, t))
+    end
+    @test isequal(Symbolics.derivative(t^2 + 3t + 1, t), 2t + 3)
+end
+
 @testset "ZeroOperator handling" begin
     @test_throws ErrorException Differential(0.1)(x)
     @test_throws ErrorException Differential(1)(x)
