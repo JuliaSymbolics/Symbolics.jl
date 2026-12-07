@@ -1,0 +1,450 @@
+"""
+    transfer_function(A, B, C, D, s; simplify = false)
+
+Return the transfer function matrix `G(s) = C (sI - A)⁻¹ B + D` of the state-space system
+`x' = Ax + Bu`, `y = Cx + Du` as a `Matrix{Num}` of size `(ny, nu)`.
+
+`A` is an `(nx, nx)` matrix, `B` an `(nx, nu)` matrix, or a vector of length `nx` for a
+single input, and `C` an `(ny, nx)` matrix, or a vector of length `nx` for a single
+output. `D` is an `(ny, nu)` matrix, or a number if `ny == nu == 1`. Other sizes throw a
+`DimensionMismatch`. A system without states (`A` of size `(0, 0)`) returns `D`.
+
+`s` must be a variable, such as `s`, `x(t)` or `a[1]`, not a constant or an expression
+such as `1/t` or `sin(t)`, or an `ArgumentError` is thrown. It may appear in `B` and `D`, as in `B = B1 + s*B2` and `D = D1 + s*D2` for a system
+driven by `u` and its derivative `u'`. The formula is applied as written, also if `A` or
+`C` contain `s`; an `ArgumentError` is thrown if `sI - A` is then identically singular.
+For a linearized nonlinear model, the entries contain states and inputs, which must be
+substituted by their values at the operating point before calling
+[`frequency_response`](@ref).
+
+Each entry is a fraction of two expanded polynomials, after clearing the denominators of
+the entries of `A`, `B`, `C` and `D`, also those nested in sums, products and integer
+powers. Common factors of numerator and denominator, such as
+uncontrollable or unobservable modes, are only cancelled with `simplify = true`, which
+calls `simplify_fractions` on each entry and can be slow. The determinants are expanded
+without division, so the cost and the size of the result can grow exponentially with `nx`
+for dense symbolic `A`.
+
+Arithmetic on constants is exact, with floating-point constants taken as the rationals they
+represent, so `0.1` becomes `3602879701896397//36028797018963968`. Coefficients are never
+rounded, because rounding the expanded polynomials can move or create poles and zeros.
+They are returned as `Int` or `Rational{Int}` if they fit, and as `BigInt` or
+`Rational{BigInt}` otherwise. An `ArgumentError` is thrown for infinite and `NaN`
+constants, including rational ones such as `1//0`, and for denominators which expand to
+zero, such as `(s + 1)^2 - s^2 - 2s - 1`. Constants inside other functions, such as `sin`, are left as given.
+Integer powers must have exponents and resulting polynomial degrees that fit in `Int`.
+
+Only the explicit form above is supported, not the descriptor form `Ex' = Ax + Bu`. If the
+matrices come from symbolic differentiation (as with ModelingToolkit's
+`linearize_symbolic`), the model must consist of operations that can be differentiated
+symbolically.
+
+# Examples
+
+```jldoctest
+julia> using Symbolics
+
+julia> @variables s m c k;
+
+julia> transfer_function([0 1; -k/m -c/m], [0, 1/m], [1, 0], 0, s)
+1×1 Matrix{Num}:
+ 1 / (k + c*s + m*(s^2))
+```
+
+See also [`frequency_response`](@ref).
+"""
+function transfer_function(
+        A::AbstractMatrix{<:Real}, B::AbstractVecOrMat{<:Real},
+        C::AbstractVecOrMat{<:Real}, D::Union{Real, AbstractVecOrMat{<:Real}}, s::Num;
+        simplify::Bool = false
+    )
+    nx = size(A, 1)
+    Cm = C isa AbstractVector ? permutedims(collect(C)) : collect(C)
+    Dm = D isa Real ? fill(D, 1, 1) : collect(D)
+    ny, nu = size(Cm, 1), size(B, 2)
+    size(A, 2) == nx || throw(DimensionMismatch("`A` must be square, got size $(size(A))"))
+    size(B, 1) == nx ||
+        throw(DimensionMismatch("`B` must have $nx rows, got size $(size(B))"))
+    size(Cm, 2) == nx ||
+        throw(DimensionMismatch("`C` must have $nx columns, got size $(size(C))"))
+    size(Dm) == (ny, nu) ||
+        throw(DimensionMismatch("`D` must have size $((ny, nu)), got $(size(D))"))
+
+    # All arithmetic is done on polynomials with `BigInt`-based coefficients, because
+    # `expand` computes in machine integers, which wrap around silently.
+    atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
+    fraction(x) = _fraction!(atoms, unwrap(x))
+
+    # Row `i` of `[A B]` and of `[C D]` is multiplied by its common denominator. Then
+    # `M = s*diagm(E) - A` and `G[i, j] = det([M B[:, j]; -C[i, :]' D[i, j]]) / (F[i] det(M))`.
+    # converted before concatenation, which would promote rationals to floats
+    E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(collect(B))]))
+    F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm) Num.(Dm)]))
+    _check_variable(s)
+    sp, o = first(fraction(s)), _expand(_Factors())
+    M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
+    detM = _determinant(M, o)
+    iszero(detM) && throw(ArgumentError("`sI - A` is singular for every `$s`"))
+    narrow(p) = Num(
+        SymbolicUtils.from_poly(
+            atoms,
+            DP.Polynomial(
+                SymbolicUtils.PolyCoeffT[_narrow(c) for c in MP.coefficients(p)],
+                MP.monomials(p)
+            )
+        )
+    )
+    G = Matrix{Num}(undef, ny, nu)
+    for i in 1:ny, j in 1:nu
+        bordered = DP.Polynomial[M AB[:, nx + j]; -permutedims(CD[i, 1:nx]) CD[i, nx + j]]
+        num = _determinant(bordered, o)
+        den = F[i] * detM
+        # `/` divides the coefficients of a monomial denominator and of the numerator in the
+        # arithmetic of their types, which could overflow `Int` after narrowing
+        lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
+        G[i, j] = iszero(num) ? Num(0) : narrow(num * lead) / narrow(den * lead)
+    end
+    return simplify ? map(simplify_fractions, G) : G
+end
+
+# A variable, a dependent variable such as `x(t)` or an element of a symbolic array, not a
+# constant or an expression
+function _is_variable(x::SymbolicT)
+    SymbolicUtils.issym(x) && return true
+    iscall(x) || return false
+    op = operation(x)
+    return op === getindex ? _is_variable(first(arguments(x))) : SymbolicUtils.issym(op)
+end
+
+function _check_variable(s::Num)
+    return _is_variable(unwrap(s)) || throw(ArgumentError("`s` must be a variable, got `$s`"))
+end
+
+# The factors of a denominator, as `polynomial => multiplicity`
+const _Factors = Dict{DP.Polynomial, Int}
+
+# `x` as `(numerator, factors of the denominator)`, with exact coefficients. Anything but
+# `+`, `*`, `/` and integer powers becomes a variable of its own, recorded in `atoms`.
+function _fraction!(atoms, x::SymbolicT)
+    if SymbolicUtils.isconst(x)
+        v = unwrap_const(x)
+        v isa Union{AbstractFloat, Rational} && !isfinite(v) &&
+            throw(ArgumentError("the constant $v is not finite"))
+        c = v isa Integer ? BigInt(v) :
+            v isa Union{Rational, AbstractFloat} ? Rational{BigInt}(v) : nothing
+        c === nothing || return MP.polynomial(c * one(SymbolicUtils.PolyVarT)), _Factors()
+    elseif iscall(x)
+        op, args = operation(x), arguments(x)
+        if op === (+)
+            terms = map(a -> _fraction!(atoms, a), args)
+            common = mergewith(max, _Factors(), map(last, terms)...)
+            return sum(((num, den),) -> num * _expand(common, den), terms), common
+        end
+        op === (*) && return _product(map(a -> _fraction!(atoms, a), args))
+        op === (/) && return _product([_fraction!(atoms, args[1]), _inverse!(atoms, args[2])])
+        if op === (^)
+            n = _integer_exponent(args[2])
+            n isa Integer && n >= 0 && return _power(_fraction!(atoms, args[1]), n)
+            n isa Integer && return _power(_inverse!(atoms, args[1]), -n)
+        end
+    end
+    var = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), x)
+    return MP.polynomial(big(1) * var), _Factors()
+end
+
+# If `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that is
+# if `_fraction!` gives a fraction of polynomials in `s`, bounds on the degrees of its
+# numerator and denominator as `(num, den)`, without computing it; otherwise `nothing`
+function _degrees(x::SymbolicT, s::SymbolicT)
+    isequal(x, s) && return (big(1), big(0))
+    SymbolicUtils.isconst(x) &&
+        return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat} ? (big(0), big(0)) :
+        nothing
+    iscall(x) || return nothing
+    op, args = operation(x), arguments(x)
+    if op === (^)
+        # not converted to `Int`: `exact = false` also takes exponents too large for it
+        n = unwrap_const(args[2])
+        _is_integer(n) || return nothing
+        base = _degrees(args[1], s)
+        base === nothing && return nothing
+        return n >= 0 ? BigInt(n) .* base : -BigInt(n) .* reverse(base)
+    end
+    op === (+) || op === (*) || op === (/) || return nothing
+    terms = map(a -> _degrees(a, s), args)
+    any(isnothing, terms) && return nothing
+    op === (/) && return terms[1] .+ reverse(terms[2])
+    den = sum(last, terms)
+    # the terms of a sum are brought to a common denominator
+    return (op === (+) ? maximum(first, terms) + den : sum(first, terms)), den
+end
+
+# Entries whose degree in `s` can exceed this are not evaluated exactly: expanding and
+# evaluating them could exhaust time and memory, and exponents beyond `Int` do not fit
+const _EXACT_DEGREE_LIMIT = 1000
+
+# `1 / x` as in `_fraction!`, keeping the factors of a product apart so that they can be
+# shared with other denominators
+function _inverse!(atoms, x::SymbolicT)
+    if iscall(x)
+        op, args = operation(x), arguments(x)
+        op === (*) && return _product(map(a -> _inverse!(atoms, a), args))
+        op === (/) &&
+            return _product([_denominator_fraction!(atoms, args[2]), _inverse!(atoms, args[1])])
+        if op === (^)
+            n = _integer_exponent(args[2])
+            n isa Integer && n >= 0 && return _power(_inverse!(atoms, args[1]), n)
+            n isa Integer && return _power(_denominator_fraction!(atoms, args[1]), -n)
+        end
+    end
+    num, den = _denominator_fraction!(atoms, x)
+    MP.isconstant(num) &&
+        return _expand(den) * (1 // MP.leading_coefficient(num)), _Factors()
+    return _expand(den), _Factors(num => 1)
+end
+
+function _denominator_fraction!(atoms, x)
+    num, den = _fraction!(atoms, x)
+    iszero(num) && throw(ArgumentError("the denominator `$x` is identically zero"))
+    return num, den
+end
+
+_is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
+
+# An integer-valued constant exponent, such as `2//1`, as an `Integer`
+function _integer_exponent(x)
+    n = unwrap_const(x)
+    _is_integer(n) || return nothing
+    -typemax(Int) <= n <= typemax(Int) ||
+        throw(ArgumentError("the exponent `$n` exceeds the polynomial exponent range"))
+    return Int(n)
+end
+
+function _product(fractions)
+    return prod(first, fractions), mergewith(Base.Checked.checked_add, _Factors(), map(last, fractions)...)
+end
+
+function _power((num, den), n)
+    return _polynomial_power(num, n), _Factors(p => Base.Checked.checked_mul(n, k) for (p, k) in den)
+end
+
+function _polynomial_power(p, n)
+    if n > 1 && MP.maxdegree(p) > typemax(Int) ÷ n
+        throw(ArgumentError("the polynomial degree exceeds the exponent range for power `$n`"))
+    end
+    return p^n
+end
+
+# The product of the factors in `common` which are not in `den`
+function _expand(common, den = _Factors())
+    return prod(
+        (_polynomial_power(p, k - get(den, p, 0)) for (p, k) in common);
+        init = MP.polynomial(big(1) * one(SymbolicUtils.PolyVarT))
+    )
+end
+
+# Coefficients are converted back to machine numbers if they fit
+function _narrow(v)
+    q = isone(denominator(v)) ? numerator(v) : v
+    fits = abs(numerator(q)) <= typemax(Int) && denominator(q) <= typemax(Int)
+    return fits ? (q isa BigInt ? Int(q) : Rational{Int}(q)) : q
+end
+
+# Returns `(d, P)` with `P == d .* X` row-wise and no fractions left in `P`, so that like
+# terms cancel in the determinants.
+function _clear_denominators(fraction, X::Matrix{Num})
+    d = Vector{DP.Polynomial}(undef, size(X, 1))
+    P = Matrix{DP.Polynomial}(undef, size(X))
+    for i in axes(X, 1)
+        fractions = map(fraction, X[i, :])
+        common = mergewith(max, _Factors(), map(last, fractions)...)
+        d[i] = _expand(common)
+        for j in axes(X, 2)
+            num, den = fractions[j]
+            P[i, j] = num * _expand(common, den)
+        end
+    end
+    return d, P
+end
+
+# Division-free Laplace expansion, memoised on the set of remaining columns. Zero entries
+# are skipped, so sparse matrices stay cheap.
+function _determinant(M::Matrix{DP.Polynomial}, unit)
+    n = size(M, 1)
+    memo = Dict{BitSet, DP.Polynomial}()
+    function minor_det(row, cols)
+        row > n && return unit
+        return get!(memo, cols) do
+            total = zero(unit)
+            for (k, j) in enumerate(cols)
+                iszero(M[row, j]) && continue
+                term = M[row, j] * minor_det(row + 1, setdiff(cols, j))
+                total += isodd(k) ? term : -term
+            end
+            total
+        end
+    end
+    return minor_det(1, BitSet(1:n))
+end
+
+"""
+    frequency_response(G, s, ωs; exact = true)
+
+Evaluate the transfer function matrix `G` (see [`transfer_function`](@ref)) at `s = im*ω`
+for every angular frequency `ω` in `ωs`. Returns an `Array{ComplexF64, 3}` of size
+`(ny, nu, length(ωs))`.
+
+Each entry of `G` which is a fraction of polynomials in `s`, as those of the result of
+`transfer_function` are for numeric parameters, is evaluated in exact rational arithmetic,
+with `ω` and the constants in the entry taken as the rationals they represent, and rounded
+to `ComplexF64` once. An irrational `ω`, such as `π`, is rounded to `Float64` first. Such an
+entry is built from `s` and integer, rational and floating-point constants by `+`, `*`, `/`
+and integer powers. The expanded polynomials can cancel to far fewer digits than `Float64`
+holds, for example near a lightly damped resonance. This takes tens of microseconds per
+entry and frequency for a system with six states. An `ArgumentError` is thrown for an entry
+whose degree in `s` can exceed 1000, counting the exponents as written, such as `s^1e30`.
+
+The other entries, for example a delay `exp(-s)`, are evaluated in `ComplexF64` arithmetic,
+with a function generated once by [`build_function`](@ref) and called with
+`ComplexF64(0, ω)`. With `exact = false` all entries are evaluated this way, as written,
+without expanding them, and `BigInt`, rational and `BigFloat` constants are rounded to
+`Float64`, except in exponents and in the arguments of other functions, whose types are kept
+and can promote the arithmetic around them. For a grid of many frequencies this is tens of
+times faster than the exact evaluation; for a few frequencies, generating the function
+dominates and the exact evaluation can be as fast or faster. The cancellation can leave no
+correct digits, or give `NaN`, close to a resonance. With `exact = false`, expanded
+coefficients can also overflow or underflow Float64 away from resonance.
+
+`s` must be a variable, as for `transfer_function`, and the only variable in `G`: substitute
+numeric values for all parameters first, otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
+of the values, so machine integers can wrap around and floating-point numbers round. To
+keep the exact evaluation, substitute `Rational{BigInt}` values, such as
+`Rational{BigInt}(0.1)`. With `exact = true`, an `ArgumentError` is thrown for an infinite
+or `NaN` frequency, and for an infinite or `NaN` constant or a denominator which expands to
+zero in an entry which is evaluated exactly. At a pole on the grid the entry is not finite (it contains `Inf`
+or `NaN`). A common factor of numerator and denominator which vanishes on the grid also
+gives `NaN`.
+
+# Examples
+
+```jldoctest
+julia> using Symbolics
+
+julia> @variables s T;
+
+julia> G = transfer_function(fill(-1/T, 1, 1), [1/T], [1], 0, s);
+
+julia> frequency_response(substitute(G, Dict(T => 2)), s, [0.5, 1.0])
+1×1×2 Array{ComplexF64, 3}:
+[:, :, 1] =
+ 0.5 - 0.5im
+
+[:, :, 2] =
+ 0.2 - 0.4im
+```
+"""
+function frequency_response(
+        G::AbstractMatrix{Num}, s::Num, ωs::AbstractVector{<:Real}; exact::Bool = true
+    )
+    _check_variable(s)
+    free = Set{SymbolicT}()
+    for g in G
+        union!(free, get_variables(g))
+    end
+    delete!(free, unwrap(s))
+    isempty(free) || throw(
+        ArgumentError(
+            "`G` contains variables other than `$s`: $(join(free, ", ")). \
+            `substitute` their values first."
+        )
+    )
+    exact && !all(isfinite, ωs) &&
+        throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
+    # `vec` numbers the entries from 1, whatever the axes of `G`
+    entries = collect(Num, vec(G))
+    degrees = map(g -> _degrees(unwrap(g), unwrap(s)), entries)
+    rational = map(!isnothing, degrees)
+    response = Array{ComplexF64}(undef, size(G)..., length(ωs))
+    columns = reshape(response, length(entries), length(ωs))
+
+    exactly = findall(r -> exact && r, rational)
+    for i in exactly
+        maximum(degrees[i]) <= _EXACT_DEGREE_LIMIT || throw(
+            ArgumentError(
+                "the entry `$(entries[i])` can have a degree up to $(maximum(degrees[i])) in \
+                `$s`, above the $_EXACT_DEGREE_LIMIT of the exact evaluation; pass `exact = false`"
+            )
+        )
+    end
+    if !isempty(exactly)
+        # Cancellation in the expanded polynomials can leave far fewer correct digits than
+        # `ComplexF64` has.
+        atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
+        x = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), unwrap(s))
+        coefficients = map(entries[exactly]) do g
+            num, den = _fraction!(atoms, unwrap(g))
+            map(p -> _coefficients(p, x), (num, _expand(den)))
+        end
+        for (k, ω) in enumerate(ωs)
+            # an irrational frequency, such as `π`, has no exact rational value
+            q = Rational{BigInt}(ω isa AbstractIrrational ? Float64(ω) : ω)
+            for (i, fraction) in zip(exactly, coefficients)
+                num, den = map(c -> _horner(c, q), fraction)
+                columns[i, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
+            end
+        end
+    end
+
+    generated = findall(r -> !(exact && r), rational)
+    if !isempty(generated)
+        # `BigInt`, rational and `BigFloat` constants would make the generated function
+        # compute in `BigFloat`. In other functions, converting them could change the method
+        # called.
+        fs = map(generated) do i
+            g = entries[i]
+            rational[i] ? Num(_float_constants(unwrap(g), unwrap(s))) : g
+        end
+        # NaNMath functions do not accept complex arguments
+        _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
+        for (k, ω) in enumerate(ωs)
+            evaluate!(view(columns, generated, k), ComplexF64(0, ω))
+        end
+    end
+    return response
+end
+
+# The rational entry `x` with `BigInt`, rational and `BigFloat` constants as `Float64`, except
+# in exponents, where the type selects the power operation and rounding changes the value
+function _float_constants(x::SymbolicT, s::SymbolicT)
+    isequal(x, s) && return x
+    if SymbolicUtils.isconst(x)
+        v = unwrap_const(x)
+        v isa Union{BigInt, Rational, BigFloat} || return x
+        return SymbolicUtils.Const{SymbolicUtils.SymReal}(Float64(v))
+    end
+    iscall(x) || return x
+    op, args = operation(x), arguments(x)
+    converted = SymbolicT[
+        op === (^) && i == 2 ? a : _float_constants(a, s) for (i, a) in enumerate(args)
+    ]
+    all(i -> args[i] === converted[i], eachindex(converted)) && return x
+    return maketerm(SymbolicT, op, converted, metadata(x))
+end
+
+# The coefficients of `p`, a polynomial in `x` alone, in increasing degree
+function _coefficients(p, x)
+    c = zeros(Rational{BigInt}, MP.maxdegree(p) + 1)
+    for term in MP.terms(p)
+        c[MP.degree(MP.monomial(term), x) + 1] = MP.coefficient(term)
+    end
+    return c
+end
+
+# The polynomial with coefficients `c` at `s = im*ω`, by Horner's rule
+function _horner(c, ω)
+    re, im = zero(ω), zero(ω)
+    for k in reverse(eachindex(c))
+        re, im = c[k] - im * ω, re * ω
+    end
+    return complex(re, im)
+end
