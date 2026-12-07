@@ -246,7 +246,7 @@ function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity=true, wa
     vars_in_1 = Symbolics.get_variables(new_eqs[1])
     setdiff!(vars_in_1, params)
     @assert length(vars_in_1) == 1 && isequal(first(vars_in_1), new_var)
-    minpoly_sols = Symbolics.symbolic_solve(Symbolics.wrap(new_eqs[1]), new_var, dropmultiplicity=dropmultiplicity)
+    minpoly_sols = Symbolics._symbolic_solve(Symbolics.wrap(new_eqs[1]), new_var; dropmultiplicity)
     solutions = [Dict{Num, Any}(new_var => sol) for sol in minpoly_sols]
 
     new_eqs = new_eqs[2:end]
