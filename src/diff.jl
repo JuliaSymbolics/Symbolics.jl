@@ -318,6 +318,7 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         # check if x is shadowed by integration variable in integrand
         isequal(domain.variables, x) && return false
     end
+    op isa FourierOperator && return _transform_depends_on(expr, x)
 
     predicate = let cond = op !== getindex &&
             op !== LinearAlgebra.dot &&
@@ -735,15 +736,23 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 a, b = unwrap.(IntervalSets.endpoints(domain))
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
                 inner_function = arguments(arg)[1]
+                # substitution does not enter a transform term, so it cannot set the integration variable there
+                opaque = () -> SymbolicUtils.query(z -> is_fourier_term(z) && !isequal(operation(z).var, domainvars) && (_depends_on(only(arguments(z)), domainvars) || _depends_on(operation(z).point, domainvars)), inner_function)
                 if iscall(a) || isequal(a, D.x)
-                    t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
                     t2 = executediff(D, a; simplify, throw_no_derivative)
-                    push!(summed_args, -t1*t2)
+                    if !_iszero_derivative(t2)
+                        opaque() && return D(arg)
+                        t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
+                        push!(summed_args, -t1*t2)
+                    end
                 end
                 if iscall(b) || isequal(b, D.x)
-                    t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => b))
                     t2 = executediff(D, b; simplify, throw_no_derivative)
-                    push!(summed_args, t1*t2)
+                    if !_iszero_derivative(t2)
+                        opaque() && return D(arg)
+                        t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => b))
+                        push!(summed_args, t1*t2)
+                    end
                 end
                 inner = executediff(D, inner_function; simplify, throw_no_derivative)
                 push!(summed_args, f(inner))
@@ -752,7 +761,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 base, exp = args
                 prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
                 return SymbolicUtils.mul_worker(VartypeT, prod_args)
-            elseif f isa NormalDerivative # not constant in D.x, so stay unevaluated rather than 0
+            elseif f isa Union{NormalDerivative, FourierOperator} # not constant in D.x, so stay unevaluated rather than 0
+                return D(arg)
+            elseif (f === real || f === imag) && is_fourier_term(args[1]) # the chain rule through `real` would be wrong
                 return D(arg)
             elseif f isa SymbolicUtils.Operator # operator applications return a new variable
                 return differential_zero(arg)
@@ -1013,12 +1024,15 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
         vars = Symbolics.scalarize(vars)
     end
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
-    op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
+    # `search_variables` does not see a transform's evaluation point, so those entries are not skipped.
+    op_varsets = map(ops) do op
+        isempty(_transform_terms(unwrap(op))) ? _augment_with_call_args!(SymbolicUtils.search_variables(op)) : nothing
+    end
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
-        (v in op_varsets[i] ||
+        (op_varsets[i] === nothing || v in op_varsets[i] ||
             (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))) || continue
         result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
@@ -1187,6 +1201,16 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
             for (k, y) in enumerate(args)
                 r(y, literal_idx && k == 1)
             end
+            if operation(x) isa FourierOperator
+                r(operation(x).point)
+                # conservative, for what the traversal does not see, such as integral bounds
+                for (j, v) in enumerate(u)
+                    v isa SymbolicT && _transform_depends_on(x, v) && (push!(I, i[]); push!(J, j))
+                end
+            end
+            if operation(x) isa Integral && operation(x).domain.domain isa AbstractInterval
+                foreach(r ∘ unwrap, IntervalSets.endpoints(operation(x).domain.domain))
+            end
             if literal_idx && SymbolicUtils.is_array_shape(shape(x))
                 foreach(r ∘ Base.Fix1(getindex, x), SU.stable_eachindex(x)) # if `x` is e.g. `arr[1:2]`, also visit `arr[1]` and `arr[2]` (only the latter are in `vars`)
             end
@@ -1344,6 +1368,45 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
+# Whether the transform term `z` may depend on `x` through its evaluation point (which is not
+# among its arguments) or its integrand. The check is structural, since either may hold
+# symbolic arrays, and conservative: any operator term inside counts as depending on `x`.
+function _transform_depends_on(z::SymbolicT, x::SymbolicT)
+    deps = ex -> _depends_on(ex, x) || is_scalar_indexed(x) && arguments(x)[1] in _unindexed_arrays(ex)
+    return deps(operation(z).point) || deps(only(arguments(z)))
+end
+
+# The transform terms in `ex`, including those in the bounds of an integral, which `query`
+# and `search_variables` do not visit.
+function _transform_terms(ex, found = SymbolicT[])
+    ex isa SymbolicT && iscall(ex) || return found
+    is_fourier_term(ex) && return push!(found, ex)
+    op = operation(ex)
+    op isa Integral && op.domain.domain isa AbstractInterval &&
+        foreach(b -> _transform_terms(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
+    foreach(a -> _transform_terms(a, found), arguments(ex))
+    return found
+end
+
+# The arrays that occur in `ex` other than as `arr[i]` with a literal index, where the
+# linearity analysis does not see their elements. Operator fields count too: the evaluation
+# point of a transform and the bounds of an integral.
+function _unindexed_arrays(ex, found = Set{SymbolicT}(), is_indexee::Bool = false)
+    ex isa SymbolicT || return found
+    is_indexee || !SymbolicUtils.is_array_shape(shape(ex)) || push!(found, ex)
+    iscall(ex) || return found
+    args = arguments(ex)
+    literal_idx = is_scalar_indexed(ex) && all(_is_literal_index, Iterators.drop(args, 1))
+    op = operation(ex)
+    op isa FourierOperator && _unindexed_arrays(op.point, found)
+    op isa Integral && op.domain.domain isa AbstractInterval &&
+        foreach(b -> _unindexed_arrays(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
+    for (k, a) in enumerate(args)
+        _unindexed_arrays(a, found, literal_idx && k == 1)
+    end
+    return found
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1373,15 +1436,26 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     expr = value(expr)
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
-    # analysis; `occursin_info` throws for those rather than returning a
-    # silently wrong pattern
-    for ui in u
-        ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+    # analysis; throw for those rather than return a silently wrong pattern
+    if any(ui -> ui isa SymbolicT && is_scalar_indexed(ui), u)
+        arrays = _unindexed_arrays(expr)
+        for ui in u
+            ui isa SymbolicT && is_scalar_indexed(ui) && arguments(ui)[1] in arrays &&
+                error("Differentiation of `$ui` inside lazy array expressions is not supported; scalarize the expression with `Symbolics.scalarize` first")
+        end
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
     f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
     lp = unwrap_const(linearity_propagator(f))
     S = _sparse(lp, length(u))
+    # transform terms are opaque to the linearity analysis: a variable in one may pair with any other
+    transforms = _transform_terms(expr)
+    if !isempty(transforms)
+        fourier_vars = findall(ui -> any(z -> _transform_depends_on(z, ui), transforms), u)
+        occurring = union(findall(jacobian_sparsity([expr], u)[1, :]), fourier_vars)
+        I, J = vec([i for i in fourier_vars, j in occurring]), vec([j for i in fourier_vars, j in occurring])
+        S = S .| sparse([I; J], [J; I], true, length(u), length(u))
+    end
     S = full ? S : tril(S)
 end
 
