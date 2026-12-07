@@ -219,14 +219,20 @@ function solve_zerodim(eqs, vars; dropmultiplicity = true, warns = true, tentati
             vars_in_1 = Symbolics.get_variables(new_eqs[1])
             setdiff!(vars_in_1, params)
             generating |= !(length(vars_in_1) == 1 && isequal(first(vars_in_1), new_var))
+            solved_vars = Set()
             for i in eachindex(new_eqs)[2:end]
                 present_vars = setdiff(Symbolics.get_variables(new_eqs[i]), new_var)
                 present_vars = setdiff(present_vars, params)
-                isempty(present_vars) && (generating = false; break;)
+                if length(present_vars) != 1 || first(present_vars) in solved_vars
+                    generating = true
+                    break
+                end
                 var_i = first(present_vars)
-                condition1 = length(present_vars) == 1
-                condition2 = Symbolics.degree(new_eqs[i], var_i) == 1
-                generating |= !(condition1 && condition2)
+                push!(solved_vars, var_i)
+                generating |= !(
+                    Symbolics.degree(new_eqs[i], var_i) == 1 &&
+                        SymbolicUtils._isone(Symbolics.coeff(new_eqs[i], var_i))
+                )
             end
         end
 
@@ -341,10 +347,9 @@ function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplici
 end
 
 function solve_components(eqs, vars; dropmultiplicity, warns, tentative)
-    sol = solve_zerodim(eqs, vars; dropmultiplicity, warns, tentative)
-    !isnothing(sol) && return sol
     basis, positive_dimensional = component_basis(eqs, vars)
-    positive_dimensional || return nothing
+    positive_dimensional || return solve_zerodim(eqs, vars; dropmultiplicity, warns, tentative)
+    warns && @warn("Infinite number of solutions")
     # Factoring preserves components where a coefficient in the free variables vanishes.
     for (i, eq) in enumerate(basis)
         _, factors = Symbolics.factor_use_nemo(eq)
@@ -360,7 +365,7 @@ function solve_components(eqs, vars; dropmultiplicity, warns, tentative)
             active_vars = filter(v -> Symbolics.unwrap(v) in branch_vars, vars)
             free_vars = setdiff(vars, active_vars)
             branch_solutions = solve_components(
-                branch, active_vars; dropmultiplicity, warns, tentative = true
+                branch, active_vars; dropmultiplicity, warns = false, tentative = true
             )
             if isnothing(branch_solutions)
                 solutions = nothing

@@ -133,6 +133,40 @@ end
             [Dict(x => 0, y => y, z => 0), Dict(x => x, y => 0, z => 0)]
         )
     end
+    lines = (x - y) * (x - z), (y - z) * x
+    line_orders = (
+        [x, y, z], [x, z, y], [y, x, z], [y, z, x], [z, x, y], [z, y, x],
+    )
+    @testset "Three lines in order $(vars)" for vars in line_orders
+        solutions = symbolic_solve([lines...], vars; warns = false)
+        @test all(solution -> issetequal(keys(solution), vars), solutions)
+        @test all(solutions) do solution
+            all(eq -> isequal(simplify(expand(substitute(eq, solution))), 0), lines)
+        end
+        for witness in ((2, 2, 2), (0, 2, 0), (0, 0, 2))
+            @test contains_witness(solutions, [x, y, z], witness)
+        end
+    end
+    @testset "Non-reduced line in order $(vars)" for vars in ([x, y], [y, x])
+        equations = [x * y, x^2]
+        solutions = symbolic_solve(equations, vars; warns = false)
+        @test contains_witness(solutions, [x, y], (0, 2))
+        @test all(solutions) do solution
+            all(eq -> isequal(simplify(expand(substitute(eq, solution))), 0), equations)
+        end
+    end
+    @testset "Line and point" begin
+        solutions = symbolic_solve([x * y, y * (y - 1), z], [x, y, z]; warns = false)
+        for witness in ((2, 0, 0), (0, 1, 0))
+            @test contains_witness(solutions, [x, y, z], witness)
+        end
+    end
+    @testset "One warning for $(equations)" for (equations, vars) in (
+            ([x * y^2, z^2], [x, z, y]),
+            ([(x - y) * (x - z) * (y - z)], [x, y, z]),
+        )
+        @test_logs (:warn, "Infinite number of solutions") symbolic_solve(equations, vars)
+    end
     @testset "Finite systems" begin
         @test isnothing(symbolic_solve([x * y, x^2 + y^2], [x, y]; warns = false))
         check_families(
