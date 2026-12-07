@@ -1,3 +1,20 @@
+## 7.52.0
+
+### New features
+
+- `split_complex_equation(lhs, rhs)` equates two sides like `lhs ~ rhs`, but when
+  the equation splits into real-part and imaginary-part equations it returns a
+  `SplitComplexEquation`: a read-only two-element `AbstractVector{Equation}`
+  that also records the original unsplit equation. Consumers can tell it apart
+  from a user-written pair of real equations with `isa SplitComplexEquation`.
+  An unequal pair of numeric real or imaginary parts raises an `ArgumentError` when
+  the other component contains symbols. Numeric parts of different types may be
+  compared when both are built-in integers, rationals of built-in integers, or
+  built-in floating-point numbers. Other mixed numeric types raise an `ArgumentError`.
+  Components of `Complex{Num}` operands with symbolic types broader than `Real`
+  are projected with `real` in the stored original and component equations.
+  `lhs ~ rhs` itself still returns a `Vector{Equation}` for a complex split.
+
 ## 7.43.0
 
 ### Behavior changes
