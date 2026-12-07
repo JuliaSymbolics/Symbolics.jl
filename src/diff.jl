@@ -1587,6 +1587,7 @@ function (g::Grad{true})(x::SymbolicT)
 end
 (g::Grad{true})(x::Num) = Num.(g(unwrap(x)))
 (g::Grad)(x::Number) = g(Num(x))
+(g::Grad)(x::Complex) = Complex{Num}.(collect(g(real(x))), collect(g(imag(x))))
 function (g::Grad)(x::AbstractArray)
     throw(ArgumentError(lazy"`Grad` only applies to scalars. Got $x. Use `LinearAlgebra.dot($g, $x)` instead"))
 end

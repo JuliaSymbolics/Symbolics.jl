@@ -1876,6 +1876,15 @@ end
     end
 end
 
+@testset "`Grad` of a complex field applies to the real and imaginary parts" begin
+    @variables x y
+    for E in (false, true)
+        ∇ = Grad{E}([x, y])
+        @test isequal(expand_derivatives.(∇(1 + 2im)), Complex{Num}[0, 0])
+        @test isequal(expand_derivatives.(∇((1 + 2im) * x * y)), [(1 + 2im) * y, (1 + 2im) * x])
+    end
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]
