@@ -1928,7 +1928,8 @@ end
 
 # `n` is the number of components the operator takes, which splits a field of unknown length
 function _scalarized(arg::SymbolicT, n::Int)
-    SU.shape(arg) isa SU.Unknown && _splits_by_component(arg) && return _components(arg, 1:n)
+    SU.shape(arg) isa SU.Unknown && _splits_by_component(arg) &&
+        return _components(arg, 1:n)
     return _scalarized(arg)
 end
 
@@ -1962,7 +1963,8 @@ function _components(arg::SymbolicT, positions)
             return SymbolicT[c / operands[2] for c in _components(operands[1], positions)]
         elseif _is_conditional(f)
             cond, iftrue, iffalse = operands
-            return SymbolicT[f(cond, a, b) for (a, b) in zip(_components(iftrue, positions), _components(iffalse, positions))]
+            return SymbolicT[f(cond, a, b)
+                             for (a, b) in zip(_components(iftrue, positions), _components(iffalse, positions))]
         elseif f === getindex && length(operands) == 2 && _splits_through(operands[1])
             # scalarizing a slice of a computed vector leaves the whole vector in each element
             idxs = unwrap_const(operands[2])
@@ -2018,7 +2020,8 @@ end
 # its elements
 function _computed_slice_components(slice::SymbolicT, positions)
     array, indices = _unnest_slice(slice)
-    SU.shape(array) isa SU.ShapeVecT && count(_is_range_index, indices) == 1 || return nothing
+    SU.shape(array) isa SU.ShapeVecT && count(_is_range_index, indices) == 1 ||
+        return nothing
     d, axis = _sliced_axis(array, indices)
     elements = SymbolicT[]
     for p in positions
@@ -2041,7 +2044,8 @@ function _element(array::SymbolicT, indices)
             _is_range_index(index) || continue
             k += 1
             position = indices[k] - _first_index(array, k) + 1
-            base_indices[d] = index isa Colon ? position + _first_index(base, d) - 1 : SConst(index)[position]
+            base_indices[d] = index isa Colon ? position + _first_index(base, d) - 1 :
+                              SConst(index)[position]
         end
         return _element(base, base_indices)
     end
@@ -2050,7 +2054,8 @@ function _element(array::SymbolicT, indices)
     f = operation(array)
     operands = arguments(array)
     # operands are paired by position since their axes may differ
-    element_of(operand) = _element(operand, [_reindex(i, array, d, operand, d) for (d, i) in enumerate(indices)])
+    element_of(operand) = _element(
+        operand, [_reindex(i, array, d, operand, d) for (d, i) in enumerate(indices)])
     if f === (+) || f === (*) && count(_is_array, operands) == 1
         terms = SArgsT()
         for operand in operands
@@ -2073,7 +2078,9 @@ function _element(array::SymbolicT, indices)
         parent = only(operands)
         parent_shape = SU.shape(parent)
         parent_shape isa SU.ShapeVecT && length(parent_shape) == 2 || return nothing
-        element = _element(parent, [_reindex(indices[2], array, 2, parent, 1), _reindex(indices[1], array, 1, parent, 2)])
+        row = _reindex(indices[2], array, 2, parent, 1)
+        column = _reindex(indices[1], array, 1, parent, 2)
+        element = _element(parent, [row, column])
         return element === nothing ? nothing : f(element)
     end
     return nothing
@@ -2095,7 +2102,8 @@ function _product_element(array::SymbolicT, indices)
     for k in 1:length(left_shape[2])
         a = _element(left, [row, first(left_shape[2]) + k - 1])
         right_indices = Any[k + _first_index(right, 1) - 1]
-        length(indices) == 2 && push!(right_indices, _reindex(indices[2], array, 2, right, 2))
+        length(indices) == 2 &&
+            push!(right_indices, _reindex(indices[2], array, 2, right, 2))
         b = _element(right, right_indices)
         (a === nothing || b === nothing) && return nothing
         push!(terms, a * b)

@@ -1813,8 +1813,10 @@ function check_vector_operators(field, c, x, y)
     lap(f) = expand_derivatives(Dx(Dx(f)) + Dy(Dy(f)))
     for E in (false, true)
         arg = E ? unwrap(field) : field
-        @test same(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
-        @test same(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+        div = expand_derivatives(Dx(c[1]) + Dy(c[2]))
+        curl = expand_derivatives(Dx(c[2]) - Dy(c[1]))
+        @test same(expand_derivatives(Divergence{E}([x, y])(arg)), div)
+        @test same(expand_derivatives(Curl{E}([x, y])(arg)), curl)
     end
     # the vector Laplacian needs the number of components from the field
     Symbolics.SU.shape(unwrap(field)) isa Symbolics.SU.Unknown && return
@@ -1838,7 +1840,8 @@ end
         ((x * m')[:, 1], [x * m[1, i] for i in 1:2]),
         ((x * A + y * O)[2, :], [x * A[2, j] + y * O[1, j + 1] for j in 1:2]),
         ((x * O * A)[:, 1], [x * (O[i, 2] * A[1, 1] + O[i, 3] * A[2, 1]) for i in 0:1]),
-        ((B * (k * A)[:, 1])[1:2], [k * (B[i, 1] * A[1, 1] + B[i, 2] * A[2, 1]) for i in 1:2]),
+        ((B * (k * A)[:, 1])[1:2],
+            [k * (B[i, 1] * A[1, 1] + B[i, 2] * A[2, 1]) for i in 1:2])
     ]
     for (field, c) in cases
         check_vector_operators(field, c, x, y)
@@ -1853,7 +1856,7 @@ end
         (branch(f, 2f), [branch(f[i], 2f[i]) for i in 1:2]),
         (y * branch(f, 2f), [y * branch(f[i], 2f[i]) for i in 1:2]),
         (branch(y * A, x * A)[:, 1], [branch(y * A[i, 1], x * A[i, 1]) for i in 1:2]),
-        (branch(g, x * g), [branch(g[i], x * g[i]) for i in 1:2]),
+        (branch(g, x * g), [branch(g[i], x * g[i]) for i in 1:2])
     ]
     for (field, c) in cases
         check_vector_operators(field, c, x, y)
@@ -1863,7 +1866,12 @@ end
 @testset "`Divergence` and `Curl` split a field of unknown length" begin
     @variables x y k(x, y) v::Vector{Real} u(..)::Vector{Real}
     g = u(x, y)
-    for (field, c) in ((v, [v[1], v[2]]), (k * v, [k * v[1], k * v[2]]), (k * g, [k * g[1], k * g[2]]))
+    cases = [
+        (v, [v[1], v[2]]),
+        (k * v, [k * v[1], k * v[2]]),
+        (k * g, [k * g[1], k * g[2]])
+    ]
+    for (field, c) in cases
         check_vector_operators(field, c, x, y)
     end
     @variables z
@@ -1879,7 +1887,8 @@ end
     for E in (false, true)
         ∇ = Grad{E}([x, y])
         @test isequal(expand_derivatives.(∇(1 + 2im)), Complex{Num}[0, 0])
-        @test isequal(expand_derivatives.(∇((1 + 2im) * x * y)), [(1 + 2im) * y, (1 + 2im) * x])
+        expected = [(1 + 2im) * y, (1 + 2im) * x]
+        @test isequal(expand_derivatives.(∇((1 + 2im) * x * y)), expected)
     end
 end
 
