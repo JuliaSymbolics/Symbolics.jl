@@ -642,6 +642,20 @@ end
     @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2a)
     @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
     @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
+    @test iszero(Symbolics.derivative(Arr([1, 2])[i], i))
+    @test iszero(Symbolics.derivative(Arr([1, 2])[i], a))
+    @test iszero(Symbolics.derivative(Arr([1 2; 3 4])[i, i], i))
+
+    @variables v[1:2] w[1:2, 1:2] j::Int
+    for (vec, mat, idx, idx2, factor) in ((v, w, i, j, a),
+            (unwrap(v), unwrap(w), unwrap(i), unwrap(j), unwrap(a)))
+        @test iszero(Symbolics.derivative(vec[idx], idx))
+        @test iszero(Symbolics.derivative(mat[idx, idx2], idx))
+        @test iszero(Symbolics.derivative(factor * vec[idx], idx))
+        @test isequal(Symbolics.derivative(factor * vec[idx], factor), vec[idx])
+    end
+    @test isequal(expand_derivatives(Differential(v)(v[i])), Differential(v)(v[i]))
+    @test isequal(Symbolics.derivative(v[1]^2, v), 2v[1] * Differential(v)(v[1]))
 
     @variables x[1:2] y[1:2] xl::Float64 yl::Float64 d::Bool
     for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
@@ -784,6 +798,23 @@ end
     
     der = Symbolics.derivative(ex[1], y)
     @test isequal(der, dfoobar1(x + 2y, y)[1] * 2 + dfoobar2(x + 2y, y)[1])
+end
+
+@testset "Derivatives with respect to nested array receivers" begin
+    @variables A::Vector{Vector{Real}}
+    # Specify the inner array shape explicitly; nested element shapes are not inferred.
+    inner = SymbolicUtils.term(getindex, unwrap(A), 1; type = Vector{Real}, shape = [1:3])
+    ex = SymbolicUtils.term(getindex, inner, 2; type = Real)
+    D = Differential(inner)
+    @test isequal(unwrap(expand_derivatives(D(ex))), unwrap(D(ex)))
+    @test isequal(unwrap(Symbolics.derivative(ex, inner)), unwrap(D(ex)))
+end
+
+@testset "Derivatives of called array receivers and indices" begin
+    @variables t x(t)[1:3] i::Int
+    @test isequal(unwrap(expand_derivatives(Differential(x)(x[1]))),
+                  unwrap(Differential(x)(x[1])))
+    @test iszero(Symbolics.derivative(x[i], i))
 end
 
 @testset "Derivative of x'x" begin
