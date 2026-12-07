@@ -1742,8 +1742,22 @@ end
         @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), sin(M[i, 2]))
     end
     # computed vectors over such a slice cannot be split without selecting the wrong elements
-    for field in (sin.(u[2:6][:]), sin.(w[:][1:3][:]), sin.(u)[2:6][:], M[:, 1:3] * u[2:4][:], sin.(u[2:6][:])[2:3])
-        @test_throws ArgumentError Symbolics._scalarized(unwrap(field))
+    # until SymbolicUtils#1225: remove the throw branch after the release that contains it.
+    # `w[:]` keeps the axes `0:5`.
+    guarded = [
+        (sin.(u[2:6][:]), [sin(u[i]) for i in 2:6]),
+        (sin.(w[:][1:3][:]), [sin(w[i]) for i in 1:3]),
+        (sin.(u)[2:6][:], [sin(u[i]) for i in 2:6]),
+        (M[:, 1:3] * u[2:4][:], [sum(M[i, j] * u[j + 1] for j in 1:3) for i in 1:6]),
+        (sin.(u[2:6][:])[2:3], [sin(u[i]) for i in 3:4]),
+    ]
+    for (field, components) in guarded
+        split = try
+            Symbolics._scalarized(unwrap(field))
+        catch err
+            err
+        end
+        @test split isa ArgumentError || isequal(split, unwrap.(components))
     end
 end
 
