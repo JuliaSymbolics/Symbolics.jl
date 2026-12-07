@@ -751,6 +751,19 @@ end
     @test x isa Complex && isnan(x)
 end
 
+@testset "attract_exponential with non-integer coefficients" begin
+    numeric(ex, d) = unwrap_const(value(substitute(ex, d; fold = Val(true))))
+    # The reduction is linear in `x`; its root must zero the original sum.
+    function residual(reduced, d = Dict())
+        A = numeric(reduced, merge(d, Dict(x => 0)))
+        B = numeric(reduced, merge(d, Dict(x => 1))) - A
+        x0 = -A / B
+        return abs(0.5 * 2.0^x0 + 3 * 3.0^x0)
+    end
+    @test residual(Symbolics.attract_exponential(0.5 * 2^x + 3 * 3^x, x)) < 1.0e-12
+    @test residual(Symbolics.attract_exponential(a * 2^x + c * 3^x, x), Dict(a => 0.5, c => 3)) < 1.0e-12
+end
+
 @testset "exact_div keeps `//` for numbers and accepts symbolics" begin
     @variables a
     # Numbers keep exact rational division; `/` there would return a float and
