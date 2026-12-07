@@ -501,10 +501,10 @@ version = "1.11.0"
 
 [[deps.FixedPointNumbers]]
 deps = ["Random"]
-git-tree-sha1 = "c4ebbf6271b2ea446fd618a2a47eea7254a4e94b"
+git-tree-sha1 = "f17c93b5811e7f861842a2c15efbf67b631d3b4b"
 registries = "General"
 uuid = "53c48c17-4a7d-5ca2-90c5-79b7896eea93"
-version = "0.9.3"
+version = "0.9.4"
 weakdeps = ["Statistics"]
 
     [deps.FixedPointNumbers.extensions]
@@ -1608,7 +1608,7 @@ version = "4.56.4"
 deps = ["ADTypes", "AbstractPlutoDingetjes", "ArrayInterface", "Bijections", "CommonWorldInvalidations", "ConstructionBase", "DataStructures", "DiffRules", "DocStringExtensions", "DomainSets", "DynamicPolynomials", "IntervalSets", "Libdl", "LinearAlgebra", "LogExpFunctions", "MacroTools", "Markdown", "Moshi", "MultivariatePolynomials", "MutableArithmetics", "NaNMath", "PrecompileTools", "Preferences", "Primes", "RecipesBase", "RuntimeGeneratedFunctions", "SciMLPublic", "Setfield", "SparseArrays", "SpecialFunctions", "StaticArraysCore", "SymbolicIndexingInterface", "SymbolicLimits", "SymbolicUtils", "TermInterface"]
 path = "/home/runner/work/Symbolics.jl/Symbolics.jl"
 uuid = "0c5d862f-8b57-4792-8d23-62f2024744c7"
-version = "7.51.0"
+version = "7.52.0"
 
     [deps.Symbolics.extensions]
     SymbolicsD3TreesExt = "D3Trees"
