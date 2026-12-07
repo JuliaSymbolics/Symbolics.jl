@@ -1584,6 +1584,228 @@ end
     end
 end
 
+@testset "`derivative` applies a `Laplacian` to the variable" begin
+    @variables x y
+    for E in (false, true), L in (Laplacian{E}([x]), Laplacian{E}([x, y])), v in (x, unwrap(x))
+        res = Symbolics.derivative(L, v)
+        @test res isa Num && isequal(res, 0)
+    end
+    @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1)
+    # ∂²exp(x)/∂x² is exp(x), whose derivative with respect to exp(x) is one
+    for E in (false, true)
+        res = Symbolics.derivative(Laplacian{E}([x]), exp(x); simplify = true)
+        @test res isa Num && isequal(res, 1)
+        res = Symbolics.derivative(Laplacian{E}([x]), exp(x); throw_no_derivative = true)
+        @test res isa Num && isequal(res, 1)
+    end
+    @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1; simplify = true)
+end
+
+@testset "Slices of computed vector fields are split through their parent" begin
+    @variables x y z u[1:3] w[0:2]
+    A = x * Symbolics.Arr([x^2, y^2, x^3, y^3])
+    # each field with its components
+    cases = [
+        (A[1:2], [x^3, x * y^2]),
+        (A[2:3], [x * y^2, x^4]),
+        ((x * u)[2:3], [x * u[2], x * u[3]]),
+        ((y * w)[1:2], [y * w[1], y * w[2]]),
+        (2 * A[1:3][2:3], [2x * y^2, 2x^4]),
+    ]
+    Dx, Dy = Differential(x), Differential(y)
+    lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+    for (field, c) in cases, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+    end
+    # whole-vector slices and the 3-component curl
+    c = [x^3, x * y^2, x^4]
+    for field in (A[1:3], (x * Symbolics.Arr([x^2, y^2, x^3]))[:]), E in (false, true)
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y, z])(field))), [6x, 2x, 12x^2])
+        curl = expand_derivatives(Curl{E}([x, y, z])(E ? unwrap(field) : field))
+        @test isequal(expand_derivatives.(scalarize(curl)), [0, -4x^3, y^2])
+    end
+end
+
+@testset "Splitting a slice does not build the rest of its parent" begin
+    @variables x s[1:10] t[1:10_000]
+    split_bytes(field) = (Symbolics._scalarized(field); @allocated Symbolics._scalarized(field))
+    for slice_of in (v -> v[2:3], v -> (x * v)[2:3])
+        @test split_bytes(unwrap(slice_of(t))) < 10 * split_bytes(unwrap(slice_of(s)))
+    end
+    # slices of a plain array variable, including `Colon` and offset axes
+    @variables u[1:3] w[0:2]
+    for (slice, components) in ((u[:], [u[1], u[2], u[3]]), (w[1:2], [w[1], w[2]]))
+        @test isequal(Symbolics._scalarized(unwrap(slice)), unwrap.(components))
+    end
+end
+
+@testset "Slices over a matrix product are not split through it" begin
+    @variables x y M[1:3, 1:3] u::Vector{Real} v[1:3]
+    P = M * u
+    fields = [
+        P[1:2], P[1:3][1:2], (P + v)[1:2], (x * P)[1:3][1:2] - (x * P)[1:2] + P[1:2],
+        (2 * P[1:3])[1:2], 2 * P[1:2], (P[1:3] + v)[1:2],
+    ]
+    for field in fields, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test all(Symbolics._iszero, expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))))
+        @test Symbolics._iszero(expand_derivatives(Divergence{E}([x, y])(arg)))
+        @test Symbolics._iszero(expand_derivatives(Curl{E}([x, y])(arg)))
+    end
+    # differentiating these quotients is unsupported, but splitting them must not throw
+    for field in ((P / x)[1:2], ((P + v) / x)[1:2], (P[1:3] / x)[1:2])
+        @test length(Symbolics._scalarized(unwrap(field))) == 2
+    end
+end
+
+@testset "Slicing a large matrix product does not expand all of it" begin
+    function split_bytes(n)
+        @variables M[1:n, 1:n] u[1:n] v[1:n]
+        fields = map(unwrap, ((M * u)[1:2], (M * u + v)[1:2], (2 * (M * u)[1:n])[1:2]))
+        return map(field -> @allocated(Symbolics._scalarized(field)), fields)
+    end
+    split_bytes(3)
+    # expanding the whole product takes hundreds of megabytes
+    @test all(<(10^7), split_bytes(256))
+end
+
+@testset "Splitting a complete slice reuses its scalarization" begin
+    @variables x y U(..)[1:10_001]
+    field = unwrap(U(x, y)[2:3])
+    @test isequal(Symbolics._scalarized(field), unwrap.([U(x, y)[2], U(x, y)[3]]))
+    Symbolics.SU.scalarize(field)
+    scalarize_bytes = @allocated Symbolics.SU.scalarize(field)
+    split_bytes = @allocated Symbolics._scalarized(field)
+    @test split_bytes <= scalarize_bytes + 512
+end
+
+@testset "Slices under `:` select the elements they were sliced to" begin
+    @variables x y u[1:8] w[0:5] v[-2:3] h(..)[0:5] N[0:5, 3:4] M[1:6, 1:3] g(..)[1:3]
+    for E in (false, true)
+        field = (x * w[:])[2:3]
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(field)), w[2])
+        @test isequal(expand_derivatives(Curl{E}([x, y])(field)), w[3])
+        lap = Laplacian{E}([x, y])((x^2 * w[:])[2:3])
+        @test isequal(expand_derivatives.(scalarize(lap)), [2w[2], 2w[3]])
+    end
+    # each field with its components
+    cases = [
+        (w[:], [w[i] for i in 0:5]),
+        (v[:], [v[i] for i in -2:3]),
+        (w[:][:], [w[i] for i in 0:5]),
+        (h(x)[:], [h(x)[i] for i in 0:5]),
+        (N[:, 3], [N[i, 3] for i in 0:5]),
+        (u[2:6][:], [u[i] for i in 2:6]),
+        (u[2:6][:][2:4], [u[i] for i in 3:5]),
+        (w[1:4][:], [w[i] for i in 1:4]),
+        (M[2:5, :][:, 2], [M[i, 2] for i in 2:5]),
+        (N[1:4, :][:, 4], [N[i, 4] for i in 1:4]),
+        (w[:] + u[1:6], [w[i - 1] + u[i] for i in 1:6]),
+        (w[:] / y, [w[i] / y for i in 0:5]),
+        ((x * w[:])[:], [x * w[i] for i in 0:5]),
+        ((x * w[:])[1:4], [x * w[i] for i in 1:4]),
+    ]
+    for (field, components) in cases
+        components = unwrap.(components)
+        @test isequal(Symbolics._scalarized(unwrap(field)), components)
+        offset = first(only(Symbolics.SU.shape(unwrap(field)))) - 1
+        selected = Symbolics._scalarized(unwrap(x * field)[(2:3) .+ offset])
+        @test isequal(selected, [unwrap(x) * c for c in components[2:3]])
+    end
+    # a symbolic index leaves a slice of a slice nested
+    @variables i::Int P[0:5, 2:9]
+    nested = [
+        (M[i, 1:3][:], [M[i, j] for j in 1:3]),
+        (M[i, 1:3][:][2:3], [M[i, j] for j in 2:3]),
+        (M[2:6, i][:][2:4], [M[j, i] for j in 3:5]),
+        (M[:, 2:3][i, :][:], [M[i, j] for j in 2:3]),
+        (P[i, 3:8][:][2:4], [P[i, j] for j in 4:6]),
+    ]
+    for (field, components) in nested
+        components = unwrap.(components)
+        @test isequal(Symbolics._scalarized(unwrap(field)), components)
+        @test isequal(Symbolics._scalarized(unwrap(x * field)[1:2]), [unwrap(x) * c for c in components[1:2]])
+        @test isequal(expand_derivatives(Divergence{true}([x, y])(unwrap(x * field)[1:2])), components[1])
+    end
+    # nested slices which SymbolicUtils indexes correctly stay supported in computed vectors
+    for field in (sin.(M)[i, 1:3][2:3], sin.(M)[2:6, i][2:4][2:3], sin.(g(M[i, :])), sin.(w[:][2:4][:]), sin.(g(w[:])))
+        components = Symbolics.SU.scalarize(unwrap(field))
+        @test isequal(Symbolics._scalarized(unwrap(field)), components[1:length(components)])
+    end
+    field = sin.(M)[i, 1:3][2:3]
+    @test isequal(Symbolics._scalarized(unwrap(field)), unwrap.([sin(M[i, 2]), sin(M[i, 3])]))
+    for E in (false, true)
+        arg = E ? unwrap(x * field) : x * field
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), sin(M[i, 2]))
+    end
+    # computed vectors over such a slice cannot be split without selecting the wrong elements
+    # until SymbolicUtils#1225: remove the throw branch after the release that contains it.
+    # `w[:]` keeps the axes `0:5`.
+    guarded = [
+        (sin.(u[2:6][:]), [sin(u[i]) for i in 2:6]),
+        (sin.(w[:][1:3][:]), [sin(w[i]) for i in 1:3]),
+        (sin.(u)[2:6][:], [sin(u[i]) for i in 2:6]),
+        (M[:, 1:3] * u[2:4][:], [sum(M[i, j] * u[j + 1] for j in 1:3) for i in 1:6]),
+        (sin.(u[2:6][:])[2:3], [sin(u[i]) for i in 3:4]),
+    ]
+    for (field, components) in guarded
+        split = try
+            Symbolics._scalarized(unwrap(field))
+        catch err
+            err
+        end
+        @test split isa ArgumentError || isequal(split, unwrap.(components))
+    end
+end
+
+@testset "Slices of stored vectors under a pushed-through slice" begin
+    @variables x u[1:6] w[0:5] z::Vector{Real} g(..)[1:6] M[1:6, 1:3]
+    G = Grad{false}([u[1], u[2], u[3]])(x)
+    lit = Symbolics.Arr([x, x^2, x^3, x^4])
+    c = unwrap(Symbolics.SConst([10, 20, 30, 40]))
+    # each operand with the components that the outer slice `[2:3]` selects
+    cases = [
+        (u[1:5], [u[2], u[3]]),
+        (w[0:4], [w[1], w[2]]),
+        (u[6:-2:1], [u[4], u[2]]),
+        (w[5:-1:1], [w[4], w[3]]),
+        (u[2:6][4:-1:1], [u[4], u[3]]),
+        (z[2:5], [z[3], z[4]]),
+        (g(x)[2:5], [g(x)[3], g(x)[4]]),
+        (G[1:3], [G[2], G[3]]),
+        (M[:, 2], [M[2, 2], M[3, 2]]),
+        (lit[1:4], [x^2, x^3]),
+        (lit, [x^2, x^3]),
+        (c, [20, 30]),
+    ]
+    for (operand, components) in cases
+        field = unwrap(x * operand)[2:3]
+        @test isequal(Symbolics._scalarized(field), [unwrap(x * component) for component in components])
+    end
+    @test isequal(Symbolics._scalarized(unwrap(u[1:5] + w[0:4])[2:3]), unwrap.([u[2] + w[1], u[3] + w[2]]))
+end
+
+@testset "Slicing does not build the rest of an operand" begin
+    function split_bytes(n)
+        @variables x u[1:n] w[0:n] g(..)[1:n] M[1:n, 1:2] z::Vector{Real}
+        operands = Any[
+            u[1:(n - 1)], w[0:(n - 1)], u[n:-1:1], u[2:n][(n - 1):-1:1], g(x)[1:(n - 1)], M[:, 1],
+            u[1:(n - 1)] + w[1:(n - 1)], Symbolics.SConst(collect(1:n)),
+            Symbolics.Arr([x^i for i in 1:n]),
+            # computed vectors whose slices cannot be split through them
+            (x * M)[:, 1], (x * z)[1:(n - 1)],
+        ]
+        fields = [unwrap(x * unwrap(operand))[2:3] for operand in operands]
+        return map(field -> @allocated(Symbolics._scalarized(field)), fields)
+    end
+    split_bytes(10)
+    # building all components of an operand takes more than a megabyte
+    @test all(<(10^5), split_bytes(20_000))
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]
