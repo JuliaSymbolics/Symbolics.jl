@@ -1828,12 +1828,10 @@ end
     @variables x y k(x, y) A[1:2, 1:2] B[1:2, 1:2] M(..)[1:2, 1:2] w(..)[1:2] O[0:1, 2:3]
     m, f = M(x, y), w(x, y)
     AB(i, j) = A[i, 1] * B[1, j] + A[i, 2] * B[2, j]
-    Bf(i) = B[i, 1] * f[1] + B[i, 2] * f[2]
     cases = [
         ((k * A)[:, 1], [k * A[1, 1], k * A[2, 1]]),
         ((A * m)[:, 1], [A[i, 1] * m[1, 1] + A[i, 2] * m[2, 1] for i in 1:2]),
         ((A * f)[1:2], [A[i, 1] * f[1] + A[i, 2] * f[2] for i in 1:2]),
-        ((A * B * f)[1:2], [A[i, 1] * Bf(1) + A[i, 2] * Bf(2) for i in 1:2]),
         ((x * A * B)[2, :], [x * AB(2, j) for j in 1:2]),
         ((m + k * A)[:, 2], [m[i, 2] + k * A[i, 2] for i in 1:2]),
         ((m / k)[:, 2], [m[i, 2] / k for i in 1:2]),

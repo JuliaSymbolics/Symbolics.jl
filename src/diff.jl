@@ -2079,12 +2079,13 @@ function _element(array::SymbolicT, indices)
     return nothing
 end
 
-# One element of a product whose first array factor is a matrix
+# One element of a matrix-matrix or matrix-vector product
 function _product_element(array::SymbolicT, indices)
     scalars = filter(!_is_array, arguments(array))
     factors = filter(_is_array, arguments(array))
-    left = first(factors)
-    right = length(factors) == 2 ? factors[2] : prod(factors[2:end])
+    # each element of a longer chain costs a power of the matrix size
+    length(factors) == 2 || return nothing
+    left, right = factors
     left_shape = SU.shape(left)
     right_shape = SU.shape(right)
     left_shape isa SU.ShapeVecT && length(left_shape) == 2 || return nothing
