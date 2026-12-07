@@ -1644,7 +1644,7 @@ end
 function (d::Divergence{true})(x::SymbolicT)
     # For validation
     SU.promote_shape(d, SU.shape(x))
-    x = _scalarized(x)
+    x = _scalarized(x, length(d.vars))
     buffer = SArgsT()
     resize!(buffer, length(d.vars))
     if x isa Vector
@@ -1852,7 +1852,7 @@ function (c::Curl{false})(x::SymbolicT)
 end
 function (c::Curl{true, N})(x::SymbolicT) where {N}
     SU.promote_shape(c, SU.shape(x))
-    x = _scalarized(x)
+    x = _scalarized(x, N)
     d1 = Differential(c.vars[1])
     d2 = Differential(c.vars[2])
     x1 = x[1]
@@ -1925,15 +1925,22 @@ function _scalarized(arg::SymbolicT)
     return _components(arg, 1:length(only(shape)))
 end
 
+# `n` is the number of components the operator takes, which splits a field of unknown length
+function _scalarized(arg::SymbolicT, n::Int)
+    SU.shape(arg) isa SU.Unknown && _splits_by_component(arg) && return _components(arg, 1:n)
+    return _scalarized(arg)
+end
+
 # The components of the vector field `arg` at the one-based `positions`, with operands paired by
 # position since their axes may differ. Sums, products with a single array factor and divisions of an
 # array by a scalar are split operand by operand down to a leaf: an array for which `_is_elementwise`
 # holds, indexed from its own first index, or an array that `scalarize` can split. A slice of an
 # elementwise array is scalarized if it is complete and indexing it is correct, and otherwise is
-# indexed through the array it slices. Anything else would leave an array expression for
+# indexed through the array it slices. Conditionals are split branch by branch. Anything else would leave an array expression for
 # differentiation or select the wrong elements, so it is an error. A slice of such a sum, product or
-# quotient is split through its parent if `_splits_through` holds for the parent; otherwise the slice
-# itself is a leaf.
+# quotient is split through its parent if `_splits_through` holds for the parent. A slice of another
+# computed array, such as a matrix product, is built element by element with `_element` where
+# possible; otherwise the slice itself is a leaf.
 function _components(arg::SymbolicT, positions)
     _is_array(arg) || return fill(arg, length(positions))
     if iscall(arg)
@@ -1952,12 +1959,18 @@ function _components(arg::SymbolicT, positions)
             return buffer
         elseif f === (/) && !_is_array(operands[2])
             return SymbolicT[c / operands[2] for c in _components(operands[1], positions)]
+        elseif _is_conditional(f)
+            cond, iftrue, iffalse = operands
+            return SymbolicT[f(cond, a, b) for (a, b) in zip(_components(iftrue, positions), _components(iffalse, positions))]
         elseif f === getindex && length(operands) == 2 && _splits_through(operands[1])
             # scalarizing a slice of a computed vector leaves the whole vector in each element
             idxs = unwrap_const(operands[2])
             offset = first(only(SU.shape(operands[1]))) - 1
             selected = idxs isa Colon ? positions : (idxs .- offset)[positions]
             return _components(operands[1], selected)
+        elseif _is_slice(arg) && !_is_elementwise(operands[1])
+            elements = _computed_slice_components(arg, positions)
+            elements === nothing || return elements
         end
     end
     shape = SU.shape(arg)
@@ -1985,12 +1998,118 @@ _is_range_index(index) = unwrap_const(index) isa Union{Colon, AbstractRange}
 _is_slice(x::SymbolicT) =
     iscall(x) && operation(x) === getindex && any(_is_range_index, Iterators.drop(arguments(x), 1))
 
+_is_conditional(f) = f === ifelse || f === ifelse_eager || f === ifelse_branching
+
 # The elements of the vector `slice` at the one-based `positions`, indexed from the unsliced array
 function _slice_components(slice::SymbolicT, positions)
     array, indices = _unnest_slice(slice)
-    d = findfirst(_is_range_index, indices)::Int
-    axis = indices[d] isa Colon ? SU.shape(array)[d] : indices[d]
+    d, axis = _sliced_axis(array, indices)
     return SymbolicT[(indices[d] = axis[p]; array[indices...]) for p in positions]
+end
+
+# The sliced dimension of the vector slice `array[indices...]` and the indices it selects there
+function _sliced_axis(array::SymbolicT, indices)
+    d = findfirst(_is_range_index, indices)::Int
+    return d, indices[d] isa Colon ? SU.shape(array)[d] : indices[d]
+end
+
+# Like `_slice_components` for a slice of a computed array, or `nothing` if `_element` cannot build
+# its elements
+function _computed_slice_components(slice::SymbolicT, positions)
+    array, indices = _unnest_slice(slice)
+    SU.shape(array) isa SU.ShapeVecT && count(_is_range_index, indices) == 1 || return nothing
+    d, axis = _sliced_axis(array, indices)
+    elements = SymbolicT[]
+    for p in positions
+        indices[d] = axis[p]
+        element = _element(array, indices)
+        element === nothing && return nothing
+        push!(elements, element)
+    end
+    return elements
+end
+
+# The element of `array` at `indices`, built from the elements of its operands without expanding the
+# rest of the array. `nothing` for an operation without an elementwise formula.
+function _element(array::SymbolicT, indices)
+    _is_array(array) || return array
+    if _is_slice(array)
+        base, base_indices = _unnest_slice(array)
+        k = 0
+        for (d, index) in enumerate(base_indices)
+            _is_range_index(index) || continue
+            k += 1
+            position = indices[k] - _first_index(array, k) + 1
+            base_indices[d] = index isa Colon ? position + _first_index(base, d) - 1 : SConst(index)[position]
+        end
+        return _element(base, base_indices)
+    end
+    _is_elementwise(array) && return array[indices...]
+    iscall(array) || return nothing
+    f = operation(array)
+    operands = arguments(array)
+    # operands are paired by position since their axes may differ
+    element_of(operand) = _element(operand, [_reindex(i, array, d, operand, d) for (d, i) in enumerate(indices)])
+    if f === (+) || f === (*) && count(_is_array, operands) == 1
+        terms = SArgsT()
+        for operand in operands
+            term = element_of(operand)
+            term === nothing && return nothing
+            push!(terms, term)
+        end
+        return f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms)
+    elseif f === (/) && !_is_array(operands[2])
+        numerator = element_of(operands[1])
+        return numerator === nothing ? nothing : numerator / operands[2]
+    elseif _is_conditional(f)
+        iftrue = element_of(operands[2])
+        iffalse = element_of(operands[3])
+        (iftrue === nothing || iffalse === nothing) && return nothing
+        return f(operands[1], iftrue, iffalse)
+    elseif f === (*)
+        return _product_element(array, indices)
+    elseif (f === adjoint || f === transpose) && length(indices) == 2
+        parent = only(operands)
+        parent_shape = SU.shape(parent)
+        parent_shape isa SU.ShapeVecT && length(parent_shape) == 2 || return nothing
+        element = _element(parent, [_reindex(indices[2], array, 2, parent, 1), _reindex(indices[1], array, 1, parent, 2)])
+        return element === nothing ? nothing : f(element)
+    end
+    return nothing
+end
+
+# One element of a product whose first array factor is a matrix
+function _product_element(array::SymbolicT, indices)
+    scalars = filter(!_is_array, arguments(array))
+    factors = filter(_is_array, arguments(array))
+    left = first(factors)
+    right = length(factors) == 2 ? factors[2] : prod(factors[2:end])
+    left_shape = SU.shape(left)
+    right_shape = SU.shape(right)
+    left_shape isa SU.ShapeVecT && length(left_shape) == 2 || return nothing
+    right_shape isa SU.Unknown || length(right_shape) == length(indices) || return nothing
+    row = _reindex(indices[1], array, 1, left, 1)
+    terms = SArgsT()
+    for k in 1:length(left_shape[2])
+        a = _element(left, [row, first(left_shape[2]) + k - 1])
+        right_indices = Any[k + _first_index(right, 1) - 1]
+        length(indices) == 2 && push!(right_indices, _reindex(indices[2], array, 2, right, 2))
+        b = _element(right, right_indices)
+        (a === nothing || b === nothing) && return nothing
+        push!(terms, a * b)
+    end
+    return SU.mul_worker(VartypeT, SArgsT([scalars; SU.add_worker(VartypeT, terms)]))
+end
+
+function _first_index(x::SymbolicT, d::Int)
+    shape = SU.shape(x)
+    return shape isa SU.ShapeVecT ? first(shape[d]) : 1
+end
+
+# The index into dimension `e` of `to` at the position of `index` in dimension `d` of `from`
+function _reindex(index, from::SymbolicT, d::Int, to::SymbolicT, e::Int)
+    offset = _first_index(to, e) - _first_index(from, d)
+    return iszero(offset) ? index : index + offset
 end
 
 # The unsliced array under the slice `x` and the index into each of its dimensions, composed through
@@ -2073,6 +2192,7 @@ function _splits_by_component(x::SymbolicT)
     f === (+) && return all(_splits_by_component, operands)
     f === (*) && return count(_is_array, operands) == 1 && all(_splits_by_component, operands)
     f === (/) && return !_is_array(operands[2]) && _splits_by_component(operands[1])
+    _is_conditional(f) && return all(_splits_by_component, Iterators.drop(operands, 1))
     return f === getindex && length(operands) == 2 && _splits_through(operands[1])
 end
 

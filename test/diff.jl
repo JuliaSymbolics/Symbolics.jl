@@ -1806,6 +1806,76 @@ end
     @test all(<(10^5), split_bytes(20_000))
 end
 
+# whether the eager and lazy operators over `[x, y]` agree with differentiating `c` by hand
+function check_vector_operators(field, c, x, y)
+    Dx, Dy = Differential(x), Differential(y)
+    same(a, b) = Symbolics._iszero(simplify(a - b; expand = true))
+    lap(f) = expand_derivatives(Dx(Dx(f)) + Dy(Dy(f)))
+    for E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test same(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test same(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+    end
+    # the vector Laplacian needs the number of components from the field
+    Symbolics.SU.shape(unwrap(field)) isa Symbolics.SU.Unknown && return
+    for E in (false, true)
+        res = scalarize(Laplacian{E}([x, y])(field))
+        @test all(same.(expand_derivatives.(res), lap.(c)))
+    end
+end
+
+@testset "Slices of computed matrices are split element by element" begin
+    @variables x y k(x, y) A[1:2, 1:2] B[1:2, 1:2] M(..)[1:2, 1:2] w(..)[1:2] O[0:1, 2:3]
+    m, f = M(x, y), w(x, y)
+    AB(i, j) = A[i, 1] * B[1, j] + A[i, 2] * B[2, j]
+    Bf(i) = B[i, 1] * f[1] + B[i, 2] * f[2]
+    cases = [
+        ((k * A)[:, 1], [k * A[1, 1], k * A[2, 1]]),
+        ((A * m)[:, 1], [A[i, 1] * m[1, 1] + A[i, 2] * m[2, 1] for i in 1:2]),
+        ((A * f)[1:2], [A[i, 1] * f[1] + A[i, 2] * f[2] for i in 1:2]),
+        ((A * B * f)[1:2], [A[i, 1] * Bf(1) + A[i, 2] * Bf(2) for i in 1:2]),
+        ((x * A * B)[2, :], [x * AB(2, j) for j in 1:2]),
+        ((m + k * A)[:, 2], [m[i, 2] + k * A[i, 2] for i in 1:2]),
+        ((m / k)[:, 2], [m[i, 2] / k for i in 1:2]),
+        ((x * m')[:, 1], [x * m[1, i] for i in 1:2]),
+        ((x * A + y * O)[2, :], [x * A[2, j] + y * O[1, j + 1] for j in 1:2]),
+        ((x * O * A)[:, 1], [x * (O[i, 2] * A[1, 1] + O[i, 3] * A[2, 1]) for i in 0:1]),
+        ((B * (k * A)[:, 1])[1:2], [k * (B[i, 1] * A[1, 1] + B[i, 2] * A[2, 1]) for i in 1:2]),
+    ]
+    for (field, c) in cases
+        check_vector_operators(field, c, x, y)
+    end
+end
+
+@testset "Conditionals with array branches are split branch by branch" begin
+    @variables x y A[1:2, 1:2] w(..)[1:2] v(..)::Vector{Real}
+    f, g = w(x, y), v(x, y)
+    branch(a, b) = ifelse(x > 0, a, b)
+    cases = [
+        (branch(f, 2f), [branch(f[i], 2f[i]) for i in 1:2]),
+        (y * branch(f, 2f), [y * branch(f[i], 2f[i]) for i in 1:2]),
+        (branch(y * A, x * A)[:, 1], [branch(y * A[i, 1], x * A[i, 1]) for i in 1:2]),
+        (branch(g, x * g), [branch(g[i], x * g[i]) for i in 1:2]),
+    ]
+    for (field, c) in cases
+        check_vector_operators(field, c, x, y)
+    end
+end
+
+@testset "`Divergence` and `Curl` split a field of unknown length" begin
+    @variables x y k(x, y) v::Vector{Real} u(..)::Vector{Real}
+    g = u(x, y)
+    for (field, c) in ((v, [v[1], v[2]]), (k * v, [k * v[1], k * v[2]]), (k * g, [k * g[1], k * g[2]]))
+        check_vector_operators(field, c, x, y)
+    end
+    @variables z
+    for E in (false, true)
+        curl = Curl{E}([x, y, z])(E ? unwrap(x * v) : x * v)
+        res = E ? expand_derivatives.(curl) : scalarize(expand_derivatives(curl))
+        @test isequal(res, [0, -v[3], v[2]])
+    end
+end
+
 @testset "`is_vector_operator` and `is_laplacian`" begin
     @variables a b c f(a, b) g(..)[1:3] h(..)
     vars = [a, b]
