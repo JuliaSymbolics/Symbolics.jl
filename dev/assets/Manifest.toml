@@ -501,10 +501,10 @@ version = "1.11.0"
 
 [[deps.FixedPointNumbers]]
 deps = ["Random"]
-git-tree-sha1 = "c4ebbf6271b2ea446fd618a2a47eea7254a4e94b"
+git-tree-sha1 = "f17c93b5811e7f861842a2c15efbf67b631d3b4b"
 registries = "General"
 uuid = "53c48c17-4a7d-5ca2-90c5-79b7896eea93"
-version = "0.9.3"
+version = "0.9.4"
 weakdeps = ["Statistics"]
 
     [deps.FixedPointNumbers.extensions]
@@ -1573,10 +1573,10 @@ weakdeps = ["PrettyTables"]
 
 [[deps.SymbolicLimits]]
 deps = ["PrecompileTools", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "cdf3f5760ff2ece5abe16f26a92a3f7da0eb8276"
+git-tree-sha1 = "f2c8acdb1621c93a07842de4b65260e74e95897a"
 registries = "General"
 uuid = "19f23fe9-fdab-4a78-91af-e7b7767979c3"
-version = "1.2.2"
+version = "1.2.3"
 
 [[deps.SymbolicSMT]]
 deps = ["PrecompileTools", "SymbolicUtils", "Symbolics", "Z3"]
@@ -2026,10 +2026,10 @@ version = "3.0.0+0"
 
 [[deps.libinput_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl", "eudev_jll", "libevdev_jll", "mtdev_jll"]
-git-tree-sha1 = "91d05d7f4a9f67205bd6cf395e488009fe85b499"
+git-tree-sha1 = "a0b057654f8888fb1e13422febfaf1b7cf90b636"
 registries = "General"
 uuid = "36db933b-70db-51c0-b978-0f229ee0e533"
-version = "1.28.1+0"
+version = "1.30.4+0"
 
 [[deps.libpng_jll]]
 deps = ["Artifacts", "JLLWrappers", "Libdl", "Zlib_jll"]
@@ -2092,10 +2092,10 @@ version = "1.13.0+0"
 
 [[deps.z3_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "GMP_jll", "JLLWrappers", "Libdl", "libcxxwrap_julia_jll"]
-git-tree-sha1 = "c8423e2077cd29014e7a1d4c5c082b48a5d2cb5c"
+git-tree-sha1 = "faaa705216fb3ec92bc2e09672cb4908c25ca8f2"
 registries = "General"
 uuid = "1bc4e1ec-7839-5212-8f2f-0d16b7bd09bc"
-version = "5.4.2+0"
+version = "5.5.0+0"
 
 [registries.General]
 url = "https://github.com/JuliaRegistries/General.git"
