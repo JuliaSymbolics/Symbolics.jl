@@ -2045,7 +2045,7 @@ function _element(array::SymbolicT, indices)
             k += 1
             position = indices[k] - _first_index(array, k) + 1
             base_indices[d] = index isa Colon ? position + _first_index(base, d) - 1 :
-                              SConst(index)[position]
+                              position isa Int ? index[position] : SConst(index)[position]
         end
         return _element(base, base_indices)
     end
