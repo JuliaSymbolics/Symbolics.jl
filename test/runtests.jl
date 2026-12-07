@@ -41,6 +41,12 @@ if GROUP == "QA"
     include("qa.jl")
 end
 
+if GROUP == "NemoCompat"
+    mktempdir() do dir
+        run(`$(Base.julia_cmd()) --startup-file=no --project=$dir $(joinpath(@__DIR__, "nemo_compat.jl")) $(dirname(@__DIR__))`)
+    end
+end
+
 # this needs to be defined at top level
 limit2(a, N) = a == N + 1 ? 1 : a == 0 ? N : a
 @register_symbolic limit2(a, N)::Integer
