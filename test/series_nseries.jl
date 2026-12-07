@@ -418,12 +418,27 @@ end
         @test isempty(expand_series(abs(tan(max(Psym, -x))), x, 2; x0 = 1 // 2).coeffs)
         # free parameters stay symbolic
         @test occursin("ifelse", string(expand_series(max(a, x), x, 2)))
+        # log2 and log10 have the sign of their argument minus 1
+        @test Symbolics._certified_sign(log10(Num(1//2))) == -1
+        @test Symbolics._certified_sign(log2(Num(3//2))) == 1
+        @test string(expand_series(cbrt(max(x^3, log10(Num(1//2)))), x, 3)) == "x + O(x^3)"
     end
 
     @testset "constants that are not finite" begin
         Psym = Num(Symbolics.pi)
         @test_throws ArgumentError expand_series(csc(Psym) + x, x, 2)
         @test_throws ArgumentError expand_series(x / sin(Psym), x, 2)
+        # symbolic arguments proven outside the real domain: r - 4 == 0 and r - 5 < 0
+        r = Symbolics.term(sqrt, 2) * Symbolics.term(sqrt, 8)
+        @test_throws ArgumentError expand_series(Symbolics.term(log, r - 4) + x, x, 2)
+        @test_throws ArgumentError expand_series(Symbolics.term(/, 1, r - 4) + x, x, 2)
+        @test_throws ArgumentError expand_series(Symbolics.term(sqrt, r - 5) + x, x, 2)
+        r2 = Symbolics.term(sqrt, 2)
+        @test_throws ArgumentError expand_series(acos(r2 + x), x, 3)
+        @test_throws ArgumentError expand_series(Symbolics.term(acos, r2) + x, x, 2)
+        @test_throws ArgumentError expand_series(asin(-r2 + x), x, 3)
+        @test_throws ArgumentError expand_series(acosh(r2 / 2 + x), x, 3)
+        @test_throws ArgumentError expand_series(atanh(r2 + x), x, 3)
     end
 
     @testset "exponents that do not fit Rational{Int}" begin
@@ -597,6 +612,14 @@ end
     big_power = Symbolics.term(^, 2, 2^20 + 1)
     @test isequal(nc(big_power + x, 0, 2), value(big_power))
     @test isequal(nc(Symbolics.term(^, 4, 1//2) + x, 0, 2), value(Symbolics.term(^, 4, 1//2)))
+    # a held perfect root is still exact in sign and zero checks: 4^(1//2) - 2 == 0
+    s = expand_series(1 / (Symbolics.term(^, 4, 1//2) - 2 + x), x, 2)
+    @test s.coeffs == Dict(-1//1 => 1) && s.order == 2
+    s = expand_series(1 / (Symbolics.term(^, 4, 1//2) + Symbolics.term(^, 8, 1//3) - 4 + x), x, 2)
+    @test s.coeffs == Dict(-1//1 => 1)
+    @test Symbolics._certified_sign(Symbolics.term(sqrt, Symbolics.term(^, 4, 1//2)) - Symbolics.term(sqrt, 2)) == 0
+    # high derivatives at an exact center are evaluated in BigInt, not wrapping Int
+    @test length(expand_series(acos(Num(1//2) + x), x, 8).coeffs) == 8
     r = Symbolics.term(^, -4, 1//2)
     @test_throws ArgumentError expand_series(r + x, x, 2)
     @test_throws ArgumentError expand_series(r * x, x, 1)
@@ -627,7 +650,32 @@ end
     s = expand_series(1 / sinpi(x), x, 3)
     @test string(s) == "(1 / π)*x^-1 + ((1//6)*π)*x + O(x^3)"
     @test nc(cospi(x), 0, 2) == 1
+    # rational values of sin and cos at multiples of π/6 (Niven): cos(2π/3) + 1//2 == 0
+    z = cos(2p / 3) + 1//2
+    @test expand_series(1 / (z + x), x, 2).coeffs == Dict(-1//1 => 1)
+    @test expand_series(x / (z + x), x, 2).coeffs == Dict(0//1 => 1)
+    @test Symbolics._fold_exact_numeric(value(sin(p / 6))) == 1//2
+    @test Symbolics._fold_exact_numeric(value(tan(3p / 4))) == -1
+    @test Symbolics._fold_exact_numeric(value(sin(p / 3))) isa Symbolics.SymbolicT
+    @test Symbolics._fold_exact_numeric(value(tan(p / 6))) isa Symbolics.SymbolicT
     # the sign of log of an exact number
     @test Symbolics._certified_sign(log(Num(1//2))) == -1
     @test_throws ArgumentError expand_series(log(log(Num(1)) + x), x, 2)
+end
+
+@testset "float coefficients do not overflow before 1/k! is applied" begin
+    # (100x)^k overflows near k = 154, while 100^k/k! stays finite
+    s = expand_series(exp(100.0x), x, 161)
+    for k in (155, 160)
+        @test isapprox(s.coeffs[k // 1], Float64(big(100)^k // factorial(big(k))); rtol = 200eps())
+    end
+    for (f, k) in ((sin, 159), (cos, 160), (cosh, 160), (expm1, 160))
+        exact = Float64(big(100)^k // factorial(big(k)))
+        @test isapprox(abs(expand_series(f(100.0x), x, 161).coeffs[k // 1]), exact; rtol = 200eps())
+    end
+    @test isapprox(expand_series(log(1 + 100.0x), x, 156).coeffs[155//1],
+        Float64(big(100)^155 // 155); rtol = 200eps())
+    # a float center: the Taylor coefficients cosh(0.5)/k! are floats
+    exact = Float64(cosh(big(0.5)) * big(100)^160 / factorial(big(160)))
+    @test isapprox(expand_series(cosh(0.5 + 100.0x), x, 161).coeffs[160//1], exact; rtol = 200eps())
 end

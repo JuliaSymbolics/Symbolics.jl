@@ -21,9 +21,6 @@ truncated expansion of an expression, automatically selecting:
 
 Coefficients are kept **exact**, including irrational ones (`sqrt(2)`, `sin(1)`, `exp(1)`
 are preserved symbolically rather than approximated as floating-point numbers).
-When Nemo is loaded, `expand_series` can use exact arithmetic to determine the sign or
-vanishing of coefficients built from integers, rationals, `π`, and supported elementary
-functions.
 
 ```@docs
 expand_series
@@ -53,9 +50,9 @@ the limits are explicit rather than silently wrong:
   * **Complex-valued expressions** are rejected. There is no real series in `x` for e.g.
     `exp(im*x)` or any expression carrying a non-real constant; these raise an
     `ArgumentError` rather than returning a complex expansion.
-  * **Essential singularities** are rejected. A pole inside a transcendental function —
-    e.g. `exp(1/x)`, `sin(1/x)`, `cos(1/x)` — has no Laurent or Puiseux series and raises
-    an `ArgumentError`.
+  * **Essential singularities** are rejected. Essential singularities such as `exp(1/x)`,
+    `sin(1/x)`, and `cos(1/x)` have Laurent expansions with infinitely many negative powers.
+    `expand_series` raises an `ArgumentError` because its result stores finitely many terms.
   * **Logarithmic terms in the result are not representable.** An expansion whose result
     contains a `log(x)` term — e.g. `log(x)` itself, `log(1/x)`, or any `log` of an
     expression that vanishes or blows up at the point — is rejected, because a

@@ -222,6 +222,18 @@ function _compose(c, delta::TruncatedSeries, order::Rational{Int})
     return acc
 end
 
+# `_compose` for real numbers `c(k)`. Float increments are composed exactly and rounded once,
+# so `delta^k` cannot overflow before it is scaled by `c(k) = 1/k!`, as in `exp(100.0x)`.
+function _compose_exact(c, delta::TruncatedSeries, order::Rational{Int})
+    cs = values(delta.coeffs)
+    (all(v -> v isa _Real, cs) && any(v -> v isa AbstractFloat, cs)) ||
+        return _compose(c, delta, order)
+    exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : v
+    # the constant term `c(0)` does not depend on `delta` and keeps its type
+    s = _compose(k -> k == 0 ? 0 : exact(c(k)), _exact_float_increments(delta), order)
+    return _series_monomial(c(0), 0, order) + _series_float(s)
+end
+
 function _split_const(f, arg, x, order::Rational{Int})
     s = _nseries(arg, x, max(order, 1//1))
     e0 = _series_valuation(s)
@@ -305,8 +317,7 @@ _series_has_var(expr, x) = SymbolicUtils.query(isequal(unwrap(x)), unwrap(expr))
 _nseries(expr, x, order::Integer) = _nseries(expr, x, Rational{Int}(order))
 # Drops the coefficients proven to be zero by `_certified_sign`: the leading ones, or all of
 # them with `leading_only = false`. Every series goes through this, so a constant that is
-# proven zero anywhere is zero everywhere. The Nemo extension defines a method for
-# `TruncatedSeries` that decides with Calcium.
+# proven zero anywhere is zero everywhere.
 function _drop_exact_zeros!(s; leading_only = true)
     if !leading_only
         filter!(p -> _certified_sign(last(p)) !== 0, s.coeffs)
@@ -637,7 +648,7 @@ function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int}; real_root
     _check_real_pow(scale_sign, q, e0, base, x)
     scale = _pow_const(negative_root ? -c0 : c0, q; coefficient_sign = scale_sign)
     g = _unit_tail(base_s, e0, c0, rel)
-    acc = _compose(k -> _binom_coeff(q, k), g, rel)
+    acc = _compose_exact(k -> _binom_coeff(q, k), g, rel)
     return _series_shift(_series_scale(negative_root ? -scale : scale, acc), e0 * q, order)
 end
 
@@ -716,7 +727,7 @@ end
 
 function _nseries_exp(arg, x, order::Rational{Int})
     c0, delta = _split_const(exp, arg, x, order)
-    s = _compose(_exp_coeff, delta, order)
+    s = _compose_exact(_exp_coeff, delta, order)
     return _iszero(c0) ? s : _series_scale(_sym_call(exp, c0), s)
 end
 
@@ -728,10 +739,10 @@ end
 function _nseries_trig(op, arg, x, order::Rational{Int})
     c0, delta = _split_const(op, arg, x, order)
     if _iszero(c0)
-        return _compose(op === sin ? _sin_coeff : _cos_coeff, delta, order)
+        return _compose_exact(op === sin ? _sin_coeff : _cos_coeff, delta, order)
     end
-    sd = _compose(_sin_coeff, delta, order)
-    cd = _compose(_cos_coeff, delta, order)
+    sd = _compose_exact(_sin_coeff, delta, order)
+    cd = _compose_exact(_cos_coeff, delta, order)
     s0, k0 = _sym_call(sin, c0), _sym_call(cos, c0)
     return op === sin ? _series_scale(s0, cd) + _series_scale(k0, sd) :
            _series_scale(k0, cd) + _series_scale(-s0, sd)
@@ -751,7 +762,7 @@ function _nseries_log(arg, x, order::Rational{Int})
         "series expansion is only supported for real expressions as of now"))
     g = _unit_tail(arg_s, 0//1, c0, order)
     l0 = _iszero(c0 - 1) ? 0 : _sym_call(log, c0)
-    return _compose(k -> k == 0 ? l0 : _log1p_coeff(k), g, order)
+    return _compose_exact(k -> k == 0 ? l0 : _log1p_coeff(k), g, order)
 end
 
 function _nseries_diff(expr, x, order::Rational{Int})
@@ -774,6 +785,8 @@ through order `K`. Values are kept symbolic unless exact (see `_fold_exact_numer
 # for n > 20.
 function _taylor_coeffs(f, y, c0, K::Int)
     D = Differential(y)
+    # an exact center in BigInt, so that high derivatives at `1//2` do not overflow `Int`
+    c0 = c0 isa _Exact ? big(c0) : c0
     at_c0 = SymbolicUtils.Substituter{false}(y => c0, symdiff_substitute_filter)
     cur = expand_derivatives(f)
     out = SeriesCoeff[]
@@ -793,6 +806,7 @@ function _is_finite_coeff(c)
     iscall(u) || return true
     args = arguments(u)
     all(_is_finite_coeff, args) || return false
+    _outside_domain(operation(u), args) && return false
     if all(a -> unwrap_const(unwrap(a)) isa Number, args)
         r = try
             _exact_arith(operation(u), map(a -> unwrap_const(unwrap(a)), args))
@@ -802,6 +816,25 @@ function _is_finite_coeff(c)
         return !(r isa Number) || _is_finite_coeff(r)
     end
     return true
+end
+
+# `true` when the constant arguments are proven to lie outside the real domain of `op`, also
+# when they are symbolic, as `log(sqrt(2)*sqrt(8) - 4)`
+function _outside_domain(op, args)
+    sgn(t = 0) = _certified_sign(wrap(args[1]) - t)
+    if op === (/) || op === (^)
+        e = unwrap_const(unwrap(args[2]))
+        op === (/) && return _certified_sign(e) === 0
+        e isa Real || return false
+        return (e < 0 && sgn() === 0) || (!isinteger(e) && sgn() === -1)
+    end
+    length(args) == 1 || return false
+    op === log && return sgn() in (0, -1)
+    op === sqrt && return sgn() === -1
+    op in (asin, acos) && return sgn(1) === 1 || sgn(-1) === -1
+    op === acosh && return sgn(1) === -1
+    op === atanh && return sgn(1) in (0, 1) || sgn(-1) in (0, -1)
+    return false
 end
 
 function _check_finite(c, expr, x)
@@ -1062,6 +1095,8 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
             return _nseries_pow(arg, 1 // k, x, order; real_root = true)
     end
     c0, delta = _split_const(g, arg, x, order)
+    _outside_domain(g, (c0,)) &&
+        throw(ArgumentError("$(g)($(arg)) has no finite real value at $x = 0"))
     if g in (abs, sign, floor, ceil, trunc)
         center = _fold_exact_numeric(c0)
         _on_boundary(g, center) &&
@@ -1089,7 +1124,7 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
         r === nothing || return _nseries(r(arg), x, order)
         foreach(c -> _check_finite(c, "$(g)($(arg))", x), cs)
     end
-    return _compose(k -> cs[k + 1], delta, order)
+    return (all(c -> c isa _Real, cs) ? _compose_exact : _compose)(k -> cs[k + 1], delta, order)
 end
 
 _fits_int(n) = typemin(Int) <= n <= typemax(Int)
@@ -1173,14 +1208,22 @@ function _pi_multiple(a)
     return nothing
 end
 
-# Exact values of trigonometric functions at multiples of `π/2`; poles are `±1//0`, so they
-# are seen as non-finite
+# `sin(m*π/6)` for `m = 0, …, 11`, `nothing` where it is irrational
+const _sin_sixths = (0, 1//2, nothing, 1, nothing, 1//2, 0, -1//2, nothing, -1, nothing, -1//2)
+
+# Exact values of trigonometric functions at `k*π`, where they are rational; poles are
+# `±1//0`, so they are seen as non-finite. By Niven's theorem `sin` and `cos` are rational
+# only at multiples of `π/6`, and `tan` and `cot` only at multiples of `π/4`.
 function _trig_at_pi_multiple(op, k)
-    isinteger(2k) || return nothing
-    m = Int(mod(numerator(2k), 4))
-    sn, cs = (0, 1, 0, -1)[m + 1], (1, 0, -1, 0)[m + 1]
-    op === sin && return sn // 1
-    op === cos && return cs // 1
+    if op in (tan, cot) && isinteger(4k) && !isinteger(2k)
+        return mod(numerator(4k), 4) == 1 ? 1 // 1 : -1 // 1
+    end
+    isinteger(6k) || return nothing
+    m = Int(mod(numerator(6k), 12))
+    sn, cs = _sin_sixths[m + 1], _sin_sixths[mod(m + 3, 12) + 1]
+    op === sin && return sn === nothing ? nothing : sn // 1
+    op === cos && return cs === nothing ? nothing : cs // 1
+    (sn === nothing || cs === nothing) && return nothing
     op === tan && return sn // cs
     op === cot && return cs // sn
     op === sec && return 1 // cs
@@ -1192,14 +1235,9 @@ end
     _certified_sign(c)
 
 The sign (`-1`, `0` or `1`) of the constant `c` when it follows from its structure
-or an exact calculation in the Nemo extension, else `nothing`.
+or from exact rational arithmetic, else `nothing`.
 """
-function _certified_sign(c)
-    s = _structural_sign(c)
-    return s === nothing ? _exact_sign(unwrap_const(unwrap(c))) : s
-end
-
-_exact_sign(c) = nothing
+_certified_sign(c) = _structural_sign(c)
 
 function _exact_square(c)
     u = unwrap_const(unwrap(c))
@@ -1207,8 +1245,11 @@ function _exact_square(c)
     u isa SymbolicT && iscall(u) || return nothing
     op, args = operation(u), arguments(u)
     if op === sqrt
-        r = unwrap_const(unwrap(only(args)))
-        return r isa _Exact && isfinite(r) && r >= 0 ? Rational{BigInt}(r) : nothing
+        # `sqrt(a)^2 == |a|` for `a >= 0`, exact when `a^2` has a rational root
+        _structural_sign(only(args)) in (0, 1) || return nothing
+        a2 = _exact_square(only(args))
+        r = a2 === nothing ? nothing : _pow_const(a2, 1//2)
+        return r isa _Exact ? Rational{BigInt}(r) : nothing
     elseif op === *
         square = one(Rational{BigInt})
         for arg in args
@@ -1221,6 +1262,13 @@ function _exact_square(c)
         n2, d2 = map(_exact_square, args)
         (n2 === nothing || d2 === nothing || iszero(d2)) && return nothing
         return n2 / d2
+    elseif op === ^
+        # `(b^e)^2 == (b^2)^e`, exact when `_pow_const` finds the root, as for `4^(1//2)`
+        b2, e = _exact_square(args[1]), unwrap_const(unwrap(args[2]))
+        (b2 === nothing || !(e isa _Exact) || iszero(b2)) && return nothing
+        # integer powers go through `_exact_arith`, which keeps huge powers symbolic
+        r = isinteger(e) ? _exact_arith(^, (b2, e)) : _pow_const(b2, Rational{Int}(e))
+        return r isa _Exact ? Rational{BigInt}(r) : nothing
     end
     return nothing
 end
@@ -1234,7 +1282,7 @@ function _structural_sign(c)
     op, args = operation(u), arguments(u)
     if op === exp
         return 1
-    elseif op === log
+    elseif op in (log, log2, log10)
         # `log(u)` has the sign of `u - 1` for `u > 0`
         _structural_sign(only(args)) == 1 || return nothing
         return _structural_sign(wrap(only(args)) - 1)
@@ -1251,11 +1299,13 @@ function _structural_sign(c)
     elseif op === +
         all(>=(0), ss) && return maximum(ss)
         all(<=(0), ss) && return minimum(ss)
-        if length(args) == 2
-            a2, b2 = map(_exact_square, args)
-            (a2 === nothing || b2 === nothing) && return nothing
-            return Int(sign(ss[1] * (a2 - b2)))
-        end
+        sq = map(_exact_square, args)
+        any(isnothing, sq) && return nothing
+        # the terms are exact when their squares have rational roots, as for `4^(1//2)`
+        roots = map(a2 -> _pow_const(a2, 1//2), sq)
+        all(r -> r isa _Exact, roots) &&
+            return Int(sign(sum(s * Rational{BigInt}(r) for (s, r) in zip(ss, roots))))
+        length(args) == 2 && return Int(sign(ss[1] * (sq[1] - sq[2])))
     elseif op === ^
         e = unwrap_const(unwrap(args[2]))
         e isa Real || return nothing

@@ -89,9 +89,6 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Taylor Series Test" begin include("taylor.jl") end
         @safetestset "Series Core Test" begin include("series_core.jl") end
         @safetestset "Series Expansion (_nseries) Test" begin include("series_nseries.jl") end
-        @safetestset "Nemo Series Test" begin
-            include("extensions/nemo_series.jl")
-        end
         @safetestset "Discontinuity registration test" begin include("discontinuities.jl") end
         @safetestset "ODE solver test" begin include("diffeqs.jl") end
         @safetestset "Laplace transform test" begin include("laplace.jl") end
