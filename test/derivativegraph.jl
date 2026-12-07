@@ -1,0 +1,768 @@
+using Symbolics
+using SymbolicUtils
+using Test
+using LinearAlgebra
+using Symbolics: value, unwrap, dstar_derivative, dstar_jacobian, jacobian
+
+# Standard derivative
+@variables x
+D = Differential(x)
+
+@test isequal(dstar_derivative(x, x), expand_derivatives(D(x)))
+@test isequal(dstar_derivative(2x, x), expand_derivatives(D(2x)))
+@test isequal(dstar_derivative(x^2, x), expand_derivatives(D(x^2)))
+@test isequal(expand(dstar_derivative(sin(cos(x)) * cos(cos(x)), x)), expand_derivatives(D(sin(cos(x)) * cos(cos(x)))))
+@test isequal(expand(dstar_derivative(cos(sin(exp(2x)) + cos(exp(2x))), x)), expand(expand_derivatives(D(cos(sin(exp(2x)) + cos(exp(2x)))))))
+@test isequal(expand(dstar_derivative(2sin(x^4 - x) + 3cos(2x), x)), expand(expand_derivatives(D(2sin(x^4 - x) + 3cos(2x)))))
+@test isequal(expand(dstar_derivative(2x * exp(x) + 2 * exp(x), x)), expand(expand_derivatives(D(2x * exp(x) + 2 * exp(x)))))
+
+# Standard Jacobian
+@variables x y z
+Dx = Differential(x)
+Dy = Differential(y)
+Dz = Differential(z)
+
+@test isequal(dstar_jacobian([x, y], [x, y]), jacobian([x, y], [x, y]))
+@test isequal(dstar_jacobian([x, y, z], [x, y, z]), jacobian([x, y, z], [x, y, z]))
+@test isequal(dstar_jacobian([x, y, z], [x]), jacobian([x, y, z], [x]))
+@test isequal(dstar_jacobian([x], [x, y, z]), jacobian([x], [x, y, z]))
+@test isequal(dstar_jacobian([x * y * z], [x, y, z]), jacobian([x * y * z], [x, y, z]))
+@test isequal(dstar_jacobian([x * y * z, x + y + z, sqrt(x^2 + y^2 + z^2)], [x, y, z]), jacobian([x * y * z, x + y + z, sqrt(x^2 + y^2 + z^2)], [x, y, z]))
+@test isequal(dstar_jacobian([(x^2 + y^2)^2, (x^2 + y^2)^2 * y], [x, y]), jacobian([(x^2 + y^2)^2, (x^2 + y^2)^2 * y], [x, y]))
+@test isequal(expand.(dstar_jacobian([(x^2 + y^2) * y, (x^2 + y^2) * x^2 + (x^2 + y^2) * y^2], [x, y])), expand.(jacobian([(x^2 + y^2) * y, (x^2 + y^2) * x^2 + (x^2 + y^2) * y^2], [x, y])))
+
+# Regression tests for parallel edges and edge splitting: factoring creates edges
+# that may share endpoints with existing edges and whose reachability extends
+# outside the factored subgraph; those outside paths must be preserved
+p = x + y
+q = x - y
+r = p * q
+s = p / q
+t = r + s
+u = r * s
+# dstar's factored form can group terms differently than jacobian's expanded
+# form (e.g. `(-x - y)` vs `(x + y)` factors that `expand` doesn't normalize the
+# same way), so these compare values numerically instead of structurally
+function dstar_jac_isapprox(roots, vars, subs)
+    dj = dstar_jacobian(roots, vars)
+    j = jacobian(roots, vars)
+    dvals = Symbolics.value.(substitute.(dj, (subs,); fold = Val(true)))
+    jvals = Symbolics.value.(substitute.(j, (subs,); fold = Val(true)))
+    return isapprox(Float64.(dvals), Float64.(jvals); rtol = 1.0e-8)
+end
+xysubs = Dict(x => 2.3, y => 0.7)
+@test dstar_jac_isapprox([t, u, t * u], [x, y], xysubs)
+@test dstar_jac_isapprox([t, u, t * u, t * u + u], [x, y], xysubs)
+u2 = x^2 + x
+@test isequal(expand.(dstar_jacobian([u2^2, u2 * x^2], [x])), expand.(jacobian([u2^2, u2 * x^2], [x])))
+@test isequal(expand.(dstar_jacobian([u2^2, u2 * x^2, u2 * x^2 + u2], [x])), expand.(jacobian([u2^2, u2 * x^2, u2 * x^2 + u2], [x])))
+# Duplicate arguments: partial derivatives for identical argument positions are
+# summed into a single edge
+@test isequal(dstar_derivative(atan(x, x), x), expand_derivatives(Differential(x)(atan(x, x))))
+@test isequal(dstar_derivative(x^x, x), expand_derivatives(Differential(x)(x^x)))
+@test isequal(dstar_derivative(x^x * y + atan(x, x), x), expand_derivatives(Differential(x)(x^x * y + atan(x, x))))
+
+# Edge case Jacobian
+@test isequal(dstar_jacobian([x], [x, x]), jacobian([x], [x, x]))
+@test isequal(dstar_jacobian([x, x], [x]), jacobian([x, x], [x]))
+@test isequal(dstar_jacobian([x, x], [x, x]), jacobian([x, x], [x, x]))
+
+# Duplicate roots and vars are deduplicated before graph construction
+@test dstar_jac_isapprox([t, u, t * u, t * u], [x, y], xysubs)
+@test isequal(expand.(dstar_jacobian([u2^2, u2 * x^2, u2^2], [x])), expand.(jacobian([u2^2, u2 * x^2, u2^2], [x])))
+@test isequal(expand.(dstar_jacobian([t, u], [x, y, x])), expand.(jacobian([t, u], [x, y, x])))
+@test dstar_jac_isapprox([t, u, t * u], [x, y, y, x], xysubs)
+
+# Unregistered functions throw `DerivativeNotDefinedError` instead of asserting
+unregistered_fn(a) = a
+@register_symbolic unregistered_fn(a)
+@test_throws Symbolics.DerivativeNotDefinedError dstar_derivative(unregistered_fn(x), x)
+
+# Cases mirrored from test/diff.jl that exercise paths not covered above
+@testset "diff.jl parity" begin
+    @variables t σ ρ β alpha delta x1 x2 x3 b
+    @test isequal(
+        expand.(dstar_jacobian([σ * (y - x), x * (ρ - z) - y, x * y - β * z], [x, y, z])),
+        expand.(jacobian([σ * (y - x), x * (ρ - z) - y, x * y - β * z], [x, y, z]))
+    )
+    # registered scalar functions
+    for ex in [
+            csch(t), hypot(x, y), Symbolics.ssqrt(1 + x^2), Symbolics.scbrt(1 + x^2),
+            Symbolics.slog(1 + x^2), acos(x), abs2(x), x^(alpha - 1),
+        ]
+        var = only(intersect(Symbolics.get_variables(ex), Symbolics.unwrap.([t, x])))
+        @test isequal(
+            expand(Symbolics.unwrap(dstar_derivative(ex, var))),
+            expand(expand_derivatives(Differential(var)(ex)))
+        )
+    end
+    # issue #252: symbolic exponent inside a larger expression
+    tmp = β * (alpha * exp(x1) * x2^(alpha - 1) + 1 - delta) / x3
+    @test isequal(expand.(dstar_jacobian([tmp], [x1, x2])), expand.(jacobian([tmp], [x1, x2])))
+    # literal constants as roots differentiate to zero rows
+    @test isequal(dstar_jacobian([t, x, 42], [t, x]), jacobian([t, x, 42], [t, x]))
+    # `ifelse` with a non-comparison condition function (diff.jl)
+    @test isequal(
+        dstar_derivative(ifelse(signbit(b), b^2, sqrt(b)), b),
+        Symbolics.derivative(ifelse(signbit(b), b^2, sqrt(b)), b)
+    )
+    # unregistered function nested inside a registered one still throws
+    unreg_inner(a) = a
+    @register_symbolic unreg_inner(a)
+    @test_throws Symbolics.DerivativeNotDefinedError dstar_derivative(hypot(x, unreg_inner(x)), x)
+    # distinct elements of an array variable are independent
+    @variables xv[1:3]
+    xvc = collect(xv)
+    @test isequal(dstar_jacobian([xvc[1]], xvc[2:3]), jacobian([xvc[1]], xvc[2:3]))
+    # eager array operations scalarize before graph construction
+    @variables yv[1:3]
+    yvc = collect(yv)
+    @test isequal(
+        dstar_jacobian([LinearAlgebra.dot(yvc, xvc)], xvc),
+        jacobian([LinearAlgebra.dot(yvc, xvc)], xvc)
+    )
+    @test isequal(dstar_jacobian([xvc' * xvc], xvc), jacobian([xvc' * xvc], xvc))
+    @test isequal(
+        dstar_jacobian([sum(xvc), prod(xvc)], xvc),
+        jacobian([sum(xvc), prod(xvc)], xvc)
+    )
+    # `norm`/`dot` on unscalarized array variables expand eagerly, matching
+    # `executediff` (diff.jl "Derivative of norm"/"dot" testsets)
+    @variables yarr[1:3] aarr[1:3]
+    yarr_c, aarr_c = collect(yarr), collect(aarr)
+    @test isequal(dstar_jacobian([norm(xv)], xvc), jacobian([norm(xv)], xvc))
+    @test isequal(dstar_jacobian([norm(xv)^2], xvc), jacobian([norm(xv)^2], xvc))
+    @test isequal(dstar_jacobian([dot(yarr, xv)], xvc), jacobian([dot(yarr, xv)], xvc))
+    # lazy array reductions are scalarized during graph construction
+    @test isequal(
+        dstar_derivative(sum(abs2, xv .- aarr), xvc[1]),
+        Symbolics.derivative(sum(abs2, xv .- aarr), xvc[1])
+    )
+    @test isequal(dstar_jacobian([sum(xv)], xvc), jacobian([sum(xv)], xvc))
+    @test isequal(
+        dstar_jacobian([sum(abs2, xv .- aarr)], xvc),
+        jacobian([sum(abs2, xv .- aarr)], xvc)
+    )
+    # scalarizing also handles reductions nested inside scalar expressions,
+    # which `jacobian` rejects (issue #1990) — intentional extra capability
+    obj = sum(abs2, xv .- aarr) + (x - 1)^2
+    @test isequal(
+        dstar_jacobian([obj], [xvc; x]),
+        Symbolics.jacobian([Symbolics.scalarize(obj)], [xvc; x])
+    )
+    # `getindex` of a registered array function (diff.jl "Derivatives of
+    # indexed array expressions") — the node's children are the call's args
+    # and the partial is the registered array derivative indexed at the element
+    @register_array_symbolic dg_foo(x, y) begin
+        size = (2,)
+        eltype = Real
+        ndims = 1
+    end
+    @register_array_symbolic dg_dfoo1(x, y) begin
+        size = (2,)
+        eltype = Real
+        ndims = 1
+    end
+    @register_array_symbolic dg_dfoo2(x, y) begin
+        size = (2,)
+        eltype = Real
+        ndims = 1
+    end
+    @register_derivative dg_foo(x, y) 1 dg_dfoo1(x, y)
+    @register_derivative dg_foo(x, y) 2 dg_dfoo2(x, y)
+    aex = dg_foo(x + 2y, y)
+    @test isequal(dstar_derivative(aex[1], x), Symbolics.derivative(aex[1], x))
+    @test isequal(dstar_derivative(aex[1], y), Symbolics.derivative(aex[1], y))
+    @test isequal(
+        dstar_derivative(aex[2] + aex[1]^2 * y, x),
+        Symbolics.derivative(aex[2] + aex[1]^2 * y, x)
+    )
+    @test isequal(
+        dstar_jacobian(aex[1:2], [x, y]), Symbolics.jacobian(aex[1:2], [x, y])
+    )
+    # only literal integer indices select an element of the registered partial
+    @variables dg_i::Integer
+    for idx in (1:2, dg_i)
+        @test_throws Symbolics.DerivativeNotDefinedError dstar_derivative(unwrap(aex[idx]), x)
+    end
+    # `Operator` applications act as fresh variables and differentiate to
+    # zero, matching `executediff` (diff.jl "non-Differential operators")
+    struct DGOp <: SymbolicUtils.Operator end
+    op_ex = Symbolics.STerm(DGOp(), [x]; type = Real, shape = UnitRange{Int}[])
+    @test isequal(dstar_derivative(op_ex, x), Symbolics.derivative(op_ex, x))
+    @test isequal(
+        dstar_derivative(op_ex * x + sin(op_ex), x),
+        Symbolics.derivative(op_ex * x + sin(op_ex), x)
+    )
+    # nested `Differential` terms are `Operator` applications too
+    @test isequal(
+        dstar_derivative(Differential(y)(x), x),
+        Symbolics.derivative(Differential(y)(x), x)
+    )
+    @test isequal(
+        dstar_derivative(t * Differential(y)(x) + x^2, x),
+        Symbolics.derivative(t * Differential(y)(x) + x^2, x)
+    )
+end
+
+# Called symbolic functions / dependent variables: partials are symbolic
+# `Differential(arg_i)(expr)` edge values, reproducing `chain_diff`
+@testset "depvars" begin
+    @variables t x y x(t) y(t) z(t) u(..) w(..)
+    @test isequal(dstar_derivative(x, t), Symbolics.derivative(x, t))
+    @test isequal(dstar_derivative(sin(x), t), Symbolics.derivative(sin(x), t))
+    @test isequal(dstar_derivative(u(x), t), Symbolics.derivative(u(x), t))
+    @test isequal(dstar_derivative(w(x, y), x), Symbolics.derivative(w(x, y), x))
+    @test isequal(dstar_derivative(w(x, y), t), Symbolics.derivative(w(x, y), t))
+    @test isequal(dstar_derivative(w(x, x), x), Symbolics.derivative(w(x, x), x))
+    # `D_x(w(x, x))` covers both positions; `derivative` counts it once each
+    @test isequal(dstar_derivative(w(x, x), t), Differential(x)(w(x, x)) * Differential(t)(x))
+    # diff.jl chain-rule testset: Dt(f(y(t))) = Dt(y) * Dy(f) — nested calls
+    # need a separately-declared callable since `x` is bound to the `x(t)` term
+    @variables f(..)
+    @test isequal(dstar_derivative(f(y), t), expand_derivatives(Differential(t)(f(y))))
+    @test isequal(dstar_derivative(f(y, z), t), expand_derivatives(Differential(t)(f(y, z))))
+    # a depvar in the varset has dual role: leaf for its own column, but still
+    # expands through its call arguments for other columns — `d(x(t))/dt`
+    # stays `xˍt` even when `x(t)` is itself a differentiated variable
+    @test isequal(dstar_jacobian([x], [x, t]), jacobian([x], [x, t]))
+    @test isequal(
+        dstar_jacobian([w(x, y)], [x, t]),
+        [Symbolics.derivative(w(x, y), x) Symbolics.derivative(w(x, y), t)]
+    )
+    # a composed expression differentiates through every depvar consistently
+    # with `derivative` (ordinary `jacobian` under-reports nested depvars —
+    # `jacobian([w(x,y)],[t])` returns 0 where `derivative` expands, a
+    # `search_variables` pre-filter artifact)
+    expr = sin(x) * w(x, y) + z^2
+    vars = [x, t, z]
+    expected = [Symbolics.derivative(expr, v) for v in vars]'
+    @test isequal(expand.(dstar_jacobian([expr], vars)), expand.(expected))
+end
+
+# `Differential` terms: `expand_derivatives`-resolvable ones populate their
+# expansion's subgraph; residuals (differentials of opaque called functions)
+# get edges to the inner expr's children with `executediff`-computed partials
+@testset "differentials" begin
+    @variables t x y x(t) y(t) z(t) u(..) w(..)
+    D = Differential
+    # resolvable differentials expand during construction
+    @test isequal(
+        dstar_derivative(sin(D(y)(x^2 + y)), x),
+        expand_derivatives(D(x)(sin(D(y)(x^2 + y))))
+    )
+    @test isequal(dstar_derivative(D(y)(x^2 + y), t), 0)
+    @test isequal(dstar_derivative(D(y)(x), x), Symbolics.derivative(D(y)(x), x))
+    @test isequal(
+        dstar_derivative(t * D(y)(x) + x^2, x),
+        Symbolics.derivative(t * D(y)(x) + x^2, x)
+    )
+    # residual differentials of called functions
+    @test isequal(
+        dstar_derivative(D(y)(u(x, y)), x),
+        expand_derivatives(D(x)(D(y)(u(x, y))))
+    )
+    @test isequal(
+        dstar_derivative(D(y)(u(x, y)), y),
+        expand_derivatives(D(y)(D(y)(u(x, y))))
+    )
+    @test isequal(dstar_derivative(D(y)(u(x, y)), z), 0)
+    # differentiation through a residual is exact up to partial-derivative
+    # ordering: `D_x(D_y(u))` vs ordinary's commuted `D_y(D_x(u))` — same value,
+    # different term order (`isequal` is structural)
+    @test isequal(
+        dstar_derivative(D(y)(u(x, y)), t),
+        D(x)(D(y)(u(x, y))) * expand_derivatives(D(t)(x)) +
+            D(y)(D(y)(u(x, y))) * expand_derivatives(D(t)(y))
+    )
+    @test isequal(
+        dstar_derivative(sin(D(y)(u(x, y))), t),
+        cos(D(y)(u(x, y))) * dstar_derivative(D(y)(u(x, y)), t)
+    )
+    # nested differentials: same-iv produces higher-order terms, cross-iv nests
+    # residual-on-residual, both matching the ordinary path term-for-term
+    @test isequal(
+        dstar_derivative(D(x)(D(x)(u(x))), t),
+        expand_derivatives(D(t)(D(x)(D(x)(u(x)))))
+    )
+    @test isequal(
+        dstar_derivative(D(x)(D(y)(u(x, y))), x),
+        expand_derivatives(D(x)(D(x)(D(y)(u(x, y)))))
+    )
+    @test isequal(
+        dstar_derivative(D(x)(D(y)(u(x, y))), y),
+        expand_derivatives(D(y)(D(x)(D(y)(u(x, y)))))
+    )
+    # diff.jl: the derivative of an expression built from differential terms
+    # itself produces nested differentials
+    @variables b(t)
+    Dt = Differential(t)
+    expr = b - Dt(b)^2 * Dt(Dt(b))
+    @test isequal(dstar_derivative(expr, t), expand_derivatives(Dt(expr)))
+    @test isequal(dstar_derivative(Dt(Dt(t)), t), expand_derivatives(Dt(Dt(Dt(t)))))
+    # nested differentials inside a larger expression
+    @test isequal(
+        dstar_derivative(sin(D(x)(D(y)(u(x, y)))), t),
+        cos(D(x)(D(y)(u(x, y)))) * dstar_derivative(D(x)(D(y)(u(x, y))), t)
+    )
+    # differentials as call arguments: `w` depends on `x` both directly and
+    # through `D_y(u)`, so the chain rule has both terms — `derivative` drops
+    # the mediated term for direct depvar args (an occurrence-detection quirk;
+    # its `t`-derivative keeps the term), D* keeps the complete sum
+    dxy = D(x)(D(y)(u(x, y)))
+    @test isequal(
+        dstar_derivative(w(x, D(y)(u(x, y))), x),
+        D(x)(w(x, D(y)(u(x, y)))) + dxy * D(D(y)(u(x, y)))(w(x, D(y)(u(x, y))))
+    )
+    # a `Differential` term used as a variable still expands through its inner
+    # expression for other columns
+    @test isequal(
+        dstar_jacobian([D(y)(u(x, y))], [D(y)(u(x, y)), x]),
+        [1 expand_derivatives(D(x)(D(y)(u(x, y))))]
+    )
+end
+
+# `Integral` terms: the derivative is not a local per-argument partial (the
+# Leibniz rule differentiates bounds and wraps the integrand's derivative in a
+# new `Integral`), so the node gets shortcut edges to each var leaf carrying
+# the whole `executediff` partial — the same oracle `derivative` uses
+@testset "integrals" begin
+    using Symbolics: Integral
+    using DomainSets: ClosedInterval
+    @variables t x a b y z u(..) v(..)
+    I = Integral(x in ClosedInterval(a, b))
+    # bound variables differentiate via the fundamental theorem; the
+    # integration variable is bound and differentiates to zero; unrelated
+    # variables stay zero
+    @test isequal(dstar_derivative(I(x^2), a), Symbolics.derivative(I(x^2), a))
+    @test isequal(dstar_derivative(I(x^2), b), Symbolics.derivative(I(x^2), b))
+    @test isequal(dstar_derivative(I(x^2), x), Symbolics.derivative(I(x^2), x))
+    @test isequal(dstar_derivative(I(x^2), z), Symbolics.derivative(I(x^2), z))
+    # free variables inside the integrand differentiate inside the integral
+    @test isequal(dstar_derivative(I(x^2 + y), y), Symbolics.derivative(I(x^2 + y), y))
+    @test isequal(dstar_derivative(I(x^2 + y), a), Symbolics.derivative(I(x^2 + y), a))
+    # composition through the integral node
+    @test isequal(dstar_derivative(sin(I(x^2)), a), Symbolics.derivative(sin(I(x^2)), a))
+    @test isequal(dstar_derivative(sin(I(x^2 + y)), y), Symbolics.derivative(sin(I(x^2 + y)), y))
+    # symbolic bound expressions
+    I2 = Integral(x in ClosedInterval(1, v(z)))
+    @test isequal(dstar_derivative(I2(x^2), z), Symbolics.derivative(I2(x^2), z))
+    # depvar inside the integrand: the atom column and the mediated column
+    # both match `derivative` — the mediated term comes solely from the
+    # `n -> t` shortcut edge's `executediff` total, never re-added by a chain
+    @test isequal(dstar_derivative(I(u(t)^2), u(t)), Symbolics.derivative(I(u(t)^2), u(t)))
+    @test isequal(dstar_derivative(I(u(t)^2), t), Symbolics.derivative(I(u(t)^2), t))
+    # an integral in `vars` keeps the leaf column while still differentiating
+    # for other variables
+    @test isequal(
+        dstar_jacobian([I(x^2)], Symbolics.unwrap.([I(x^2), a])),
+        [1 Symbolics.derivative(I(x^2), a)]
+    )
+    # shared integral terms across roots — `jacobian`'s `search_variables`
+    # pre-filter misses bound dependence, so compare against `derivative`
+    expected = [Symbolics.derivative(e, v) for e in [I(x^2) * x, I(x^2)^2], v in [a, y]]
+    @test isequal(dstar_jacobian([I(x^2) * x, I(x^2)^2], [a, y]), expected)
+end
+
+# `ifelse`: conditions are treated as piecewise-constant (matching
+# `expand_derivatives`) and excluded from the derivative graph; branch partials
+# become `ifelse(c, 1, 0)`/`ifelse(c, 0, 1)` edge values. `simplify` does not
+# distribute scalars into branches, so compare numerically via `toexpr`/`eval`.
+eval_subs(ex, subs) = eval(Symbolics.toexpr(substitute(Symbolics.unwrap(ex), subs; fold = Val(true))))
+@testset "ifelse" begin
+    exprs = [
+        ifelse(x > 0, x^2, y),
+        ifelse(x > 0, x^2, x^3),                  # both branches have nonzero derivatives
+        ifelse(x^2 > 1, x^2, y),                  # subexpr shared between condition and branches
+        ifelse(x > 0, ifelse(x > 1, x^2, x), y),  # nested
+        ifelse(x > 0, ifelse(y > 0, x^2, y), x),  # nested, distinct conditions per path
+        ifelse(x > 0, x^-1, y),                   # branch derivative Inf at boundary
+        ifelse(x > 0, 1 / x, 1 / y),              # Div edge values under the guard
+        y / ifelse(x > 0, x, 1),                  # ifelse node in a denominator
+        ifelse(x > 0, x^2, y) * ifelse(x > 1, x, x),  # product: guard * non-guard ifelse value
+        ifelse(x > 0, x^2, y) + ifelse(y > 0, y^2, x),  # distinct conditions must not merge
+        ifelse(ifelse(x > 0, y > 0, x < 0), x^2, y),    # ifelse inside a condition stays opaque
+        Symbolics.ifelse_eager(x > 0, x^2, x^3),
+        Symbolics.ifelse_branching(x > 0, x^2, y),
+        max(x, y),                                # ifelse inside an edge value
+    ]
+    for ex in exprs
+        dj = dstar_jacobian([ex], [x, y])
+        j = jacobian([ex], [x, y])
+        for subs in (
+                Dict(x => -1.5, y => 0.7), Dict(x => 2.3, y => -0.2),
+                Dict(x => 0.0, y => 0.7),
+            )
+            @test isapprox(eval_subs.(dj, (subs,)), eval_subs.(j, (subs,)))
+        end
+    end
+    # the condition must stay a genuine select: with a branch whose derivative
+    # is Inf at the boundary, the guard multiplying the path product would
+    # poison the result (`0*Inf` = NaN where the select gives 0)
+    # the branch guards are local to D*; `ifelse` has no registered public rule
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching), i in 2:3
+        term = Symbolics.unwrap(op(x > 0, x, y))
+        @test Symbolics.derivative_idx(term, i) === nothing
+    end
+    d = dstar_derivative(ifelse(x > 0, x^-1, y), x)
+    @test isequal(d, ifelse(x > 0, -1 / x^2, 0))
+    @test eval_subs(d, Dict(x => 0.0, y => 0.7)) == 0
+    # complementary selects on the same condition merge into one, matching
+    # `expand_derivatives`' `ifelse(c, Da, Db)` form exactly
+    @test isequal(
+        dstar_derivative(ifelse(x > 0, x^2, x^3), x),
+        expand_derivatives(Differential(x)(ifelse(x > 0, x^2, x^3)))
+    )
+    @test isequal(dstar_derivative(ifelse(x > 0, x^2, x^3), x), ifelse(x > 0, 2x, 3x^2))
+    # derivative w.r.t. a var reached through only one branch keeps the guard
+    # on that branch's side
+    @test isequal(dstar_derivative(ifelse(x > 0, x^2, y), y), ifelse(x > 0, 0, 1))
+    @test isequal(
+        dstar_derivative(y / ifelse(x > 0, x, 1), x),
+        ifelse(x > 0, -y / ifelse(x > 0, x, 1)^2, 0)
+    )
+    # the `ifelse` variant is preserved through the fold
+    @test isequal(
+        dstar_derivative(Symbolics.ifelse_branching(x > 0, x^-1, y), x),
+        Symbolics.ifelse_branching(x > 0, -1 / x^2, 0)
+    )
+    @test isequal(
+        dstar_derivative(Symbolics.ifelse_eager(x > 0, x^2, x^3), x),
+        Symbolics.ifelse_eager(x > 0, 2x, 3x^2)
+    )
+    # `ifelse_branching` lowers to real control flow, so a dead-zone DomainError
+    # in the untaken branch must never execute — this fails if the guard were
+    # left as a product factor evaluating `sqrt(-1.5)` unconditionally
+    f_sqrt = eval(
+        Symbolics.build_function(
+            dstar_derivative(Symbolics.ifelse_branching(x > 0, sqrt(x), y), x), x, y
+        )
+    )
+    @test f_sqrt(-1.5, 0.7) == 0
+    @test f_sqrt(4.0, 0.7) == 0.25
+    # a variable occurring only in the condition has zero derivative
+    @test isequal(only(dstar_jacobian([ifelse(z > 0, x, y)], [z])), 0)
+    # distinct Add keys can fold to the same select term: coefficients must
+    # accumulate rather than overwrite (2 + 3 = 5, not 3)
+    @test isequal(
+        Symbolics._fold_ifelse_guards(
+            unwrap(2ifelse(x > 0, y, 0) + 3y * ifelse(x > 0, 1, 0))
+        ),
+        5ifelse(x > 0, y, 0)
+    )
+end
+
+domainlog(t) = t > 0 ? log(t) : throw(DomainError(t))
+@register_symbolic domainlog(t)
+
+@testset "lazy scalar branch derivatives" begin
+    b = Symbolics.ifelse_branching
+    c = x > 0
+    nested = b(c, b(c, sqrt(x), 2), 3)
+    product = b(c, sqrt(x), 2) * b(c, sqrt(x), 3)
+    f(expr, diff) = Symbolics.build_function(diff(expr, x), x; expression = Val(false))
+    jac_entry(expr, var) = only(dstar_jacobian([expr], [var]))
+    points = [-1.0, 0.0, 4.0]
+
+    @test f(nested, dstar_derivative).(points) == [0.0, 0.0, 0.25]
+    @test f(product, dstar_derivative).(points) == [0.0, 0.0, 1.0]
+    @test f(nested, jac_entry).(points) == [0.0, 0.0, 0.25]
+    @test f(product, jac_entry).(points) == [0.0, 0.0, 1.0]
+
+    g = domainlog(x) > 0
+    guarded_sum = b(x > 0, b(g, 0, x), 0) + b(x > 1, b(g, 0, 2x), 0)
+    shared = b(g, x, 2x)
+    guarded_shared = b(x > 0, b(x > 1, shared, 0), b(x > 2, shared, 0))
+    for diff in (dstar_derivative, jac_entry)
+        @test f(guarded_sum, diff).((-1.0, 0.5, 2.0)) == (0, 1, 0)
+        @test f(guarded_shared, diff).((-1.0, 0.5, 2.0)) == (0, 0, 1)
+    end
+end
+
+@testset "shared conditional continuations" begin
+    @variables x z
+    count_conditionals(ex) = ex isa Expr ? (ex.head === :if) + sum(count_conditionals, ex.args; init = 0) : 0
+    for n in (5, 10)
+        root = foldl(1:n; init = x) do continuation, i
+            Symbolics.ifelse_branching(z > i, 2continuation, 3continuation)
+        end
+        for sensitivity in (dstar_derivative(root, x), only(dstar_jacobian([root], [x])))
+            code = build_function(sensitivity, z; expression = Val{true})
+            @test count_conditionals(code) == n
+            slope = build_function(sensitivity, z; expression = Val{false})
+            @test slope.(1:(n + 1)) == [2^k * 3^(n - k) for k in 0:n]
+        end
+    end
+end
+
+# Array symbolics
+@variables z[1:3]
+@test isequal(dstar_jacobian(z, z), jacobian(z, z))
+@test isequal(dstar_jacobian(2z, z), jacobian(2z, z))
+
+include(joinpath(@__DIR__, "..", "benchmark", "spherical_harmonics.jl"))
+
+@testset "spherical harmonics fixture" begin
+    @variables hx hy hz
+    Y = spherical_harmonics(4, hx, hy, hz)
+    at = Dict(hx => 0.3, hy => 0.5, hz => 0.7)
+    value_at(ex) = Float64(Symbolics.value(substitute(ex, at; fold = Val(true))))
+    index(l, m) = l^2 + l + m + 1
+    @test value_at(Y[index(1, 0)]) ≈ sqrt(3 / (4π)) * 0.7
+    @test value_at(Y[index(1, -1)]) ≈ -sqrt(3 / (4π)) * 0.3
+    @test value_at(Y[index(1, 1)]) ≈ -sqrt(3 / (4π)) * 0.5
+    @test value_at(Y[index(3, -2)]) ≈ sqrt(105 / π) / 2 * 0.3 * 0.5 * 0.7
+end
+
+@variables sx sy sz
+sh_vars = [sx, sy, sz]
+
+# max_l=4 -> 16 expressions
+sh4 = Num.(spherical_harmonics(4, sx, sy, sz))
+@test isequal(dstar_jacobian(sh4, sh_vars), jacobian(sh4, sh_vars))
+
+# max_l=5 -> 25 expressions
+# (more dominator/postdominator sharing than max_l=4 exercises).
+sh5 = Num.(spherical_harmonics(5, sx, sy, sz))
+@test isequal(expand.(dstar_jacobian(sh5, sh_vars)), expand.(jacobian(sh5, sh_vars)))
+
+sh13 = Num.(spherical_harmonics(13, sx, sy, sz))
+# large enough that dstar_jacobian and jacobian accumulate floating point errors, so sub in vars and use isapprox
+let
+    dj = dstar_jacobian(sh13, sh_vars)
+    j = jacobian(sh13, sh_vars)
+    subs = Dict(sx => 0.3, sy => 0.5, sz => 0.7)
+    dvals = Symbolics.value.(substitute.(dj, (subs,)))
+    jvals = Symbolics.value.(substitute.(j, (subs,)))
+    @test isapprox(Float64.(dvals), Float64.(jvals); rtol = 1.0e-8)
+end
+
+# Random-DAG fuzzing against `jacobian` in exact rational arithmetic. Divisors
+# are `1 + b^2`, so every case is finite.
+@testset "fuzz" begin
+    using Random
+    Random.seed!(7)
+    @variables fx fy fz
+    fsubs = Dict(fx => big(23) // 10, fy => big(7) // 10, fz => big(11) // 10)
+    exact(m) = Symbolics.value.(substitute.(m, (fsubs,); fold = Val(true)))
+
+    function rand_expr(depth, pool)
+        depth <= 0 && return rand(vcat([fx, fy, fz], pool))
+        a = rand_expr(depth - 1, pool)
+        b = rand_expr(depth - 1, pool)
+        rand() < 0.3 && (b = a) # duplicate arguments exercise identical-child edges
+        op = rand([+, -, *, /])
+        op === (/) ? a / (1 + b^2) : op(a, b)
+    end
+
+    for _ in 1:50
+        pool = [rand_expr(rand(1:2), Num[]) for _ in 1:rand(1:3)]
+        roots = [rand_expr(rand(2:4), pool) for _ in 1:rand(1:3)]
+        rand() < 0.4 && length(roots) > 1 && push!(roots, rand(roots))
+        vars = [fx, fy, fz]
+        rand() < 0.3 && (vars = [vars; rand(vars)])
+
+        jvals = exact(jacobian(roots, vars))
+        dvals = exact(dstar_jacobian(roots, vars))
+        @test all(v -> v isa Union{Integer, Rational} && isfinite(v), dvals)
+        @test dvals == jvals
+    end
+end
+
+# An earlier factoring can leave a path segment of a later subgraph carrying only
+# some of its (root, var) pairs
+@testset "partially covered subgraphs" begin
+    @variables x y z
+    at = Dict(x => big(23) // 10, y => big(7) // 10, z => big(11) // 10)
+    exact(m) = Symbolics.value.(substitute.(m, (at,); fold = Val(true)))
+    p = x + z
+    q = 2x + z
+    r = x * y + x * z + z
+    for roots in ([q * p * (q * p + p * y * z)], [r * x * z + y * x, r * x * z])
+        @test exact(dstar_jacobian(roots, [x, y, z])) == exact(jacobian(roots, [x, y, z]))
+    end
+end
+
+@testset "numeric literal roots" begin
+    @variables x
+    for vars in ([x], [Symbolics.unwrap(x)])
+        J = dstar_jacobian(Any[0.25, x, x^2], vars)
+        @test isequal(Symbolics.unwrap.(J), Symbolics.unwrap.(Num[0; 1; 2x;;]))
+    end
+    @test isequal(dstar_derivative(3, x), Num(0))
+end
+
+@testset "roots that share a graph vertex" begin
+    @variables x y z v[1:2]
+    u = x^2 + y^2
+    t = (u^2 + u * y) * (u^2 + y)
+    d = Differential(z)(z * t)
+    reduction = sum(abs2, u .* v .+ y)
+    scalar = Num(Symbolics.scalarize(reduction))
+    at = Dict(x => 1, y => 1, v[1] => 1, v[2] => 2)
+    for (a, b, expected) in ((d, t, [98 114]), (reduction, scalar, [52 68]))
+        @test !isequal(a, b)
+        for roots in ([a, b], [b, a], [a], [b])
+            J = dstar_jacobian(roots, [x, y])
+            actual = value.(substitute.(J, (at,); fold = Val(true)))
+            @test actual == repeat(expected, length(roots), 1)
+        end
+    end
+end
+
+cubic(t) = t^3
+@register_symbolic cubic(t)
+
+@testset "Differentials in conditional guards" begin
+    @variables x y f(..)
+    e = Differential(x)(x^2)
+    opaque = Differential(x)(f(x))
+    unknown = Differential(x)(unregistered_fn(x^2))
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        r = op(e > 0, y, 2y)
+        sensitivities = (
+            dstar_derivative(r, y),
+            dstar_jacobian([r], [x, y])[1, 2],
+            dstar_jacobian([r, e], [x, y])[1, 2],
+            dstar_jacobian([e, r], [x, y])[2, 2],
+        )
+        for sensitivity in sensitivities
+            f_y = build_function(sensitivity, x; expression = Val{false})
+            @test f_y(3) == 1
+            @test f_y(-2) == 2
+        end
+
+        target = e^2
+        @test isequal(dstar_derivative(op(target > 1, target, 0), target), op(target > 1, 1, 0))
+        @test isequal(dstar_derivative(op(e + opaque > 0, y, 0), y), op(2x + opaque > 0, 1, 0))
+        @test isequal(dstar_derivative(op(unknown > 0, y, 0), y), op(unknown > 0, 1, 0))
+    end
+
+    D = Differential(x)
+    p = D(cubic(x))
+    for (e, expected) in (
+            (D(x^2 + cubic(x)), (1, 1, 2)),
+            (D(x^2 * cubic(x)), (1, 1, 1)),
+            (D(cubic(x) / x^2), (1, 1, 1)),
+        )
+        r = Symbolics.ifelse_branching(e > 0, y, 2y)
+        for sensitivity in (
+                dstar_derivative(r, y),
+                only(dstar_jacobian([r], [y])),
+                dstar_jacobian([r, e], [y])[1, 1],
+                dstar_jacobian([e, r], [y])[2, 1],
+            )
+            f_y = build_function(sensitivity, x, p; expression = Val{false})
+            @test map(args -> f_y(args...), ((3, 27), (-1, 3), (-0.25, 0.1875))) == expected
+        end
+    end
+end
+
+@testset "Differentials of compound coordinates" begin
+    @variables x y z
+    D = Differential(x + y)
+    e = D(x + y)
+    for (root, expected) in ((z * e, 1), (Symbolics.ifelse_branching(e > 0, z, 2z), 1), (z * (D^2)(x + y), 0))
+        for sensitivity in (
+                dstar_derivative(root, z),
+                only(dstar_jacobian([root], [z])),
+                dstar_jacobian([root, e], [z])[1, 1],
+                dstar_jacobian([e, root], [z])[2, 1],
+            )
+            @test build_function(sensitivity, x, y; expression = Val{false})(3, 4) == expected
+        end
+    end
+end
+
+@testset "formal partials of opaque calls" begin
+    @variables x f(..)
+    e = Differential(x)(x^2)
+    p = Differential(e)(f(e))
+    partial = dstar_derivative(f(e), e)
+    @test isequal(partial, p)
+    @test build_function(partial, p; expression = Val{false})(6) == 6
+    for s in (dstar_derivative(f(e), x), dstar_jacobian([f(e), e], [e, x])[1, 2])
+        @test isequal(s, 2p)
+        @test build_function(s, p, x; expression = Val{false})(6, 3) == 12
+    end
+
+    @variables z
+    p = Differential(e)(cubic(e))
+    product = Differential(e)(e^2 * cubic(e))
+    s = dstar_derivative(z * product, z)
+    @test build_function(s, x, p; expression = Val{false})(3, 108) == 6480
+end
+
+@testset "requested expressions that expand" begin
+    @variables x y v[1:2] a f(..)
+    n = norm(v)
+    vc = collect(v)
+    grad = [Symbolics.derivative(n, vi) for vi in vc]
+    J = dstar_jacobian([n, n^2], [n; vc[1]; vc[2]])
+    @test isequal(J[:, 1], [Num(1), 2n])
+    @test isequal(J[1, 2:3], grad)
+    @test isequal(J[2, 2:3], 2n .* grad)
+    @test isequal(dstar_derivative(n, n), Num(1))
+    @test isequal(dstar_derivative(n^2, n), 2n)
+
+    e = Differential(x)(x^2)
+    J = dstar_jacobian([e, e^2], [e, x])
+    @test isequal(J[:, 1], [Num(1), 2Num(e)])
+    @test isequal(J[:, 2], [Num(2), 8x])
+    @test build_function(J[2, 2], x; expression = Val{false})(3) == 24
+    @test build_function(dstar_derivative(e^2, x), x; expression = Val{false})(3) == 24
+    @test isequal(dstar_derivative(sin(e^2), e^2), cos(e^2))
+
+    opaque = Differential(x)(f(x))
+    @test isequal(dstar_derivative(y * (Differential(x)(x) + opaque), y), 1 + opaque)
+
+    s = sum(abs2, v .- a)
+    J = dstar_jacobian([s^2], [s, a])
+    @test isequal(J[1, 1], 2Num(s))
+    at = Dict(vc[1] => 2, vc[2] => 3, a => 5)
+    value_at(ex) = Symbolics.value(substitute(Symbolics.scalarize(ex), at; fold = Val(true)))
+    @test value_at(J[1, 2]) == value_at(Symbolics.derivative(s^2, a))
+end
+
+struct DGScaledSquare
+    a::Float64
+end
+(s::DGScaledSquare)(x) = s.a * x^2
+dg_dscaledsquare(s::DGScaledSquare, x) = 2 * s.a * x
+@register_symbolic dg_dscaledsquare(s::DGScaledSquare, x)
+@register_derivative (s::Symbolics.SymbolicCallable{<:DGScaledSquare})(x) 1 dg_dscaledsquare(s.f, x)
+
+struct DGProduct end
+(::DGProduct)(x, y) = x * y
+dg_dproduct1(s::DGProduct, x, y) = y
+dg_dproduct2(s::DGProduct, x, y) = x
+@register_symbolic dg_dproduct1(s::DGProduct, x, y)
+@register_symbolic dg_dproduct2(s::DGProduct, x, y)
+@register_derivative (s::Symbolics.SymbolicCallable{<:DGProduct})(x, y) 1 dg_dproduct1(s.f, x, y)
+@register_derivative (s::Symbolics.SymbolicCallable{<:DGProduct})(x, y) 2 dg_dproduct2(s.f, x, y)
+
+@testset "called symbolic functions" begin
+    @variables x (f::DGScaledSquare)(..) (g::DGProduct)(..) h(..)
+    fs, gs = Symbolics.unwrap(f), Symbolics.unwrap(g)
+
+    df = build_function(dstar_derivative(f(x), x), fs, x; expression = Val{false})
+    @test df(DGScaledSquare(3.0), 2.0) == 12.0
+
+    dg = dstar_derivative(g(x, x), x)
+    @test isequal(dg, dg_dproduct1(gs, x, x) + dg_dproduct2(gs, x, x))
+    @test build_function(dg, gs, x; expression = Val{false})(DGProduct(), 3.0) == 6.0
+
+    u = x^2
+    expected = 2x * Differential(u)(h(u, u))
+    @test isequal(dstar_derivative(h(u, u), x), expected)
+    @test isequal(dstar_jacobian([h(u, u)], [x, u])[1, 1], expected)
+end
+
+@testset "mask subset" begin
+    for n in (0, 1, 64, 65)
+        a = BitVector(isodd.(1:n))
+        for b in (trues(n), falses(n), copy(a), .!a, BitVector((1:n) .!= n))
+            @test Symbolics._mask_subset(a, b) == all(b[a])
+        end
+    end
+end

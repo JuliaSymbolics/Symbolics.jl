@@ -46,6 +46,8 @@ import SymbolicUtils.Rewriters: Chain, Prewalk, Postwalk, Fixpoint
 import SymbolicUtils.Code: toexpr
 
 import ArrayInterface
+    import DataStructures
+    import OrderedCollections
 import RuntimeGeneratedFunctions
 using RuntimeGeneratedFunctions: @RuntimeGeneratedFunction, RuntimeGeneratedFunction, drop_expr
 import MacroTools
@@ -213,6 +215,7 @@ export Grad, Divergence, Curl, Laplacian
 @public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
+include("derivativegraph.jl")
 
 export SymbolicsSparsityDetector
 
@@ -646,7 +649,7 @@ include("discontinuities.jl")
 include("despecialize.jl")
 
 @public Arr, NAMESPACE_SEPARATOR, VariableDefaultValue, VariableSource
-@public _parse_vars, derivative, gradient, jacobian, sparsejacobian, hessian, sparsehessian
+@public _parse_vars, derivative, dstar_derivative, gradient, jacobian, sparsejacobian, dstar_jacobian, hessian, sparsehessian
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op

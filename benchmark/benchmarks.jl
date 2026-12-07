@@ -122,8 +122,50 @@ const _Dp = Differential(p)
 const SUITE_AD = SUITE["AD"] = BenchmarkGroup()
 
 for depth in (3, 5, 7, 9, 11)
-    expr = _Dp(_random_expr(Xoshiro(42), _ad_atoms, depth))
-    SUITE_AD["expand_derivatives/depth=$depth"] = @benchmarkable expand_derivatives($expr)
+    expr = _random_expr(Xoshiro(42), _ad_atoms, depth)
+    SUITE_AD["expand_derivatives/depth=$depth"] = @benchmarkable expand_derivatives($(_Dp(expr)))
+    # absent when the suite is run against a base revision predating D*
+    isdefined(Symbolics, :dstar_derivative) &&
+        (SUITE_AD["dstar_derivative/depth=$depth"] = @benchmarkable Symbolics.dstar_derivative($expr, $p))
+end
+
+# ── symbolic AD: dstar_jacobian vs jacobian ───────────────────────────────────
+
+@variables dx dy dz dw shx shy shz
+
+# shared subexpression chain: p=x+y, q=x-y, r=pq, s=p/q, t=r+s, u=rs
+_dj_p = dx + dy; _dj_q = dx - dy; _dj_r = _dj_p * _dj_q; _dj_s = _dj_p / _dj_q
+_dj_t = _dj_r + _dj_s; _dj_u = _dj_r * _dj_s
+
+include("spherical_harmonics.jl")
+
+const SUITE_DJ = SUITE["dstar_jacobian"] = BenchmarkGroup()
+
+# "sparse"/"mixed": roots contain subtrees with no vars — edges into them can
+# never reach a requested var, exercising D*'s dead-edge handling
+const _DJ_WORKLOADS = [
+    ("simple", unwrap.([sin(dx) * dx^2 + dx]), unwrap.([dx])),
+    ("shared", unwrap.([(dx^2 + dy^2)^2, (dx^2 + dy^2)^2 * dy]), unwrap.([dx, dy])),
+    ("pq", unwrap.([_dj_t, _dj_u, _dj_t * _dj_u]), unwrap.([dx, dy])),
+    (
+        "sparse", unwrap.(
+            [
+                dx * (dy^3 + sin(dy) + cos(dy * dz)) + dx * (dz^2 + exp(dz * dw)) + sin(dx) * (dy + dz),
+                dx * log(dy + dz) + dx^2 * (dw + dy),
+            ]
+        ), unwrap.([dx]),
+    ),
+    ("mixed", unwrap.([dx^2 + sin(dz), dy * cos(dz), dx * dy]), unwrap.([dx, dy])),
+    ("sh4", unwrap.(spherical_harmonics(4, shx, shy, shz)), unwrap.([shx, shy, shz])),
+    ("sh5", unwrap.(spherical_harmonics(5, shx, shy, shz)), unwrap.([shx, shy, shz])),
+    ("sh8", unwrap.(spherical_harmonics(8, shx, shy, shz)), unwrap.([shx, shy, shz])),
+]
+
+for (name, roots, vars) in _DJ_WORKLOADS
+    # absent when the suite is run against a base revision predating D*
+    isdefined(Symbolics, :dstar_jacobian) &&
+        (SUITE_DJ["$name/dstar"] = @benchmarkable Symbolics.dstar_jacobian($roots, $vars))
+    SUITE_DJ["$name/jacobian"] = @benchmarkable Symbolics.jacobian($roots, $vars)
 end
 
 # ── linear_expansion ──────────────────────────────────────────────────────────
