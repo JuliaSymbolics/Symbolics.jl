@@ -119,6 +119,22 @@ end
     @test_throws ArgumentError resultant(x - 1, 1 / x, x)
 end
 
+@testset "intermediate values beyond machine integers" begin
+    n = 3037000501  # n^2 overflows Int64
+    for algorithm in (:euclid, :sylvester)
+        r = resultant(x^2 + n * x + 1, x - n, x; algorithm)
+        @test sym_eq(r, 2 * big(n)^2 + 1)
+    end
+    @test sym_eq(discriminant(x^2 + n * x + 1, x), big(n)^2 - 4)
+
+    # (x - 10^7)^2 * (x + 3), pre-expanded because `expand` overflows on 32-bit
+    f = x^3 - 19999997x^2 + 99999940000000x + 300000000000000
+    u, fs = sqrfree(f, x)
+    @test sym_eq(u, 1)
+    @test sort([e for (_, e) in fs]) == [1, 2]
+    @test all(sym_eq(p, e == 2 ? x - 10^7 : x + 3) for (p, e) in fs)
+end
+
 # =========================================================================
 # US2 — discriminant
 # =========================================================================

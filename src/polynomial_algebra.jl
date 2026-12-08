@@ -39,10 +39,11 @@ end
 # coefficients grow fast; without this, the Euclidean path overflows on random
 # degree-5 integer polynomials.
 function _widen_numeric(c)
-    if c isa Integer
-        return BigInt(c)
-    elseif c isa Rational
-        return Rational{BigInt}(c)
+    v = unwrap_const(c)  # `polynomial_coeffs` wraps literals in symbolic constants
+    if v isa Integer
+        return BigInt(v)
+    elseif v isa Rational
+        return Rational{BigInt}(v)
     else
         return c
     end
