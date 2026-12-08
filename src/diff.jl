@@ -1470,7 +1470,7 @@ function scalarize_linearity_expression(expr, vars::AbstractVector)
         (sh isa Unknown || !isempty(sh)) && continue
         if is_scalar_indexed(v)
             args = arguments(v)
-            issym(args[1]) && all(_is_scalar_literal, @view(args[2:end])) && continue
+            issym(args[1]) && all(_is_literal_index, @view(args[2:end])) && continue
         end
         aliases[v] = Sym{VartypeT}(gensym(); type = symtype(v))
     end
