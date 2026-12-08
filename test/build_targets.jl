@@ -1,4 +1,5 @@
 using Symbolics, Test
+using Nemo
 using ReferenceTests
 
 # The ordering of operands within commutative `+` and `*` in the generated code
@@ -213,4 +214,65 @@ let
     @test m !== nothing
     terms = sort(strip.(split(m[1], "+")))
     @test terms == ["internal_var___u(1)", "internal_var___u(2)", "internal_var___u(3)"]
+end
+
+# The real cubic root must stay finite in C when the Cardano discriminant is negative
+# (https://github.com/JuliaSymbolics/Symbolics.jl/issues/2184)
+function compile_c(source)
+    dir = mktempdir()
+    cfile, lib = joinpath(dir, "f.c"), joinpath(dir, "f." * Libc.Libdl.dlext)
+    write(cfile, source)
+    run(`cc -std=c99 -Werror=implicit-function-declaration -shared -fPIC -O2 -o $lib $cfile -lm`)
+    return Libc.Libdl.dlopen(lib)
+end
+
+function call_c(lib, fname, a)
+    out = [NaN]
+    ccall(Libc.Libdl.dlsym(lib, fname), Cvoid, (Ptr{Float64}, Cdouble), out, a)
+    return only(out)
+end
+
+@testset "CTarget cubic root with three real roots" begin
+    @variables x a
+    r = symbolic_solve(x^3 + a * x + 1, x)[1]
+    julia_root = build_function(r, a; expression = Val{false})
+    lib = compile_c(build_function([r], a; target = Symbolics.CTarget()))
+    # a = -4 has a negative discriminant, a = 3 a positive one
+    for A in (-4.0, 3.0)
+        croot = call_c(lib, :diffeqf, A)
+        @test isfinite(croot)
+        @test croot ≈ real(julia_root(A)) rtol = 1.0e-14
+        @test abs(croot^3 + A * croot + 1) < 1.0e-14
+    end
+
+    # Cubics built from known roots, of which the formula selects the largest.
+    # Two generated functions share one translation unit.
+    # x^3 - 7x + a = (x - 1)(x - 2)(x + 3) at a = 6
+    # a * x^3 - 14x^2 + 28x - 16 = 2(x - 1)(x - 2)(x - 4) at a = 2
+    # x^3 - 7x^2 + 14x - a = (x - 1)(x - 2)(x - 4) at a = 8
+    r1 = symbolic_solve(x^3 - 7x + a, x)[1]
+    r2 = symbolic_solve(a * x^3 - 14x^2 + 28x - 16, x)[1]
+    r3 = symbolic_solve(x^3 - 7x^2 + 14x - a, x)[1]
+    lib = compile_c(join(build_function([root], a; target = Symbolics.CTarget(), fname)
+    for (root, fname) in ((r1, :f1), (r2, :f2), (r3, :f3))))
+    @test call_c(lib, :f1, 6.0) ≈ 2 rtol = 1.0e-14
+    @test call_c(lib, :f2, 2.0) ≈ 4 rtol = 1.0e-14
+    @test call_c(lib, :f3, 8.0) ≈ 4 rtol = 1.0e-14
+
+    # Skipped branches of a C guard must not evaluate the coefficients of the cubic
+    @variables b guard(..) coefficient(..)
+    r = substitute(symbolic_solve(x^3 + b * x + 1, x)[1], Dict(b => coefficient(a)))
+    preamble = """
+    #define guard(c, v) ((c) > 0 ? 42.0 : (v))
+    int calls = 0;
+    static double coefficient(double a) { calls++; return a; }
+    """
+    lib = compile_c(preamble *
+                    build_function([guard(a, r)], a; target = Symbolics.CTarget()))
+    calls = convert(Ptr{Cint}, Libc.Libdl.dlsym(lib, :calls))
+    @test call_c(lib, :diffeqf, 3.0) == 42
+    @test unsafe_load(calls) == 0
+    croot = call_c(lib, :diffeqf, -4.0)
+    @test abs(croot^3 - 4croot + 1) < 1.0e-14
+    @test unsafe_load(calls) > 0
 end
