@@ -633,6 +633,75 @@ let
     @test !iszero(Symbolics.simplify(only(Symbolics.hessian(expr, [x]))))
 end
 
+@testset "Indexed array derivatives" begin
+    @variables c::Bool a b i::Int
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test isequal(Symbolics.derivative(op(c, [a^2, b], [b, a])[1], a), op(c, 2a, 0))
+    end
+    der = Symbolics.derivative(Arr([a^2, a * b])[i], a)
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2a)
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), b)
+    @test iszero(Symbolics.derivative(Arr([a, b])[i], i))
+
+    @variables x[1:2] y[1:2] xl::Float64 yl::Float64 d::Bool
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        for (idx, expected) in ((1, 1), (2, 0))
+            der = Symbolics.derivative(op(c, x, y)[idx], x[1])
+            @test isequal(substitute(der, Dict(c => true); fold = Val(true)), expected)
+            @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+        end
+        der = Symbolics.derivative(op(c, x, y)[1], y[1])
+        @test isequal(substitute(der, Dict(c => false); fold = Val(true)), 1)
+        der = Symbolics.derivative(op(c, op(d, x, y), y)[1], x[1])
+        @test isequal(substitute(der, Dict(c => true, d => true); fold = Val(true)), 1)
+        der = Symbolics.derivative(op(c, xl, yl), xl)
+        @test SymbolicUtils.symtype(unwrap(der)) === Float64
+        @test isequal(substitute(der, Dict(c => true); fold = Val(true)), 1)
+        @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+    end
+    der = Symbolics.derivative(Arr([x[1]^2, x[2]])[i], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test iszero(substitute(der, Dict(i => 2); fold = Val(true)))
+    # The same occurrence check applies to matrix literals and nested conditionals.
+    der = Symbolics.derivative(Arr([x[1]^2 x[2]; x[1] a])[i, 1], x[1])
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+    @test iszero(Symbolics.derivative(Arr([x[1]^2 x[2]^2; x[1] a])[i, 1], x[2]))
+    @test isequal(Symbolics.derivative(SymbolicUtils.term(getindex, unwrap(Arr([x[1]^2 x[2]; x[1] a])), 2, 1; type=Real), x[1]), 1)
+
+    literal = Arr([x[1]^2 no_der(x[1]); x[1] a])
+    der = Symbolics.derivative(literal[i, 1], x[1]; throw_no_derivative = true)
+    @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
+    @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
+
+    # Exercise every placement of concrete and symbolic indices in three dimensions.
+    @variables j::Int k::Int
+    for mask in 0:7
+        idxs = ntuple(d -> iszero(mask & (1 << (d - 1))) ? (i, j, k)[d] : 1, 3)
+        entries = [all(d -> !(idxs[d] isa Integer) || I[d] == 1, 1:3) ?
+            x[1]^2 : no_der(x[1]) + x[2] for I in CartesianIndices((2, 2, 2))]
+        der = Symbolics.derivative(Arr(entries)[idxs...], x[1]; throw_no_derivative = true)
+        @test isequal(substitute(der, Dict(i => 2, j => 2, k => 2); fold = Val(true)), 2x[1])
+        @test iszero(Symbolics.derivative(Arr(entries)[idxs...], x[2]))
+    end
+    der = Symbolics.derivative(ifelse(c, Arr([x[1]^2, x[2]]), y)[i], x[1])
+    @test isequal(substitute(der, Dict(c => true, i => 1, x[1] => 3); fold = Val(true)), 6)
+    @test iszero(substitute(der, Dict(c => false, i => 1, x[1] => 3); fold = Val(true)))
+end
+
+struct IndexedDerivativeRecord
+    value::Real
+end
+@symstruct IndexedDerivativeRecord
+
+@testset "Typed zero for indexed record literals" begin
+    @variables r::IndexedDerivativeRecord s::IndexedDerivativeRecord i::Int
+    arr = SymbolicUtils.Const{SymbolicUtils.SymReal}([unwrap(r), unwrap(s)])
+    der = expand_derivatives(Differential(i)(arr[unwrap(i)]))
+    @test SymbolicUtils.symtype(unwrap(der)) === IndexedDerivativeRecord
+    @test iszero(Symbolics.wrap(der).value)
+end
+
 @testset "`throw_no_derivative`" begin
     @variables t x(t) y::Bool z(..)
     D = Differential(t)
@@ -799,6 +868,57 @@ end
     @test isequal(Symbolics.sparsejacobian([obj], [x[1], x[2], x[3], y]),
                   sparse([1, 1, 1, 1], [1, 2, 3, 4],
                          Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]))
+end
+
+# https://github.com/JuliaSymbolics/Symbolics.jl/issues/2005
+@testset "Sparsity of dependent array element accesses" begin
+    # `x(t)[k]` reads one element, just like `x[k]` for a bare array
+    @variables t x(t)[1:3]
+    xs = collect(x)
+    @test isequal(Symbolics.sparsejacobian([xs[1] * xs[2], xs[3]], xs).nzval,
+                  Num[xs[2], xs[1], 1])
+
+    # the independent variable inside `x(t)` is still seen
+    @test Symbolics.jacobian_sparsity([xs[2] * t], [t, xs[1], xs[2], xs[3]]) ==
+        sparse([1, 1], [1, 3], true, 1, 4)
+end
+
+# https://github.com/JuliaSymbolics/Symbolics.jl/issues/2004
+@testset "Sparsity of array slices" begin
+    # a slice reads only the elements it names, like the scalar equivalent
+    @variables x1 x2 x3 y1
+    ref = Symbolics.jacobian_sparsity(
+        [y1 * x1, sum([x1, x2] .* [1, 1])], [x1, x2, x3, y1]
+    )
+    @variables x[1:3] y
+    @test Symbolics.jacobian_sparsity(
+        [y * x[1], sum(x[1:2] .* [1, 1])], [x[1], x[2], x[3], y]
+    ) == ref
+    @test Symbolics.jacobian_sparsity([sum(x[2:3] .* [1, 1])], [x[1], x[2], x[3]]) ==
+        sparse([1, 1], [2, 3], true)
+
+    # a colon reads the whole array
+    @test Symbolics.jacobian_sparsity([sum(x[:] .* [1, 1, 1])], [x[1], x[2], x[3]]) ==
+        sparse([1, 1, 1], [1, 2, 3], true)
+
+    @variables z[1:2, 1:3]
+    zs = vec([z[a, b] for a in 1:2, b in 1:3]) # z[1,1], z[2,1], z[1,2], ...
+    @test Symbolics.jacobian_sparsity([sum(z[1, 1:2] .* [1, 1])], zs) ==
+        sparse([1, 1], [1, 3], true, 1, 6)
+    @test Symbolics.jacobian_sparsity([sum(z[:, 2] .* [1, 1])], zs) ==
+        sparse([1, 1], [3, 4], true, 1, 6)
+
+    # slices of a dependent array variable too
+    @variables t xt(t)[1:3]
+    @test Symbolics.jacobian_sparsity([sum(xt[1:2] .* [1, 1])], collect(xt)) ==
+        sparse([1, 1], [1, 2], true, 1, 3)
+end
+
+@testset "Sparsity of array-shaped getindex terms" begin
+    @variables x[1:3]
+    slice = SymbolicUtils.term(getindex, Symbolics.unwrap(x), 1:2; type = Vector{Real}, shape = [1:2])
+    expr = SymbolicUtils.term(sum, slice; type = Real)
+    @test Matrix(Symbolics.jacobian_sparsity([expr], collect(x))) == Bool[1 1 0]
 end
 
 struct Op <: SymbolicUtils.Operator end
@@ -1148,7 +1268,7 @@ let
     @test isequal(expand_derivatives(c2(w)), 1 - a^2)
     @test iszero(expand_derivatives(Num(c2([a, b]))))
     @test iszero(expand_derivatives(Num((c2 ∘ Grad{false}([a, b]))(a^2 * b))))
-    @test isequal(expand_derivatives(Differential(a)(c2(w))), Differential(a, 2)(w[2]) - 2a)
+    @test isequal(expand_derivatives(Differential(a)(c2(w))), -2a)
     @test c2 == Curl{false}([a, b])
     @test hash(c2) == hash(Curl{false}([a, b]))
     @test c2 != Curl{false}([a, b, c[1]])
@@ -1173,4 +1293,544 @@ let
     @test sprint(show, Divergence{false}(x)(y)) == "∇⋅(y)"
     @test occursin("∇(a^2 + b^2)", sprint(show, grad))
     @test occursin("∇×(y)", sprint(show, ∇ × y))
+end
+
+@testset "Lazy and eager vector operators of array-valued arguments" begin
+    @variables a b c k(a, b, c) u(a, b, c)
+    Dd(v, f) = Differential(v)(f)
+    for vars in ([a, b], [a, b, c])
+        G = Grad{false}(vars)
+        d = Divergence{false}(vars)
+        div_k_gradu = sum(Dd(vi, k * Dd(vi, u)) for vi in vars)
+        twice = sum(2 * Dd(vi, Dd(vi, u)) for vi in vars)
+        for (arg, expected) in ((k * G(u), div_k_gradu), (2 * G(u), twice), (G(u) + G(u), twice))
+            @test isequal(expand_derivatives(d(arg)), expand_derivatives(expected))
+            @test isequal(expand_derivatives(Divergence{true}(vars)(unwrap(arg))), expand_derivatives(expected))
+        end
+    end
+    # 3D and 2D curl of k∇u, eager and lazy
+    ∇3 = Grad{false}([a, b, c])
+    curl_k_gradu = [
+        Dd(b, k * Dd(c, u)) - Dd(c, k * Dd(b, u)),
+        Dd(c, k * Dd(a, u)) - Dd(a, k * Dd(c, u)),
+        Dd(a, k * Dd(b, u)) - Dd(b, k * Dd(a, u)),
+    ]
+    @test isequal(scalarize(expand_derivatives(Curl{false}([a, b, c])(k * ∇3(u)))), expand_derivatives.(curl_k_gradu))
+    @test isequal(expand_derivatives.(Curl{true}([a, b, c])(unwrap(k * ∇3(u)))), expand_derivatives.(curl_k_gradu))
+    curl2 = expand_derivatives(Dd(a, k * Dd(b, u)) - Dd(b, k * Dd(a, u)))
+    ∇2 = Grad{false}([a, b])
+    @test isequal(expand_derivatives(Curl{false}([a, b])(k * ∇2(u))), curl2)
+    @test isequal(expand_derivatives(Curl{true}([a, b])(unwrap(k * ∇2(u)))), curl2)
+    # unknown-length vectors are indexed rather than scalarized, numeric components are accepted
+    @variables v::Vector{Real} z[1:2]
+    @test isequal(Curl{true}([a, b])(unwrap(v)), unwrap(Dd(a, v[2]) - Dd(b, v[1])))
+    @test isequal(Symbolics._scalarized(unwrap(v)), unwrap(v))
+    @test Curl{true}([a, b])(unwrap((_ -> 1).(z))) isa Symbolics.SymbolicT
+    @test Symbolics._scalarized(unwrap((_ -> 1).(z))) isa Vector{Symbolics.SymbolicT}
+    @variables y[1:2] u::Vector{Real}
+    @test Divergence{true}([a, b])(unwrap(y + u)) isa Symbolics.SymbolicT
+    @inferred Union{Symbolics.SymbolicT, Vector{Symbolics.SymbolicT}} Symbolics._scalarized(unwrap(z))
+end
+
+@testset "Vector Laplacian" begin
+    @variables a b c w(..)[1:3] s(..)[1:2]
+    for (vars, field) in (([a, b, c], w(a, b, c)), ([a, b], s(a, b)))
+        n = length(vars)
+        Dd2(v, f) = Differential(v)(Differential(v)(f))
+        expected = [sum(Dd2(vi, field[i]) for vi in vars) for i in 1:n]
+        for E in (false, true)
+            L = Laplacian{E}(vars)
+            for input in (field, collect(field))
+                res = L(input)
+                if input isa Arr
+                    E ? (@test res isa Vector{Num}) : (@test res isa Arr{Num, 1})
+                else
+                    @test res isa Vector{Num}
+                end
+                @test isequal(expand_derivatives.(scalarize(res)), expand_derivatives.(expected))
+                (E || !(input isa Arr)) || @test isequal(scalarize(expand_derivatives(res)), expand_derivatives.(expected))
+            end
+        end
+    end
+    # scalar behaviour
+    @test Laplacian{false}([a, b])(a^2 + b^2) isa Num
+    @test isequal(expand_derivatives(Laplacian{false}([a, b])(a^2 + b^2)), 4)
+    @test isequal(Laplacian{true}([a, b])(a^2), Differential(a)(Differential(a)(a^2)) + Differential(b)(Differential(b)(a^2)))
+    # complex components apply to the real and imaginary parts
+    @variables x y
+    cplx = [complex(x^3, y^4), complex(y^3, -x^4)]
+    for E in (false, true)
+        res = Laplacian{E}([x, y])(cplx)
+        @test res isa Vector{Complex{Num}}
+        @test isequal(expand_derivatives.(real.(res)), [6x, 6y])
+        @test isequal(expand_derivatives.(imag.(res)), [12y^2, -12x^2])
+    end
+    # non-vector fields
+    @variables M[1:2, 1:2] v::Vector{Real}
+    for E in (false, true)
+        L = Laplacian{E}([a, b])
+        @test_throws ArgumentError L(M)
+        @test_throws ArgumentError L(unwrap(M))
+        @test_throws ArgumentError L([a b; b a])
+        @test_throws ArgumentError L(unwrap(v))
+    end
+end
+
+@testset "Laplacian is its own operator" begin
+    @variables a b c f(a, b) g(..)[1:3] h(..)
+    vars = [a, b]
+    for E in (false, true)
+        L = Laplacian{E}(vars)
+        @test L isa Laplacian{E}
+        @test L.grad == Grad{E}(vars) && L.div == Divergence{E}(vars)
+        @test sprint(show, L) == "∇⋅∇"
+        @test nameof(L) == Symbol("∇⋅∇")
+    end
+    @test dot(Grad{false}(vars), Grad{false}(vars)) isa Laplacian{false}
+    @test Laplacian(vars) isa Laplacian{false}
+    @test Divergence{false}(vars)(Grad{false}(vars)) isa Laplacian{false}
+    # mismatched or reordered variables are not a Laplacian
+    @variables mx my
+    mixed = mx^2 * my + mx * my^2
+    exact_mixed = 2mx + 2my
+    for E in (false, true)
+        @test_throws ArgumentError Laplacian{E}(Grad{E}([mx, my]), Divergence{E}([my, mx]))
+        @test_throws ArgumentError Laplacian{E}(Grad{E}([mx, my]), Divergence{E}([mx, c]))
+        @test_throws ArgumentError Laplacian{E}(Grad{E}([mx, my]), Divergence{E}([mx, my, c]))
+        @test Laplacian{E}(Grad{E}([mx, my]), Divergence{E}([my, mx]); check = false) isa Laplacian{E}
+        @test Laplacian{E}(Grad{E}([mx, my]), Divergence{E}([mx, my, c]); check = false) isa Laplacian{E}
+        unchecked = Laplacian{E}(Grad{E}([mx, my]), Divergence{E}([my, mx]); check = false)
+        @test isequal(expand_derivatives(unchecked(mx * my)), 2)
+        composed = Divergence{E}([my, mx])(Grad{E}([mx, my]))
+        @test !(composed isa Laplacian)
+        @test isequal(expand_derivatives(composed(mixed)), 4mx + 4my)
+    end
+    lazy_mixed = Divergence{false}([my, mx])(Grad{false}([mx, my]))(mixed)
+    @test Symbolics.is_laplacian(lazy_mixed) === false
+    @test isequal(expand_derivatives(Laplacian{false}([mx, my])(mixed)), exact_mixed)
+    @test isequal(Laplacian{true}([mx, my])(mixed) |> expand_derivatives, exact_mixed)
+    # display, as shown in the manual
+    @variables dx dy dz
+    @test sprint(show, (Grad([dx, dy, dz]) ⋅ Grad([dx, dy, dz]))(dx^2 + dy^2 + dz^2)) == "∇⋅∇(dx^2 + dy^2 + dz^2)"
+    # hash and equality
+    @test Laplacian(vars) == Laplacian(vars) && hash(Laplacian(vars)) == hash(Laplacian(vars))
+    @test Laplacian(vars) != Laplacian([a, c])
+    @test Laplacian{false}(vars) != Laplacian{true}(vars)
+    # constructor validation
+    @test_throws ArgumentError Laplacian{false}([a, 1])
+    @test_throws ArgumentError Laplacian{true}([a, 1])
+    @test Laplacian{false}([a, 1]; check = false) isa Laplacian{false}
+    # lazy terms
+    lap_f = unwrap(Laplacian(vars)(f))
+    @test iscall(lap_f) && operation(lap_f) isa Laplacian{false}
+    @test SymbolicUtils.symtype(lap_f) == Real && isempty(SymbolicUtils.shape(lap_f))
+    @test isequal(expand_derivatives(Laplacian(vars)(f)), expand_derivatives(Differential(a)(Differential(a)(f)) + Differential(b)(Differential(b)(f))))
+    @test isequal(
+        expand_derivatives(Differential(a)(Laplacian(vars)(f))),
+        expand_derivatives(Differential(a)(Differential(a)(Differential(a)(f)) + Differential(b)(Differential(b)(f)))),
+    )
+    # the vector Laplacian of a field is the sum of explicit second partials of each component
+    Dd2(v, fi) = Differential(v)(Differential(v)(fi))
+    expected_g = [sum(Dd2(vi, g(a, b, c)[i]) for vi in (a, b, c)) for i in 1:3]
+    @test isequal(expand_derivatives.(scalarize(Laplacian{false}([a, b, c])(g(a, b, c)))), expand_derivatives.(expected_g))
+    concrete = [a^2 * b, b^3 * c, a * c^2]
+    @test isequal(expand_derivatives.(scalarize(Laplacian{false}([a, b, c])(concrete))), [2b, 6b * c, 2a])
+    # `substitute` rebuilds the lazy term, so a field substitution works
+    @variables x y uxy(..)
+    sub = substitute(Laplacian([x, y])(uxy(x, y)), Dict(uxy(x, y) => x^2 * y))
+    @test isequal(expand_derivatives(sub), 2y)
+end
+
+@testset "An outer derivative expands the inner lazy vector operator first" begin
+    @variables x
+    @register_symbolic lap_opaque(x)
+    Dx = Differential(x)
+    for L in (Laplacian([x]), dot(Grad([x]), Grad([x])))
+        @test isequal(expand_derivatives(Dx(L(x))), 0)
+        @test isequal(expand_derivatives(Dx(L(sin(x)))), -cos(x))
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(Dx(L(lap_opaque(x))); throw_no_derivative = true)
+    end
+    # the other lazy operators are also expanded before the outer differential
+    @variables y z
+    @test isequal(unwrap_const(expand_derivatives(Dx(Divergence([x])([x^2])))), 2)
+    @test isequal(expand_derivatives(Dx(Divergence([x])(Grad([x])(sin(x))))), -cos(x))
+    @test isequal(expand_derivatives(Dx(Curl([x, y])([x^2 * y, x * y^3]))), -2x)
+    @test isequal(scalarize(expand_derivatives(Dx(Grad([x, y])(x^2 * y)))), [2y, 2x])
+    @test isequal(scalarize(expand_derivatives(Dx(Curl([x, y, z])([x^2, x * y, x^3])))), [0, -6x, 0])
+end
+
+@testset "Laplacian broadcasts as a scalar and composes with `Differential`" begin
+    @variables x y
+    for E in (false, true), L in (Laplacian{E}([x, y]), dot(Grad{E}([x, y]), Grad{E}([x, y])))
+        @test isequal(broadcast((op, f) -> expand_derivatives(op(f)), L, [x^2, y^3]), [2, 6y])
+        @test isequal(expand_derivatives((L * Differential(x))(x^4 + y^4)), 24x)
+        @test isequal(expand_derivatives((Differential(x) * L)(x^4 + y^4)), 24x)
+    end
+end
+
+@testset "Vector Laplacian of a known-length sum with an unknown-length vector" begin
+    @variables x y u::Vector{Real}
+    field = Symbolics.Arr([x^3, y^4]) + u
+    for E in (false, true)
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), [6x, 12y^2])
+    end
+    # the result is one-based whatever the axes of the field
+    @variables w[0:1]
+    for E in (false, true)
+        @test axes(Laplacian{E}([x, y])(w)) == (1:2,)
+    end
+end
+
+@testset "Scaled and summed known-length vector fields are split operand by operand" begin
+    @variables x y k u::Vector{Real}
+    same(a, b) = isequal(unwrap_const(unwrap(a)), unwrap_const(unwrap(b)))
+    A = Symbolics.Arr([x^3, y^4])
+    fields = (2 * (A + u), (A + u) * 2, 2 * (A + u) + k * (Symbolics.Arr([x, y]) + u))
+    divs = (6x^2 + 8y^3, 6x^2 + 8y^3, 6x^2 + 8y^3 + 2k)
+    for (field, div) in zip(fields, divs), E in (false, true)
+        @test same.(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), [12x, 24y^2]) == [true, true]
+        @test same(expand_derivatives(Divergence{E}([x, y])(E ? unwrap(field) : field)), div)
+        @test same(expand_derivatives(Curl{E}([x, y])(E ? unwrap(field) : field)), 0)
+    end
+    @test same(expand_derivatives(Divergence([x, y])(-(A + u))), -3x^2 - 4y^3)
+end
+
+@testset "Elementwise vector fields with an unknown-length operand split down to their leaves" begin
+    @variables x y k u::Vector{Real} U(..)::Vector{Real}
+    Dx, Dy = Differential(x), Differential(y)
+    a = [x^2 * y, x * y^2]
+    # each form applies to the arrays and, componentwise, to their scalar entries
+    forms = [
+        (p, w) -> p + w,
+        (p, w) -> 2 * (p + w),
+        (p, w) -> (p + w) * k,
+        (p, w) -> (p + w) / 2,
+        (p, w) -> (p + w) / k,
+        (p, w) -> -(p + w),
+        (p, w) -> p + 2w,
+        (p, w) -> p + w / k,
+        (p, w) -> 2 * (p + k * (p + w)) + p / 3,
+    ]
+    for W in (u, U(x, y)), (j, form) in enumerate(forms), E in (false, true)
+        field = form(Symbolics.Arr(a), W)
+        arg = E ? unwrap(field) : field
+        c = [form(a[i], W[i]) for i in 1:2]
+        lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+    end
+    # an array expression that cannot be split is an error, not an array reaching differentiation
+    @variables M[1:2, 1:2]
+    for W in (u, U(x, y)), E in (false, true)
+        field = M * W + Symbolics.Arr(a)
+        arg = E ? unwrap(field) : field
+        @test_throws ArgumentError expand_derivatives(Divergence{E}([x, y])(arg))
+        @test_throws ArgumentError expand_derivatives(Curl{E}([x, y])(arg))
+        @test_throws ArgumentError expand_derivatives(Laplacian{E}([x, y])(field))
+    end
+end
+
+@testset "Operands with offset axes are paired by position" begin
+    @variables x y k a[0:1] b[0:1]
+    Dx, Dy = Differential(x), Differential(y)
+    P = Symbolics.Arr([x^2 * y, x * y^2])
+    p = [x^2 * y, x * y^2]
+    cases = [
+        (a + b, [a[0] + b[0], a[1] + b[1]]),
+        (a + P, [a[0] + p[1], a[1] + p[2]]),
+        (2 * (a + b) + P, [2 * (a[0] + b[0]) + p[1], 2 * (a[1] + b[1]) + p[2]]),
+        (k * a + P / 2, [k * a[0] + p[1] / 2, k * a[1] + p[2] / 2]),
+    ]
+    lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+    for (field, c) in cases, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+    end
+end
+
+@testset "Vector Laplacian of a vector with offset axes is one-based" begin
+    @variables x y
+    for E in (false, true)
+        res = Laplacian{E}([x, y])(Base.IdentityUnitRange(0:1))
+        @test res isa Vector{Num} && axes(res) == (Base.OneTo(2),)
+        @test isequal(expand_derivatives.(res), [0, 0])
+    end
+end
+
+@testset "An outer derivative of an array literal applies to each element" begin
+    @variables x y a[0:1]
+    Dx = Differential(x)
+    @test isequal(scalarize(expand_derivatives(Dx(Laplacian([x, y])(a)))), [0, 0])
+    @test isequal(scalarize(expand_derivatives(Dx(Laplacian([x, y])(Symbolics.Arr([x^3, y^4]))))), [6, 0])
+    @test isequal(scalarize(expand_derivatives(Dx(Symbolics.Arr([x^2, y])))), [2x, 0])
+end
+
+@testset "Vector Laplacian of a numeric complex vector" begin
+    @variables x y
+    for E in (false, true)
+        res = Laplacian{E}([x, y])(ComplexF64[1 + 2im, 3 - im])
+        @test isequal(expand_derivatives.(res), [complex(Num(0), Num(0)), complex(Num(0), Num(0))])
+    end
+end
+
+@testset "`derivative` applies a `Laplacian` to the variable" begin
+    @variables x y
+    for E in (false, true), L in (Laplacian{E}([x]), Laplacian{E}([x, y])), v in (x, unwrap(x))
+        res = Symbolics.derivative(L, v)
+        @test res isa Num && isequal(res, 0)
+    end
+    @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1)
+    # ∂²exp(x)/∂x² is exp(x), whose derivative with respect to exp(x) is one
+    for E in (false, true)
+        res = Symbolics.derivative(Laplacian{E}([x]), exp(x); simplify = true)
+        @test res isa Num && isequal(res, 1)
+        res = Symbolics.derivative(Laplacian{E}([x]), exp(x); throw_no_derivative = true)
+        @test res isa Num && isequal(res, 1)
+    end
+    @test_throws TypeError Symbolics.derivative(Laplacian([x]), 1; simplify = true)
+end
+
+@testset "Slices of computed vector fields are split through their parent" begin
+    @variables x y z u[1:3] w[0:2]
+    A = x * Symbolics.Arr([x^2, y^2, x^3, y^3])
+    # each field with its components
+    cases = [
+        (A[1:2], [x^3, x * y^2]),
+        (A[2:3], [x * y^2, x^4]),
+        ((x * u)[2:3], [x * u[2], x * u[3]]),
+        ((y * w)[1:2], [y * w[1], y * w[2]]),
+        (2 * A[1:3][2:3], [2x * y^2, 2x^4]),
+    ]
+    Dx, Dy = Differential(x), Differential(y)
+    lap(ci) = Dx(Dx(ci)) + Dy(Dy(ci))
+    for (field, c) in cases, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))), expand_derivatives.(lap.(c)))
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), expand_derivatives(Dx(c[1]) + Dy(c[2])))
+        @test isequal(expand_derivatives(Curl{E}([x, y])(arg)), expand_derivatives(Dx(c[2]) - Dy(c[1])))
+    end
+    # whole-vector slices and the 3-component curl
+    c = [x^3, x * y^2, x^4]
+    for field in (A[1:3], (x * Symbolics.Arr([x^2, y^2, x^3]))[:]), E in (false, true)
+        @test isequal(expand_derivatives.(scalarize(Laplacian{E}([x, y, z])(field))), [6x, 2x, 12x^2])
+        curl = expand_derivatives(Curl{E}([x, y, z])(E ? unwrap(field) : field))
+        @test isequal(expand_derivatives.(scalarize(curl)), [0, -4x^3, y^2])
+    end
+end
+
+@testset "Splitting a slice does not build the rest of its parent" begin
+    @variables x s[1:10] t[1:10_000]
+    split_bytes(field) = (Symbolics._scalarized(field); @allocated Symbolics._scalarized(field))
+    for slice_of in (v -> v[2:3], v -> (x * v)[2:3])
+        @test split_bytes(unwrap(slice_of(t))) < 10 * split_bytes(unwrap(slice_of(s)))
+    end
+    # slices of a plain array variable, including `Colon` and offset axes
+    @variables u[1:3] w[0:2]
+    for (slice, components) in ((u[:], [u[1], u[2], u[3]]), (w[1:2], [w[1], w[2]]))
+        @test isequal(Symbolics._scalarized(unwrap(slice)), unwrap.(components))
+    end
+end
+
+@testset "Slices over a matrix product are not split through it" begin
+    @variables x y M[1:3, 1:3] u::Vector{Real} v[1:3]
+    P = M * u
+    fields = [
+        P[1:2], P[1:3][1:2], (P + v)[1:2], (x * P)[1:3][1:2] - (x * P)[1:2] + P[1:2],
+        (2 * P[1:3])[1:2], 2 * P[1:2], (P[1:3] + v)[1:2],
+    ]
+    for field in fields, E in (false, true)
+        arg = E ? unwrap(field) : field
+        @test all(Symbolics._iszero, expand_derivatives.(scalarize(Laplacian{E}([x, y])(field))))
+        @test Symbolics._iszero(expand_derivatives(Divergence{E}([x, y])(arg)))
+        @test Symbolics._iszero(expand_derivatives(Curl{E}([x, y])(arg)))
+    end
+    # differentiating these quotients is unsupported, but splitting them must not throw
+    for field in ((P / x)[1:2], ((P + v) / x)[1:2], (P[1:3] / x)[1:2])
+        @test length(Symbolics._scalarized(unwrap(field))) == 2
+    end
+end
+
+@testset "Slicing a large matrix product does not expand all of it" begin
+    function split_bytes(n)
+        @variables M[1:n, 1:n] u[1:n] v[1:n]
+        fields = map(unwrap, ((M * u)[1:2], (M * u + v)[1:2], (2 * (M * u)[1:n])[1:2]))
+        return map(field -> @allocated(Symbolics._scalarized(field)), fields)
+    end
+    split_bytes(3)
+    # expanding the whole product takes hundreds of megabytes
+    @test all(<(10^7), split_bytes(256))
+end
+
+@testset "Splitting a complete slice reuses its scalarization" begin
+    @variables x y U(..)[1:10_001]
+    field = unwrap(U(x, y)[2:3])
+    @test isequal(Symbolics._scalarized(field), unwrap.([U(x, y)[2], U(x, y)[3]]))
+    Symbolics.SU.scalarize(field)
+    scalarize_bytes = @allocated Symbolics.SU.scalarize(field)
+    split_bytes = @allocated Symbolics._scalarized(field)
+    @test split_bytes <= scalarize_bytes + 512
+end
+
+@testset "Slices under `:` select the elements they were sliced to" begin
+    @variables x y u[1:8] w[0:5] v[-2:3] h(..)[0:5] N[0:5, 3:4] M[1:6, 1:3] g(..)[1:3]
+    for E in (false, true)
+        field = (x * w[:])[2:3]
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(field)), w[2])
+        @test isequal(expand_derivatives(Curl{E}([x, y])(field)), w[3])
+        lap = Laplacian{E}([x, y])((x^2 * w[:])[2:3])
+        @test isequal(expand_derivatives.(scalarize(lap)), [2w[2], 2w[3]])
+    end
+    # each field with its components
+    cases = [
+        (w[:], [w[i] for i in 0:5]),
+        (v[:], [v[i] for i in -2:3]),
+        (w[:][:], [w[i] for i in 0:5]),
+        (h(x)[:], [h(x)[i] for i in 0:5]),
+        (N[:, 3], [N[i, 3] for i in 0:5]),
+        (u[2:6][:], [u[i] for i in 2:6]),
+        (u[2:6][:][2:4], [u[i] for i in 3:5]),
+        (w[1:4][:], [w[i] for i in 1:4]),
+        (M[2:5, :][:, 2], [M[i, 2] for i in 2:5]),
+        (N[1:4, :][:, 4], [N[i, 4] for i in 1:4]),
+        (w[:] + u[1:6], [w[i - 1] + u[i] for i in 1:6]),
+        (w[:] / y, [w[i] / y for i in 0:5]),
+        ((x * w[:])[:], [x * w[i] for i in 0:5]),
+        ((x * w[:])[1:4], [x * w[i] for i in 1:4]),
+    ]
+    for (field, components) in cases
+        components = unwrap.(components)
+        @test isequal(Symbolics._scalarized(unwrap(field)), components)
+        offset = first(only(Symbolics.SU.shape(unwrap(field)))) - 1
+        selected = Symbolics._scalarized(unwrap(x * field)[(2:3) .+ offset])
+        @test isequal(selected, [unwrap(x) * c for c in components[2:3]])
+    end
+    # a symbolic index leaves a slice of a slice nested
+    @variables i::Int P[0:5, 2:9]
+    nested = [
+        (M[i, 1:3][:], [M[i, j] for j in 1:3]),
+        (M[i, 1:3][:][2:3], [M[i, j] for j in 2:3]),
+        (M[2:6, i][:][2:4], [M[j, i] for j in 3:5]),
+        (M[:, 2:3][i, :][:], [M[i, j] for j in 2:3]),
+        (P[i, 3:8][:][2:4], [P[i, j] for j in 4:6]),
+    ]
+    for (field, components) in nested
+        components = unwrap.(components)
+        @test isequal(Symbolics._scalarized(unwrap(field)), components)
+        @test isequal(Symbolics._scalarized(unwrap(x * field)[1:2]), [unwrap(x) * c for c in components[1:2]])
+        @test isequal(expand_derivatives(Divergence{true}([x, y])(unwrap(x * field)[1:2])), components[1])
+    end
+    # nested slices which SymbolicUtils indexes correctly stay supported in computed vectors
+    for field in (sin.(M)[i, 1:3][2:3], sin.(M)[2:6, i][2:4][2:3], sin.(g(M[i, :])), sin.(w[:][2:4][:]), sin.(g(w[:])))
+        components = Symbolics.SU.scalarize(unwrap(field))
+        @test isequal(Symbolics._scalarized(unwrap(field)), components[1:length(components)])
+    end
+    field = sin.(M)[i, 1:3][2:3]
+    @test isequal(Symbolics._scalarized(unwrap(field)), unwrap.([sin(M[i, 2]), sin(M[i, 3])]))
+    for E in (false, true)
+        arg = E ? unwrap(x * field) : x * field
+        @test isequal(expand_derivatives(Divergence{E}([x, y])(arg)), sin(M[i, 2]))
+    end
+    # computed vectors over such a slice cannot be split without selecting the wrong elements
+    # until SymbolicUtils#1225: remove the throw branch after the release that contains it.
+    # `w[:]` keeps the axes `0:5`.
+    guarded = [
+        (sin.(u[2:6][:]), [sin(u[i]) for i in 2:6]),
+        (sin.(w[:][1:3][:]), [sin(w[i]) for i in 1:3]),
+        (sin.(u)[2:6][:], [sin(u[i]) for i in 2:6]),
+        (M[:, 1:3] * u[2:4][:], [sum(M[i, j] * u[j + 1] for j in 1:3) for i in 1:6]),
+        (sin.(u[2:6][:])[2:3], [sin(u[i]) for i in 3:4]),
+    ]
+    for (field, components) in guarded
+        split = try
+            Symbolics._scalarized(unwrap(field))
+        catch err
+            err
+        end
+        @test split isa ArgumentError || isequal(split, unwrap.(components))
+    end
+end
+
+@testset "Slices of stored vectors under a pushed-through slice" begin
+    @variables x u[1:6] w[0:5] z::Vector{Real} g(..)[1:6] M[1:6, 1:3]
+    G = Grad{false}([u[1], u[2], u[3]])(x)
+    lit = Symbolics.Arr([x, x^2, x^3, x^4])
+    c = unwrap(Symbolics.SConst([10, 20, 30, 40]))
+    # each operand with the components that the outer slice `[2:3]` selects
+    cases = [
+        (u[1:5], [u[2], u[3]]),
+        (w[0:4], [w[1], w[2]]),
+        (u[6:-2:1], [u[4], u[2]]),
+        (w[5:-1:1], [w[4], w[3]]),
+        (u[2:6][4:-1:1], [u[4], u[3]]),
+        (z[2:5], [z[3], z[4]]),
+        (g(x)[2:5], [g(x)[3], g(x)[4]]),
+        (G[1:3], [G[2], G[3]]),
+        (M[:, 2], [M[2, 2], M[3, 2]]),
+        (lit[1:4], [x^2, x^3]),
+        (lit, [x^2, x^3]),
+        (c, [20, 30]),
+    ]
+    for (operand, components) in cases
+        field = unwrap(x * operand)[2:3]
+        @test isequal(Symbolics._scalarized(field), [unwrap(x * component) for component in components])
+    end
+    @test isequal(Symbolics._scalarized(unwrap(u[1:5] + w[0:4])[2:3]), unwrap.([u[2] + w[1], u[3] + w[2]]))
+end
+
+@testset "Slicing does not build the rest of an operand" begin
+    function split_bytes(n)
+        @variables x u[1:n] w[0:n] g(..)[1:n] M[1:n, 1:2] z::Vector{Real}
+        operands = Any[
+            u[1:(n - 1)], w[0:(n - 1)], u[n:-1:1], u[2:n][(n - 1):-1:1], g(x)[1:(n - 1)], M[:, 1],
+            u[1:(n - 1)] + w[1:(n - 1)], Symbolics.SConst(collect(1:n)),
+            Symbolics.Arr([x^i for i in 1:n]),
+            # computed vectors whose slices cannot be split through them
+            (x * M)[:, 1], (x * z)[1:(n - 1)],
+        ]
+        fields = [unwrap(x * unwrap(operand))[2:3] for operand in operands]
+        return map(field -> @allocated(Symbolics._scalarized(field)), fields)
+    end
+    split_bytes(10)
+    # building all components of an operand takes more than a megabyte
+    @test all(<(10^5), split_bytes(20_000))
+end
+
+@testset "`is_vector_operator` and `is_laplacian`" begin
+    @variables a b c f(a, b) g(..)[1:3] h(..)
+    vars = [a, b]
+    ∇ = Grad{false}(vars)
+    div = Divergence{false}(vars)
+    lap = Laplacian{false}(vars)
+    curl2 = Curl{false}(vars)(Num[f, f])
+    cases = [
+        (unwrap(∇(f)), true, false),
+        (unwrap(div(Num[f, f])), true, false),
+        (curl2, true, false),
+        (unwrap(Curl{false}([a, b, c])(g(a, b, c))), true, false),
+        (unwrap(lap(f)), true, true),
+        # a lazy divergence of a lazy gradient is not a `Laplacian`
+        (unwrap(div(∇(f))), true, false),
+        # eager results are ordinary expressions
+        (Divergence{true}(vars)(Num[f, f]), false, false),
+        (unwrap(Laplacian{true}(vars)(f)), false, false),
+        (unwrap(Differential(a)(f)), false, false),
+        (unwrap(sin(f)), false, false),
+        (unwrap(a), false, false),
+        (SymbolicUtils.Const{SymbolicUtils.SymReal}(1), false, false),
+    ]
+    for (term, vec_op, is_lap) in cases
+        @test Symbolics.is_vector_operator(term) === vec_op
+        @test Symbolics.is_laplacian(term) === is_lap
+    end
+    # Num and plain numbers
+    @test Symbolics.is_vector_operator(lap(f)) && Symbolics.is_laplacian(lap(f))
+    @test Symbolics.is_vector_operator(Num(curl2)) && !Symbolics.is_laplacian(Num(curl2))
+    @test !Symbolics.is_vector_operator(1) && !Symbolics.is_laplacian(1)
+    @test !is_derivative(unwrap(lap(f))) && is_derivative(Differential(a)(f))
+    eq = Differential(a)(f) ~ lap(f)
+    @test Symbolics.is_laplacian(eq.rhs) && !Symbolics.is_vector_operator(eq.lhs)
+    @test Symbolics.hasnode(Symbolics.is_laplacian, eq.rhs + 1)
 end
