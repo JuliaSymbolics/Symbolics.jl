@@ -151,6 +151,7 @@ canonequal(a, b) = isequal(simplify(unwrap_const(unwrap(a))), simplify(unwrap_co
                  Symbolics.derivative(sin(cos(x)), x),
                  -sin(x) * cos(cos(x))
                 )
+@test isequal(@inferred(Symbolics.derivative(sin(x), x)), cos(x))
 
 Symbolics.@register_symbolic no_der(x)
 @test canonequal(

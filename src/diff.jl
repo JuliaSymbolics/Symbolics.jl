@@ -552,6 +552,25 @@ passed differential and not any other Differentials it encounters.
 - `throw_no_derivative=false`: Whether to throw if a function with unknown
     derivative is encountered.
 """
+function indexed_array_diff(D::Differential, arg::BasicSymbolic{VartypeT}, arr::BasicSymbolic{VartypeT}, simplify::Bool, throw_no_derivative::Bool)::Union{Nothing, SymbolicT}
+    if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+        operation(arr) === ifelse_branching)
+        cond, iftrue, iffalse = arguments(arr)
+        idxs = map(unwrap_const, @view arguments(arg)[2:end])
+        return executediff(D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
+            simplify, throw_no_derivative)
+    elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+        slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
+        slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
+        der = map(slice) do a
+            executediff(D, a; simplify, throw_no_derivative)
+        end
+        all(_iszero_derivative, der) && return differential_zero(arg)
+        return SConst(der)[idxs...]
+    end
+    return nothing
+end
+
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=false, throw_no_derivative=false)
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
     order = floor(Int, D.order)
@@ -673,23 +692,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
                 arr = arguments(arg)[1]
-                if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
-                    operation(arr) === ifelse_branching)
-                    # Index each branch before differentiating, so the scalar chain rule
-                    # never attempts to differentiate an entire array-valued branch.
-                    cond, iftrue, iffalse = arguments(arr)
-                    idxs = map(unwrap_const, @view arguments(arg)[2:end])
-                    return executediff(D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
-                        simplify, throw_no_derivative)
-                elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
-                    slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
-                    slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
-                    der = map(slice) do a
-                        executediff(D, a; simplify, throw_no_derivative)
-                    end
-                    all(_iszero_derivative, der) && return differential_zero(arg)
-                    return SConst(der)[idxs...]
-                end
+                indexed_der = indexed_array_diff(D, arg, arr, simplify, throw_no_derivative)
+                indexed_der === nothing || return indexed_der
                 inner_args = arguments(arguments(arg)[1])
                 idx = SymbolicUtils.StableIndex(@views arguments(arg)[2:end])
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
@@ -2092,7 +2096,7 @@ its `E = true` variant and expanding the `Differential`s this produces. Vector
 results (`Grad`, `Curl`) are wrapped as an `array_literal` so expansion stays a
 single `SymbolicT`.
 """
-function executediff(op::LazyVectorOperator, arg::SymbolicT; simplify = false, throw_no_derivative = false)
+function executediff(op::LazyVectorOperator, arg::SymbolicT; simplify = false, throw_no_derivative = false)::SymbolicT
     res = _expanded_der_op(op)(arg)
     res isa AbstractVector || return expand_derivatives(res, simplify; throw_no_derivative)
     for i in eachindex(res)
