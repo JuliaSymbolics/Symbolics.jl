@@ -178,16 +178,6 @@ end
     end
 end
 
-is_expanded_polynomial(y) = !isdiv(y) && isequal(expand(y), y)
-
-# Expanded in independent coefficients, the discriminant of a repeated root cancels
-# exactly; after a compound is substituted for a coefficient, it can cancel
-# catastrophically instead, so `expand_cardano_for_c` regroups it then.
-function cardano_discriminant(Q, R)
-    D = Q^3 + R^2
-    return all(is_expanded_polynomial, (Q, R)) ? expand(D) : D
-end
-
 function slog(n)
     n = unwrap(n)
 

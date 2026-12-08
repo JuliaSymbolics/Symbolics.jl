@@ -58,7 +58,7 @@ function get_roots_deg3(expression, x)
     else
         # Independent principal cube roots break `S * T == -Q` for complex values,
         # including complex values substituted for symbolic coefficients later.
-        D = cardano_discriminant(Q, R)
+        D = Q^3 + R^2
         S = term(cardano_cbrt, Q, R, 1, D)
         T = term(cardano_cbrt, Q, R, 2, D)
         y = term(cardano_root, Q, R, D)

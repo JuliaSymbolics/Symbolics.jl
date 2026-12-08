@@ -803,24 +803,11 @@ numbered_expr(c::Num,args...;kwargs...) = error("Num found")
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
 
-function cardano_power(x, n, pow_available)
-    if !pow_available
-        return term(*, fill(x, n)...; type = symtype(x))
-    end
-    if !iscall(x) || (ismul(x) && count(issym, arguments(x)) == 1 && all(arg -> !iscall(arg), arguments(x)))
-        return x^n
-    end
-    return term(^, x, n; type = symtype(x))
-end
-
-function expand_cardano_for_c(O, pow_available)
+function expand_cardano_for_c(O)
     op = operation(O)
     op === cardano_cbrt || op === cardano_root || return O
     args = arguments(O)
     Q, R, D = args[1], args[2], args[op === cardano_cbrt ? 4 : 3]
-    if !is_expanded_polynomial(D)
-        D = cardano_power(Q, 3, pow_available) + cardano_power(R, 2, pow_available)
-    end
     sqrtD = term(ssqrt, D)
     S = term(scbrt, R + sqrtD)
     T = term(scbrt, R - sqrtD)
@@ -992,14 +979,12 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
 
     varnumbercache = buildvarnumbercache(args...)
-    pow_available = string(lhsname) != "pow" && all(i -> string(rhsnames[i]) != "pow", 1:length(args))
-    rewrite_call(O) = expand_cardano_for_c(O, pow_available)
     equations = String[]
     for col in 1:size(ex, 2), row in 1:size(ex, 1)
         lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
         rhs = numbered_expr(
             value(ex[row, col]), varnumbercache, args...; lhsname = lhsname,
-            rhsnames = rhsnames, offset = -1, rewrite_call
+            rhsnames = rhsnames, offset = -1, rewrite_call = expand_cardano_for_c
         )
         push!(equations, string(lhs, " = ", coperators(rhs), ";"))
     end
