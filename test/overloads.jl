@@ -1,9 +1,11 @@
 using Symbolics: Sym, FnType, Term, value, scalarize
 using Symbolics
 using LinearAlgebra
-using SparseArrays: sparse
+using SparseArrays: sparse, sparsevec
+using StaticArraysCore: SArray
+import SpecialFunctions
 using Test
-using SymbolicUtils: evaluate
+using SymbolicUtils: BasicSymbolic, evaluate
 
 a, b, c = :runtime_symbol_value, :value_b, :value_c
 vars = @variables t $a $b(t) $c(t)[1:3]
@@ -20,6 +22,41 @@ vars = @variables a,b,c,d,e,f,g,h,i
 @test isequal(transpose(a), a)
 @test isequal(a', a)
 @test isequal(sincos(a), (sin(a), cos(a)))
+
+# https://github.com/JuliaSymbolics/Symbolics.jl/issues/1763
+@test isequal(sincospi(a), (sinpi(a), cospi(a)))
+@test isinteger(Num(2))
+@test !isinteger(Num(2.5))
+@test !isinteger(a)
+@variables nint::Int
+@test isinteger(nint)
+@variables zcplx::Complex
+# `sinpi(::Complex{Num})` / `cospi(::Complex{Num})` go through `Base`'s
+# complex implementations, which dispatch on `isinteger(::Num)`.
+@test sinpi(zcplx) isa Complex{Num}
+@test cospi(zcplx) isa Complex{Num}
+@test sincospi(zcplx) isa Tuple{Complex{Num}, Complex{Num}}
+
+@testset "isinf/isnan/isfinite on Num" begin
+    for v in (Inf, -Inf)
+        @test isinf(Num(v))
+        @test !isnan(Num(v))
+        @test !isfinite(Num(v))
+    end
+    @test !isinf(Num(NaN))
+    @test isnan(Num(NaN))
+    @test !isfinite(Num(NaN))
+    for v in (1.0, 0)
+        @test !isinf(Num(v))
+        @test !isnan(Num(v))
+        @test isfinite(Num(v))
+    end
+    @test !isinf(a)
+    @test !isnan(a)
+    @test isfinite(a)
+    @test isfinite(a + b)
+    @test_nowarn lu(Num[a 1; b 2], NoPivot())
+end
 
 @test substitute(a ~ b, Dict(a=>1, b=>c)) == (1 ~ c)
 
@@ -110,6 +147,35 @@ M = [1 a; 0 2]
 M \ b
 M \ [1, 2]
 
+@testset "Cofactor solves and numeric substitution" begin
+    @variables M[1:2, 1:2] v[1:2]
+    Ms = scalarize(M)
+    vs = scalarize(v)
+    sol_inv = inv(Ms) * vs
+    d = det(Ms)
+    sol_cramer = [det(hcat(Ms[:, 1:(i - 1)], vs, Ms[:, (i + 1):end])) / d
+                  for i in axes(Ms, 2)]
+
+    substitutions(A, b) = Dict((Ms .=> A)..., (vs .=> b)...)
+    specialize(exprs, values) = value.(substitute.(exprs, Ref(values)))
+
+    zero_pivot = substitutions([0.0 1.0; 1.0 1.0], [1.0, 2.0])
+    @test specialize(sol_inv, zero_pivot) == [1.0, 1.0]
+    @test specialize(sol_cramer, zero_pivot) == [1.0, 1.0]
+
+    scale = big(1) // big(10)^200
+    exact = substitutions(scale .* [1 1; 1 2], scale .* [3, 5])
+    @test specialize(sol_inv, exact) == [1, 2]
+    @test specialize(sol_cramer, exact) == [1, 2]
+
+    floating = substitutions(1.0e-200 .* [1.0 1.0; 1.0 2.0], 1.0e-200 .* [3.0, 5.0])
+    A_num = specialize(Ms, floating)
+    b_num = specialize(vs, floating)
+    @test A_num isa Matrix{Float64}
+    @test b_num isa Vector{Float64}
+    @test A_num \ b_num ≈ [1.0, 2.0]
+end
+
 # test det
 @variables X[1:4,1:4]
 d1 = det(X, laplace=true)
@@ -147,6 +213,101 @@ z2 = c + d * im
 @test isequal(z1 - 2, Complex(a - 2, b))
 @test isequal(2 - z1, Complex(2 - a, -b))
 @test isequal(z1 ^ 2, a^2 - b^2 + 2a*b*im)
+
+@testset "Num dispatch intersections" begin
+    @test Num(1 + 0im) isa Num
+    @test_throws InexactError Num(1 + 2im)
+    @test_throws InexactError convert(Num, 1 + 2im)
+    @test (1 + 2im == a) isa Num
+    @test (a == 1 + 2im) isa Num
+    @test (Base.MathConstants.pi == a) isa Num
+    @test (a == Base.MathConstants.pi) isa Num
+    @test !isequal(1 + 2im, a)
+    @test !isequal(a, 1 + 2im)
+    @test isequal((Complex(a, b)^false), Complex(1, 0))
+    @test promote_type(Complex{Float64}, Num) === Complex{Num}
+
+    for value in (1.0, 1 + 2im, unwrap(a))
+        @test (SymbolicUtils.:<ₑ(a, value)) isa Bool
+        @test (SymbolicUtils.:<ₑ(value, a)) isa Bool
+    end
+end
+
+@testset "Num package-array intersections" begin
+    bits = BitVector([true, false])
+    sparse_vector = sparsevec([1], [1.0], 2)
+    static_vector = SArray{Tuple{2}}((1.0, 2.0))
+
+    @test bits / a isa BasicSymbolic
+    @test a / bits isa BasicSymbolic
+    @test sparse_vector / a isa BasicSymbolic
+    @test static_vector / a isa BasicSymbolic
+    @test a \ static_vector isa BasicSymbolic
+    @test view([1.0 2.0; 3.0 4.0], :, :) / a isa BasicSymbolic
+    @test a \ view([1.0, 2.0], :) isa BasicSymbolic
+    @test sparse([1.0 0.0; 0.0 2.0]) / a isa BasicSymbolic
+    @test a / (1:3) isa BasicSymbolic
+    @test (a in 1:3) isa BasicSymbolic
+    @test (a in static_vector) isa BasicSymbolic
+    for values in (
+            view([1.0, 2.0], :), Diagonal([1.0, 2.0]),
+            Symmetric([1.0 0.0; 0.0 2.0]), adjoint([1.0, 2.0]),
+        )
+        @test (a in values) isa BasicSymbolic
+    end
+
+    upper = UpperTriangular(Num[1 1; 0 1])
+    upper_rhs = sparsevec([1, 2], Num[2, 1], 2)
+    @test ldiv!(upper, upper_rhs) == Num[1, 1]
+    upper_rhs = sparsevec([1, 2], Num[2, 1], 2)
+    upper_output = Num[0, 0]
+    @test ldiv!(upper, upper_rhs, upper_output) == Num[1, 1]
+
+    unit_lower = UnitLowerTriangular(Num[1 0; 1 1])
+    lower_rhs = sparsevec([1, 2], Num[1, 2], 2)
+    @test ldiv!(unit_lower, lower_rhs) == Num[1, 1]
+    lower_rhs = sparsevec([1, 2], Num[1, 2], 2)
+    lower_output = Num[0, 0]
+    @test ldiv!(unit_lower, lower_rhs, lower_output) == Num[1, 1]
+end
+
+@testset "Num scalar method intersections" begin
+    for f in (
+            SpecialFunctions.besseli, SpecialFunctions.besselj,
+            SpecialFunctions.besselk, SpecialFunctions.bessely,
+        )
+        @test f(a, 1.0) isa Num
+        @test f(a, 1.0im) isa Num
+    end
+    @test copysign(1, a) isa Num
+    @test copysign(1.0f0, a) isa Num
+    @test copysign(1.0, a) isa Num
+    @test SpecialFunctions.polygamma(1, a) isa Num
+end
+
+@testset "Num structured-array intersections" begin
+    structured = (
+        Bidiagonal([1.0, 2.0], [3.0], :U),
+        Diagonal([1.0, 2.0]),
+        Tridiagonal([1.0], [2.0, 3.0], [4.0]),
+        SymTridiagonal([1.0, 2.0], [3.0]),
+        Symmetric([1.0 2.0; 2.0 3.0]),
+        Hermitian([1.0 2.0; 2.0 3.0]),
+        UpperHessenberg([1.0 2.0; 3.0 4.0]),
+        UpperTriangular([1.0 2.0; 0.0 3.0]),
+        LowerTriangular([1.0 0.0; 2.0 3.0]),
+        UnitUpperTriangular([1.0 2.0; 0.0 1.0]),
+        UnitLowerTriangular([1.0 0.0; 2.0 1.0]),
+    )
+    for matrix in structured
+        @test (matrix / a) isa BasicSymbolic
+        @test (a \ matrix) isa BasicSymbolic
+    end
+    for matrix in (structured[2], structured[4], structured[5], structured[6])
+        @test (matrix^a) isa BasicSymbolic
+    end
+    @test (a^[1.0 0.0; 0.0 1.0]) isa BasicSymbolic
+end
 
 @test isequal((0 ~ a+0*im), 0 ~ a)
 @test isequal((im ~ b+c*im), [0 ~ b; 1 ~ c])
@@ -257,3 +418,12 @@ sx = fill(x, 3)
 @test isequal(scalarize(X + sX), scalarize(X) + sX)
 @test isequal(scalarize(X * sX), scalarize(X) * sX)
 @test isequal(scalarize(X * sx), scalarize(X) * sx)
+
+@testset "Equations from nonsymbolic operands" begin
+    @variables x y
+    @test (1 ~ 3) isa Equation
+    @test (nothing ~ nothing) isa Equation
+    @test ([x, y] ~ [1, 2]) isa Equation
+    @test isequal(substitute(x ~ y, Dict(x => 1, y => 2)), Equation(1, 2))
+    @test copysign(1 // 2, x) isa Num
+end

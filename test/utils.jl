@@ -1,10 +1,13 @@
 using Symbolics
-import Symbolics: symbolic_to_float, var_from_nested_derivative, unwrap, 
+import Symbolics: symbolic_to_float, var_from_nested_derivative, unwrap, value,
                   isblock, flatten_expr!, get_variables, get_differential_vars,
-                  is_singleton, diff2term, tosymbol, lower_varname, 
+                  is_singleton, diff2term, tosymbol, lower_varname,
                   degree, coeff
+using Symbolics: gather_factor
 import SymbolicUtils
 using SymbolicUtils: symtype
+import DynamicQuantities
+import ForwardDiff
 using SparseArrays
 using Test
 
@@ -56,10 +59,37 @@ end
 
 @testset "fixpoint_sub maxiters" begin
     @variables x y
+    VERSION >= v"1.11" && @test Base.ispublic(Symbolics, :fixpoint_sub)
     expr = Symbolics.fixpoint_sub(x, Dict(x => y, y => x))
     @test isequal(expr, y)
     expr = Symbolics.fixpoint_sub(x, Dict(x => y, y => x); maxiters = 9)
     @test isequal(expr, x)
+end
+
+@testset "public API docstrings" begin
+    @test @doc(Symbolics.Arr) !== nothing
+    @test @doc(Symbolics.NAMESPACE_SEPARATOR) !== nothing
+    @test @doc(Symbolics.get_variables!) !== nothing
+    @test @doc(Symbolics.map_subscripts) !== nothing
+    @test @doc(Symbolics.@symbolic_wrap) !== nothing
+    @test @doc(Symbolics.@wrapped) !== nothing
+end
+
+@testset "wrapper macro public API" begin
+    VERSION >= v"1.11" && @test Base.ispublic(Symbolics, Symbol("@symbolic_wrap"))
+    VERSION >= v"1.11" && @test Base.ispublic(Symbolics, Symbol("@wrapped"))
+end
+
+@testset "fixpoint_sub warn_maxiters" begin
+    @variables x y
+    # circular rules hit maxiters — warning should fire by default
+    @test_logs (:warn,) Symbolics.fixpoint_sub(x, Dict(x => y, y => x); maxiters = 9)
+    # warn_maxiters = false suppresses the warning
+    @test_logs Symbolics.fixpoint_sub(x, Dict(x => y, y => x); maxiters = 9, warn_maxiters = false)
+    # FixpointSubstituter directly
+    @variables x y
+    subber = Symbolics.FixpointSubstituter{false}(Dict(x => y, y => x); maxiters = 9, warn_maxiters = false)
+    @test_logs isequal(subber(x), x)
 end
 
 @testset "Issue#1342 substitute working on called symbolics" begin
@@ -130,6 +160,51 @@ end
     @test coeff(expr2, x^2) == 1
 end
 
+@testset "gather_factor" begin
+    @variables a b x y
+
+    # basic single-variable collection
+    @test isequal(expand(gather_factor(3x + 2x, x) - 5x), 0)
+
+    # issue example: collect w.r.t. x
+    expr = a*b*x + a*b + b*x
+    gx = gather_factor(expr, x)
+    @test isequal(expand(gx - expr), 0)
+    @test isequal(Symbolics.coeff(gx, x), a*b + b)
+    # constant part (x^0) should equal a*b; verify via expand after subtracting
+    @test isequal(expand(gx - (a*b + b)*x - a*b), 0)
+
+    # collect w.r.t. b
+    gb = gather_factor(expr, b)
+    @test isequal(expand(gb - expr), 0)
+    @test isequal(Symbolics.coeff(gb, b), a*x + a + x)
+
+    # quadratic in x
+    quad = x^2 + 2x + 1
+    gq = gather_factor(quad, x)
+    @test isequal(expand(gq - quad), 0)
+    @test isequal(Symbolics.coeff(gq, x^2), 1)
+    @test isequal(Symbolics.coeff(gq, x), 2)
+
+    # higher-degree terms
+    expr2 = a*x^2 + b*x^2 + a*x
+    gx2 = gather_factor(expr2, x)
+    @test isequal(expand(gx2 - expr2), 0)
+    @test isequal(Symbolics.coeff(gx2, x^2), a + b)
+    @test isequal(Symbolics.coeff(gx2, x), a)
+
+    # constant-only expression (no sym)
+    @test isequal(gather_factor(a*b, x), a*b)
+
+    # expr is already just sym
+    @test isequal(gather_factor(x, x), x)
+
+    # multi-symbol: sequential collection
+    expr3 = a*x + b*x + a*y + b*y
+    gxy = gather_factor(expr3, [x, y])
+    @test isequal(expand(gxy - expr3), 0)
+end
+
 @testset "diff2term" begin
     @variables x t u(x, t) z(t)
     Dt = Differential(t)
@@ -150,6 +225,41 @@ end
         xtt = diff2term(D(xt))
         xtt_true = diff2term(unwrap(D(D(x[1]))))
         @test isequal(xtt, xtt_true)
+    end
+    @testset "array indexing" begin
+        for dims in ((4,), (3, 4))
+            @variables t x(t)[(1:n for n in dims)...]
+            D = Differential(t)
+            indices = length(dims) == 1 ?
+                ((2,), (2:3,), (1:2:3,), (:,)) :
+                ((2, 1), (2:3, 1), (1:2:3, 2), (:, 2:3), (1:2, 2:3))
+            for idx in indices
+                @test isequal(diff2term(D(x[idx...])), diff2term(D(x))[idx...])
+                @test isequal(diff2term(D(D(x[idx...]))), diff2term(D(D(x)))[idx...])
+            end
+        end
+    end
+
+    @testset "diff2term rejects derivatives of non-variables" begin
+        @variables t x(t) y(t)
+        D = Differential(t)
+        err1 = try
+            diff2term(value(D(x * exp(-1 / y))))
+            nothing
+        catch e
+            e
+        end
+        @test err1 isa ArgumentError
+        @test occursin("expand_derivatives", sprint(showerror, err1))
+
+        err2 = try
+            diff2term(value(D(-x - y + 1)))
+            nothing
+        catch e
+            e
+        end
+        @test err2 isa ArgumentError
+        @test occursin("expand_derivatives", sprint(showerror, err2))
     end
 end
 
@@ -285,6 +395,23 @@ end
     @test Set(terms(-x - y + z)) == Set([-x, -y, z])
 end
 
+struct OrderOnlyReal <: Real
+    v::Int
+end
+Base.isless(a::OrderOnlyReal, b::OrderOnlyReal) = isless(a.v, b.v)
+Base.isequal(a::OrderOnlyReal, b::OrderOnlyReal) = isequal(a.v, b.v)
+Base.hash(a::OrderOnlyReal, h::UInt) = hash(a.v, hash(:OrderOnlyReal, h))
+
+struct OrderOnlyFloat <: AbstractFloat
+    v::Int
+    tag::Bool
+end
+Base.isless(a::OrderOnlyFloat, b::OrderOnlyFloat) = isless(a.v, b.v)
+Base.isequal(a::OrderOnlyFloat, b::OrderOnlyFloat) = isequal(a.v, b.v)
+Base.hash(a::OrderOnlyFloat, h::UInt) = hash(a.v, hash(:OrderOnlyFloat, h))
+Base.promote_rule(::Type{OrderOnlyFloat}, ::Type{Float64}) = Float64
+Base.convert(::Type{Float64}, a::OrderOnlyFloat) = Float64(a.v)
+
 @testset "evaluate" begin
     @variables x y
     eqn_1 = x ~ y 
@@ -297,6 +424,64 @@ end
     @test Symbolics.evaluate(gtr, Dict(x => 2, y => 1))
     @test Symbolics.evaluate(ltr, Dict(x => 1, y => 2))
     @test !Symbolics.evaluate(ltr, Dict(x => 2, y => 1))
+
+    for val in (1, 2 // 3, 0.5)
+        subs = Dict(x => val, y => val)
+        @test Symbolics.evaluate(gtr, subs)
+        @test Symbolics.evaluate(ltr, subs)
+    end
+
+    # A `Real` that only implements the ordering interface.
+    lo, hi = OrderOnlyReal(1), OrderOnlyReal(2)
+    @test Symbolics.evaluate(ltr, Dict(x => lo, y => lo))
+    @test Symbolics.evaluate(gtr, Dict(x => lo, y => lo))
+    @test Symbolics.evaluate(ltr, Dict(x => lo, y => hi))
+    @test Symbolics.evaluate(gtr, Dict(x => hi, y => lo))
+    @test !Symbolics.evaluate(ltr, Dict(x => hi, y => lo))
+    @test !Symbolics.evaluate(gtr, Dict(x => lo, y => hi))
+
+    subs = Dict(x => OrderOnlyFloat(1, true), y => OrderOnlyFloat(1, false))
+    @test Symbolics.evaluate(ltr, subs)
+    @test Symbolics.evaluate(gtr, subs)
+
+    dnan = ForwardDiff.Dual(NaN, 1.0)
+    meter = DynamicQuantities.u"m"
+    qnan = NaN * meter
+    function test_unordered(a, b)
+        subs = Dict{Num, Number}(x => a, y => b)
+        @test !Symbolics.evaluate(ltr, subs)
+        @test !Symbolics.evaluate(gtr, subs)
+    end
+    reals = (1.0, lo, OrderOnlyFloat(1, true))
+    for (nan, others) in ((NaN, reals), (dnan, reals), (qnan, (meter,)))
+        test_unordered(nan, nan)
+        for other in others
+            test_unordered(nan, other)
+            test_unordered(other, nan)
+        end
+    end
+
+    seconds = NaN * DynamicQuantities.u"s"
+    qm, qs = DynamicQuantities.RealQuantity.((meter, seconds))
+    dm, ds = ForwardDiff.Dual(qm, qm), ForwardDiff.Dual(qs, qs)
+    for (a, b) in ((meter, seconds), (qm, qs), (dm, ds), (1.0, ds))
+        subs = Dict{Num, Number}(x => a, y => b)
+        @test_throws DynamicQuantities.DimensionError Symbolics.evaluate(ltr, subs)
+        @test_throws DynamicQuantities.DimensionError Symbolics.evaluate(gtr, subs)
+    end
+    tagged_nan = ForwardDiff.Dual{:a}(NaN, 1.0)
+    subs = Dict{Num, Number}(x => tagged_nan, y => ForwardDiff.Dual{:b}(1.0, 1.0))
+    @test_throws "Dual tags" Symbolics.evaluate(ltr, subs)
+    @test_throws "Dual tags" Symbolics.evaluate(gtr, subs)
+    subs = Dict{Num, Number}(x => 1 + im, y => dnan)
+    @test_throws MethodError Symbolics.evaluate(ltr, subs)
+    @test_throws MethodError Symbolics.evaluate(gtr, subs)
+
+    for (a, b) in ((-0.0, 0.0), (0.0, -0.0), (-0.0, 0), (0, -0.0))
+        subs = Dict{Num, Real}(x => a, y => b)
+        @test Symbolics.evaluate(ltr, subs)
+        @test Symbolics.evaluate(gtr, subs)
+    end
 end
 
 @testset "Issue #1683: Scalarization of `Num` retains type" begin

@@ -18,6 +18,8 @@ Symbolics.jl gives functions which allow for translating to and from SymPy expre
 ```@docs
 Symbolics.symbolics_to_sympy
 Symbolics.sympy_to_symbolics
+Symbolics.symbolics_to_sympy_pythoncall
+Symbolics.sympy_pythoncall_to_symbolics
 ```
 
 In addition, many of the features pages include docstrings for functionality given by this bridge.
@@ -30,12 +32,14 @@ These functions all have `sympy` in the name, and includes:
 * `sympy_limit`
 * `sympy_simplify`
 * `sympy_ode_solve`
+* `sympy_pythoncall_to_symbolics`
+* `sympy_pythoncall_simplify`
 
 ## Using Symbolics.jl with Mathematica / Wolfram's MathLink
 
 The library [SymbolicsMathLink.jl](https://github.com/eswagel/SymbolicsMathLink.jl) is capable of
 converting Symbolics.jl expressions for use with Mathematica calls via Wolfram's MathLink.
-The package requires an installation of either [Mathematica](http://www.wolfram.com/mathematica/) or the free [Wolfram Engine](https://www.wolfram.com/engine/). It will attempt to find the installation at build time; if this fails, please see the [installation troubleshoot on the MathLink.jl README](https://github.com/JuliaInterop/MathLink.jl?tab=readme-ov-file#installation-troubleshoot).
+The package requires an installation of either [Mathematica](http://www.wolfram.com/mathematica/) or the free Wolfram Engine. It will attempt to find the installation at build time; if this fails, please see the [installation troubleshoot on the MathLink.jl README](https://github.com/JuliaInterop/MathLink.jl?tab=readme-ov-file#installation-troubleshoot).
 
 Round-trip conversion is given by the functions:
 
