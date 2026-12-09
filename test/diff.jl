@@ -1859,4 +1859,13 @@ end
     end
     # without `simplify` the result is not simplified
     @test !isequal(expand_derivatives(D(f)), 1)
+    # `hessian`, `sparsehessian` and nested `expand_derivatives` give the same expressions
+    V = [x, y, z]
+    for e in (sqrt(x^2) * y * z, sin(x) / cos(x) * y + tan(x) * z, tanh(x * y) + sech(x * y)^2 * z)
+        Hd = Symbolics.hessian(e, V; simplify = true)
+        Hs = collect(Symbolics.sparsehessian(e, V; simplify = true))
+        He = [expand_derivatives(Differential(V[i])(Differential(V[j])(e)), true) for i in 1:3, j in 1:3]
+        @test isequal(Hd, Hs)
+        @test isequal(He, Hs)
+    end
 end
