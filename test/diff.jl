@@ -1842,3 +1842,44 @@ end
     @test Symbolics.is_laplacian(eq.rhs) && !Symbolics.is_vector_operator(eq.lhs)
     @test Symbolics.hasnode(Symbolics.is_laplacian, eq.rhs + 1)
 end
+
+@testset "`simplify = true` simplifies the derivative" begin
+    @variables x y z
+    D = Differential(x)
+    f = x * sin(x)^2 + x * cos(x)^2              # x, so d/dx is 1
+    g = x^2 * sin(y)^2 + x^2 * cos(y)^2          # x^2
+    @test isequal(expand_derivatives(D(f), true), 1)
+    @test isequal(expand_derivatives(D(D(f * x)), true), 2)
+    @test isequal(expand_derivatives(D(f) + Differential(y)(g), true), 1)
+    @test isequal(Symbolics.derivative(f, x; simplify = true), 1)
+    @test isequal(Symbolics.gradient(f, [x, y]; simplify = true), [1, 0])
+    @test isequal(Symbolics.jacobian([f, g], [x, y]; simplify = true), [1 0; 2x 0])
+    @test isequal(collect(Symbolics.sparsejacobian([f, g], [x, y]; simplify = true)), [1 0; 2x 0])
+    @test isequal(Symbolics.hessian(g, [x, y]; simplify = true), [2 0; 0 0])
+    @test isequal(collect(Symbolics.sparsehessian(g, [x, y]; simplify = true)), [2 0; 0 0])
+    @test isequal(Num(Symbolics.executediff(D, unwrap(f); simplify = true)), 1)
+    # an entry that is zero only after simplification: the sparsity pattern stays structural
+    h = y * (sin(x)^2 + cos(x)^2 - 1) + x
+    J = Symbolics.sparsejacobian([h], [x, y]; simplify = true)
+    @test SparseArrays.nnz(J) == 2 && isequal(collect(J), [1 0])
+    # simplification gives the same values as no simplification
+    for e in (sqrt(x^2) * y, (x^2 - 1) / (x - 1) * y, exp(x + y) - exp(x) * exp(y) + z)
+        H0 = Symbolics.hessian(e, [x, y, z])
+        H1 = Symbolics.hessian(e, [x, y, z]; simplify = true)
+        for p in ((0.7, -1.3, 0.4), (-2.1, 0.5, -0.9))
+            at(M) = Symbolics.value.(substitute(M, Dict(zip((x, y, z), p)); fold = Val(true)))
+            @test isapprox(at(H0), at(H1); atol = 1e-12)
+        end
+    end
+    # without `simplify` the result is not simplified
+    @test !isequal(expand_derivatives(D(f)), 1)
+    # `hessian`, `sparsehessian` and nested `expand_derivatives` give the same expressions
+    V = [x, y, z]
+    for e in (sqrt(x^2) * y * z, sin(x) / cos(x) * y + tan(x) * z, tanh(x * y) + sech(x * y)^2 * z)
+        Hd = Symbolics.hessian(e, V; simplify = true)
+        Hs = collect(Symbolics.sparsehessian(e, V; simplify = true))
+        He = [expand_derivatives(Differential(V[i])(Differential(V[j])(e)), true) for i in 1:3, j in 1:3]
+        @test isequal(Hd, Hs)
+        @test isequal(He, Hs)
+    end
+end

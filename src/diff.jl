@@ -553,6 +553,8 @@ passed differential and not any other Differentials it encounters.
     derivative is encountered.
 """
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=false, throw_no_derivative=false)
+    # simplify the final result once; the recursion below runs with `simplify = false`
+    simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
     order = floor(Int, D.order)
     if order > 1
@@ -1275,7 +1277,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function hessian(O, vars::AbstractVector; simplify=false, kwargs...)
     vars = map(value, vars)
-    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify=simplify, kwargs...)))
+    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify=false, kwargs...)))
     n = length(vars)
     H = Array{Num, 2}(undef,(n, n))
     fill!(H, 0)
