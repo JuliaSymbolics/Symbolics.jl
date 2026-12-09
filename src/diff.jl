@@ -1277,7 +1277,6 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function hessian(O, vars::AbstractVector; simplify=false, kwargs...)
     vars = map(value, vars)
-    # simplify only the second derivatives, as `sparsehessian` does
     first_derivs = map(value, vec(jacobian([values(O)], vars; simplify=false, kwargs...)))
     n = length(vars)
     H = Array{Num, 2}(undef,(n, n))
