@@ -39,6 +39,43 @@ using Test
     @test isequal(sorted_vars3, Set([c, t, x, y]))
 end
 
+@testset "get_variables with an allowlist" begin
+    @variables x y z w
+    ex = x + y * z + sin(w)
+    ux, uy = unwrap(x), unwrap(y)
+    expected = Set([ux, uy])
+
+    for allowed in ([x, y], [ux, uy], Set([ux, uy]), Set{Any}([ux, uy]), keys(Dict(ux => 1, uy => 2)))
+        @test isequal(Set(get_variables(ex, allowed)), expected)
+        buffer = Set()
+        Symbolics.get_variables!(buffer, ex, allowed)
+        @test isequal(buffer, expected)
+    end
+
+    # `IdSet` compares with `===`, but allowlist membership is decided by `isequal`
+    ux_meta = SymbolicUtils.setmetadata(ux, Symbolics.VariableDefaultValue, 1.0)
+    @test isequal(ux_meta, ux) && ux_meta !== ux
+    idset = Base.IdSet{Any}()
+    push!(idset, ux_meta)
+    @test isequal(only(get_variables(ex, idset)), ux)
+
+    # the allowlist may also be the output buffer
+    allowed = Set([ux, uy])
+    Symbolics.get_variables!(allowed, x + z, allowed)
+    @test isequal(allowed, expected)
+
+    # searching against a `Set` does not allocate in proportion to its size
+    function allowlist_allocations(n)
+        vars = unwrap.(Symbolics.variables(:a, 1:n))
+        allowed = Set(vars)
+        buffer = empty(allowed)
+        expr = vars[1] + vars[2]
+        Symbolics.get_variables!(buffer, expr, allowed)
+        return @allocated Symbolics.get_variables!(buffer, expr, allowed)
+    end
+    @test allowlist_allocations(10_000) < allowlist_allocations(10) + 10_000
+end
+
 @testset "symbolic_to_float" begin
     @variables x
     @test symbolic_to_float((1//2 * x)/x) isa Rational{Int}
