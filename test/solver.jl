@@ -788,8 +788,8 @@ end
 end
 
 @testset "integer factoring for radicands agrees with Primes" begin
-    @test which(Symbolics._factor_integer, (BigInt,)).module ===
-        Base.get_extension(Symbolics, :SymbolicsNemoExt)
+    ext = Base.get_extension(Symbolics, :SymbolicsNemoExt)
+    @test which(Symbolics._factor_integer, (BigInt,)).module === ext
 
     p, q = big(32416190071), big(32416187567)
     m89, m107 = big(2)^89 - 1, big(2)^107 - 1 # primes
@@ -799,6 +799,9 @@ end
         @test Dict(Symbolics._factor_integer(n)) == Dict(Symbolics.Primes.factor(n))
     end
     @test Dict(Symbolics._factor_integer(360)) == Dict(Symbolics.Primes.factor(360))
+    # small radicands skip FLINT, so compare it on them directly too
+    @test Symbolics._factor_integer(big(360)) isa Symbolics.Primes.Factorization
+    @test all(ext.flint_factor(big(n)) == Dict(Symbolics.Primes.factor(big(n))) for n in 2:1000)
     # too slow to cross-check with Primes
     @test Dict(Symbolics._factor_integer(m89^2)) == Dict(m89 => 2)
 
@@ -807,6 +810,12 @@ end
     @test isequal(root(-p^2), im * p)
     @test isequal(root(p^2 * q), p * Symbolics.term(sqrt, q))
     @test isequal(root(p^2 // q^2), p // q)
+
+    # a FLINT error falls back to Primes, but an interrupt propagates
+    fails(_) = error("mkstemp failed")
+    @test Dict(ext.factor_with_fallback(p^2 * q, fails)) == Dict(p => 2, q => 1)
+    @test_throws InterruptException ext.factor_with_fallback(p, _ -> throw(InterruptException()))
+    @test ext.factor_with_fallback(p^2 * q) == Dict(p => 2, q => 1)
 
     # `Nemo.factor` records large primes in an unsynchronised global, which is not
     # thread safe; solving must not go through it.
