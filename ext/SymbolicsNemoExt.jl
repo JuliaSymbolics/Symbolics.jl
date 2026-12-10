@@ -60,6 +60,12 @@ function Symbolics.factor_use_nemo(poly::Num)
     return sym_unit, sym_factors
 end
 
+function Symbolics._factor_integer(n::BigInt)
+    # `Nemo.factor` rejects 0 and reports the sign separately.
+    n <= 1 && return invoke(Symbolics._factor_integer, Tuple{Integer}, n)
+    return Dict(BigInt(p) => e for (p, e) in Nemo.factor(Nemo.ZZ(n)))
+end
+
 # Helps with precompilation time
 # PrecompileTools.@setup_workload begin
 #     @variables a b c x y z

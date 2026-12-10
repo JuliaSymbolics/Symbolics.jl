@@ -786,3 +786,21 @@ end
     expected = sort_roots([-sqrt(2.0), -1.0, 1.0, sqrt(2.0)])
     @test all(isapprox.(numeric, expected; atol = 1.0e-6))
 end
+
+@testset "integer factoring for radicands agrees with Primes" begin
+    @test which(Symbolics._factor_integer, (BigInt,)).module ===
+        Base.get_extension(Symbolics, :SymbolicsNemoExt)
+
+    p, q = big(32416190071), big(32416187567)
+    large = [p, p^2, p * q, 4p * q, p^2 * q, p^3 * q^2, (p * q)^2, big(2)^100, big(10)^30]
+    for n in [big.(-100:1000); large; -large]
+        @test Dict(Symbolics._factor_integer(n)) == Dict(Symbolics.Primes.factor(n))
+    end
+    @test Dict(Symbolics._factor_integer(360)) == Dict(Symbolics.Primes.factor(360))
+
+    root(n) = Symbolics.postprocess_root(Symbolics.term(sqrt, n))
+    @test isequal(root(p^2), p)
+    @test isequal(root(-p^2), im * p)
+    @test isequal(root(p^2 * q), p * Symbolics.term(sqrt, q))
+    @test isequal(root(p^2 // q^2), p // q)
+end
