@@ -1,6 +1,7 @@
 using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
+using StaticArrays: SArray
 using Symbolics: value
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
 @variables a b c1 c2 c3 d e g
@@ -511,6 +512,21 @@ end
     form = Symbolics.ShardedForm(5, 3)
     f = build_function(matrix, x; parallel = form, expression = Val(false))[1]
     @test f(3.0)::Matrix{Float64} == reshape(4.0:394.0, 17, 23)
+
+    # element types are promoted once, so no value is rounded on the way to the output type
+    @variables a b c d
+    f = build_function(
+        [a, b, c, d, a, b, c, d], a, b, c, d;
+        parallel = Symbolics.ShardedForm(1, 2), expression = Val(false), iip_config = (true, false)
+    )[1]
+    out = f(9007199254740993, 0.0, big(0), big(0))::Vector{BigFloat}
+    @test out[1] == out[5] == 9007199254740993
+
+    f = build_function(
+        [x + i for i in 1:12], x; parallel = Symbolics.ShardedForm(1, 2), similarto = SArray,
+        expression = Val(false), iip_config = (true, false)
+    )[1]
+    @test f(3)::SArray == 4:15
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin

@@ -510,7 +510,8 @@ function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
     per_part = ceil(Int, length(arr) / s.ncalls)
     slices = collect(Iterators.partition(arr, per_part))
     fs = map(slice -> _shard_func(s, closed_args, slice, similarto), slices)
-    return Func(closed_args, [], SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], vcat))
+    # concatenating here would copy at every level and promote element types too early
+    return Func(closed_args, [], SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], tuple))
 end
 
 struct Funcall{F, T}
@@ -524,7 +525,39 @@ struct VcatReshape{Dims}
     dims::Dims
 end
 
-(c::VcatReshape)(xs...) = reshape(vcat(xs...), c.dims)
+(c::VcatReshape)(xs...) = reshape(_concat_shards(xs), c.dims)
+
+# A shard result is an array, or a tuple of shard results if the shard was subdivided.
+_concat_shards(xs::Tuple{Vararg{AbstractArray}}) = vcat(xs...)
+
+function _concat_shards(xs::Tuple)
+    # other array types (e.g. static arrays) need `vcat` to pick the output type
+    _vector_leaves(xs) || return vcat(_flatten_shards(xs)...)
+    out = Vector{_leaf_eltype(xs)}(undef, _leaf_length(xs))
+    _copy_leaves!(out, 1, xs)
+    return out
+end
+
+_vector_leaves(x) = x isa Vector
+_vector_leaves(x::Tuple) = all(_vector_leaves, x)
+
+_flatten_shards(x) = (x,)
+_flatten_shards(x::Tuple) = reduce((leaves, y) -> (leaves..., _flatten_shards(y)...), x; init = ())
+
+_leaf_eltype(x) = eltype(x)
+_leaf_eltype(x::Tuple) = promote_type(map(_leaf_eltype, x)...)
+
+_leaf_length(x) = length(x)
+_leaf_length(x::Tuple) = sum(map(_leaf_length, x))
+
+function _copy_leaves!(out, offset, x)
+    copyto!(out, offset, x, 1, length(x))
+    return offset + length(x)
+end
+_copy_leaves!(out, offset, x::Tuple{Any}) = _copy_leaves!(out, offset, x[1])
+function _copy_leaves!(out, offset, x::Tuple)
+    return _copy_leaves!(out, _copy_leaves!(out, offset, x[1]), Base.tail(x))
+end
 
 function toexpr(p::SpawnFetch{MultithreadedForm}, st)
     args = isnothing(p.args) ?
