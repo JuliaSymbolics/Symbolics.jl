@@ -675,6 +675,24 @@ view_sum(v) = sum(v)
         @test all(isequal(u[I], unwrap(v[I])) for I in CartesianIndices(v))
     end
 
+    @variables p[0:5] P[0:2, -1:1]
+    @testset "offset parent: $(summary(v))" for v in (
+            view(p, :), view(p, 2:4), view(P, :, 0), view(P, 0, :), view(P, :, :),
+            view(P, 1:2, :), view(P, 0:1, -1:0), view(P, 0, -1),
+        )
+        u = Symbolics._recursive_unwrap(v)
+        @test size(u) == size(v)
+        @test !Base.has_offset_axes(u)
+        @test all(isequal.(collect(u), unwrap.(collect(v))))
+        ndims(v) > 0 && @test isequal(view_sum(v), view_sum(collect(v)))
+    end
+
+    # offset axes of a view into an `Array` are preserved
+    v = view(V, Base.IdentityUnitRange(2:4))
+    u = Symbolics._recursive_unwrap(v)
+    @test axes(u) == axes(v)
+    @test all(isequal(u[i], unwrap(v[i])) for i in 2:4)
+
     # only the viewed elements are copied, not the whole parent
     u = Symbolics._recursive_unwrap(view(V, 2:3))
     @test u isa SubArray

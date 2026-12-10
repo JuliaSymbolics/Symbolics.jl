@@ -399,12 +399,17 @@ end
 
 # Unwrap only the viewed elements. Replacing the parent, as for other wrappers, copies all
 # of it, and is impossible for an `Arr`, which unwraps to a scalar symbolic.
+# The result is one-based; views of an `Array` with offset axes keep them.
 function _recursive_unwrap(
         val::SubArray{<:Any, <:Any, <:Union{Array, Arr}}, ::Val{eval} = Val(false)
     ) where {eval}
+    if parent(val) isa Array && Base.has_offset_axes(val)
+        return view(_recursive_unwrap(parent(val), Val{eval}()), parentindices(val)...)
+    end
     # not `map(f, val)`: a `:` view of an `Arr` has `UnitRange` axes, which `similar` rejects
+    offset = CartesianIndex(map(ax -> first(ax) - 1, axes(val)))
     unwrapped = map(CartesianIndices(size(val))) do I
-        _recursive_unwrap(val[I], Val{eval}())
+        _recursive_unwrap(val[I + offset], Val{eval}())
     end
     return view(unwrapped, map(Returns(:), size(unwrapped))...)
 end
