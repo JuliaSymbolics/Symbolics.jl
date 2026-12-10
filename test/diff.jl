@@ -202,6 +202,49 @@ let
         @test isequal(only(Symbolics.jacobian([e_ch], [s_ch])), 0)
         @test alloc_ch < 500_000 # O(N) traversal allocates ~100 KB; O(N^2) allocates > 10 MB
     end
+
+    # Compound binder inside Integral must not leak dependencies on its argument
+    let
+        @variables t_cb x_cb(t_cb) w_cb(x_cb)
+        e_int = Integral(x_cb in Symbolics.DomainSets.ClosedInterval(0, 1))(w_cb)
+        @test iszero(only(Symbolics.jacobian([e_int], [t_cb])))
+        @test iszero(only(Symbolics.hessian(e_int, [t_cb])))
+        @test iszero(only(Symbolics.jacobian([sin(e_int)], [t_cb])))
+        @test iszero(only(Symbolics.hessian(sin(e_int), [t_cb])))
+        @test_broken isequal(only(Symbolics.jacobian([e_int + t_cb], [t_cb])), 1)
+        @test_broken iszero(only(Symbolics.hessian(e_int + t_cb, [t_cb])))
+    end
+
+    # Incomparable integration scopes must not scale exponentially
+    let
+        function two_scopes(depth)
+            @variables a_ts[1:14] b_ts[1:14] w_ts h_ts(..) k_ts(..)
+            ex = k_ts(collect(a_ts)...)
+            for j in 1:depth
+                ia = Integral(a_ts[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ib = Integral(b_ts[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ex = h_ts(ia(ex), ib(ex))
+            end
+            return [Differential(w_ts)(ex)], [w_ts]
+        end
+        ops4, vars4 = two_scopes(4)
+        ops12, vars12 = two_scopes(12)
+        Symbolics.jacobian(ops4, vars4) # warm up
+        alloc4 = @allocated j4 = Symbolics.jacobian(ops4, vars4)
+        alloc12 = @allocated j12 = Symbolics.jacobian(ops12, vars12)
+        @test iszero(only(j4))
+        @test iszero(only(j12))
+        @test alloc4 < 200_000
+        @test alloc12 < 2_000_000
+    end
+
+    # Resolvable nested differentials normalize to 0 while unresolved derivatives are preserved
+    let
+        @variables t_nd x_nd u_nd(t_nd)
+        @test iszero(only(Symbolics.jacobian([Differential(t_nd)(2t_nd)], [t_nd])))
+        @test iszero(only(Symbolics.jacobian([Differential(x_nd)(u_nd)], [t_nd])))
+        @test isequal(only(Symbolics.jacobian([Differential(t_nd)(u_nd)], [t_nd])), Differential(t_nd, 2)(u_nd))
+    end
 end
 
 # issue 252

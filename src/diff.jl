@@ -245,7 +245,6 @@ end
 @inline _is_literal_index(idx::BasicSymbolic{VartypeT}) =
     SymbolicUtils.isconst(idx) && _is_literal_index(unwrap_const(idx))
 @inline _is_literal_index(idx) = false
-@inline _is_scalar_literal(idx) = _is_literal_index(idx)
 
 function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)
     shexpr = shape(expr)
@@ -958,116 +957,118 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
         ops = Symbolics.scalarize(ops)
         vars = Symbolics.scalarize(vars)
     end
-    # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
-    op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
+    # Pre-compute free-dependency sets from expression roots to skip trivially zero Jacobian entries.
+    op_varsets = map(_collect_free_dependencies, ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
         (v in op_varsets[i] ||
             (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))) || continue
-        result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
+        res = executediff(Differential(v), ops[i]; simplify, kwargs...)
+        if SymbolicUtils.query(is_derivative, res)
+            res = expand_derivatives(res, simplify; throw_no_derivative=get(kwargs, :throw_no_derivative, false))
+        end
+        result[i, j] = res
     end
     return result
 end
 
-function _augment_with_call_args!(vs)
-    # Track inclusion-minimal binder sets traversed for each expression
-    traversed_scopes = Dict{SymbolicT, Vector{Set{Any}}}()
-    bucket_queues = Dict{Int, Vector{Tuple{SymbolicT, Set{Any}}}}()
-    max_queued_depth = 0
+function _is_atomic_integral_binder(bv)
+    SymbolicUtils.iscall(bv) || return true
+    is_scalar_indexed(bv) && return all(_is_literal_index, @view SymbolicUtils.arguments(bv)[2:end])
+    return false
+end
 
-    function enqueue_scope!(ex, bvars::Set{Any})
-        d = length(bvars)
-        q = get!(Vector{Tuple{SymbolicT, Set{Any}}}, bucket_queues, d)
-        push!(q, (ex, bvars))
-        if d > max_queued_depth
-            max_queued_depth = d
-        end
-    end
+function _collect_free_dependencies(root)
+    integral_memo = Dict{Tuple{Any, Vector{Any}}, Set{Any}}()
 
-    function _walk_indexed_producer!(indexed_expr, bvars)
+    function _indexed_producer_deps!(indexed_expr, compound_bvars::Vector{Any}, out_deps::Set{Any}, visited::Set{Any})
         if is_scalar_indexed(indexed_expr)
             args = SymbolicUtils.arguments(indexed_expr)
             if all(_is_literal_index, @view args[2:end])
-                _walk_indexed_producer!(args[1], bvars)
+                _indexed_producer_deps!(args[1], compound_bvars, out_deps, visited)
             else
                 for arg in args
-                    if !any(bv -> isequal(arg, bv), bvars)
-                        push!(vs, arg)
-                        walk!(arg, bvars)
-                    end
+                    free_deps_into!(arg, compound_bvars, out_deps, visited)
                 end
             end
         elseif SymbolicUtils.iscall(indexed_expr)
             for subarg in SymbolicUtils.arguments(indexed_expr)
-                if !any(bv -> isequal(subarg, bv), bvars)
-                    push!(vs, subarg)
-                    walk!(subarg, bvars)
-                end
+                free_deps_into!(subarg, compound_bvars, out_deps, visited)
             end
         end
     end
 
-    function walk!(ex, bvars::Set{Any})
-        SymbolicUtils.iscall(ex) || return
-
-        prev_sets = get!(Vector{Set{Any}}, traversed_scopes, ex)
-        if any(prev -> issubset(prev, bvars), prev_sets)
+    function free_deps_into!(ex_raw, compound_bvars::Vector{Any}, out_deps::Set{Any}, visited::Set{Any})
+        ex = unwrap(ex_raw)
+        if any(cb -> isequal(ex, cb), compound_bvars)
             return
         end
-        filter!(prev -> !issubset(bvars, prev), prev_sets)
-        push!(prev_sets, bvars)
+        if !SymbolicUtils.iscall(ex)
+            SymbolicUtils.isconst(ex) || push!(out_deps, ex)
+            return
+        end
+        ex in visited && return
+        push!(visited, ex)
 
         o = SymbolicUtils.operation(ex)
         if o isa Integral
-            bvar = o.domain.variables
-            bvars_to_add = bvar isa Union{Tuple, AbstractVector} ? [unwrap(v) for v in bvar] : [unwrap(bvar)]
-            new_bvars = union(bvars, bvars_to_add)
-            for arg in SymbolicUtils.arguments(ex)
-                any(bv -> isequal(arg, bv), new_bvars) && continue
-                push!(vs, arg)
-                enqueue_scope!(arg, new_bvars)
+            key = (ex, compound_bvars)
+            cached = get(integral_memo, key, nothing)
+            if cached !== nothing
+                union!(out_deps, cached)
+                return
             end
+            bvar = o.domain.variables
+            raw_bvars = bvar isa Union{Tuple, AbstractVector} ? bvar : (bvar,)
+            atomic_bvars = Set{Any}()
+            child_compound = compound_bvars
+            for raw_bv in raw_bvars
+                bv = unwrap(raw_bv)
+                if _is_atomic_integral_binder(bv)
+                    push!(atomic_bvars, bv)
+                elseif !any(cb -> isequal(bv, cb), child_compound)
+                    if child_compound === compound_bvars
+                        child_compound = copy(compound_bvars)
+                    end
+                    push!(child_compound, bv)
+                end
+            end
+            if child_compound !== compound_bvars
+                sort!(child_compound; by=hash)
+            end
+            sub_deps = Set{Any}()
+            sub_visited = Set{Any}()
+            for arg in SymbolicUtils.arguments(ex)
+                free_deps_into!(arg, child_compound, sub_deps, sub_visited)
+            end
+            for bv in atomic_bvars
+                delete!(sub_deps, bv)
+            end
+            integral_memo[key] = sub_deps
+            union!(out_deps, sub_deps)
         elseif is_scalar_indexed(ex)
+            push!(out_deps, ex)
             args = SymbolicUtils.arguments(ex)
-            push!(vs, ex)
             if all(_is_literal_index, @view args[2:end])
-                _walk_indexed_producer!(args[1], bvars)
+                _indexed_producer_deps!(args[1], compound_bvars, out_deps, visited)
             else
                 for arg in args
-                    any(bv -> isequal(arg, bv), bvars) && continue
-                    push!(vs, arg)
-                    walk!(arg, bvars)
+                    free_deps_into!(arg, compound_bvars, out_deps, visited)
                 end
             end
         else
-            push!(vs, ex)
+            push!(out_deps, ex)
             for arg in SymbolicUtils.arguments(ex)
-                any(bv -> isequal(arg, bv), bvars) && continue
-                push!(vs, arg)
-                walk!(arg, bvars)
+                free_deps_into!(arg, compound_bvars, out_deps, visited)
             end
         end
     end
 
-    for s in collect(vs)
-        enqueue_scope!(s, Set{Any}())
-    end
-
-    curr_depth = 0
-    while curr_depth <= max_queued_depth
-        if haskey(bucket_queues, curr_depth)
-            q = bucket_queues[curr_depth]
-            while !isempty(q)
-                (item, bvars) = popfirst!(q)
-                walk!(item, bvars)
-            end
-        end
-        curr_depth += 1
-    end
-
-    return vs
+    out_deps = Set{Any}()
+    free_deps_into!(root, Any[], out_deps, Set{Any}())
+    return out_deps
 end
 
 function jacobian(ops, vars; simplify=false, kwargs...)
