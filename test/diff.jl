@@ -1864,6 +1864,11 @@ end
             expand_derivatives(Differential(vars[i])(d); kw...)
         end
         @test isequal(vals, ref)
+        # a request for a single column differentiates the whole objective instead
+        for j in 1:n
+            col = findall(==(j), J)
+            @test isequal(Symbolics.sparsehessian_vals(op, vars, I[col], J[col]; kw...), vals[col])
+        end
     end
 
     check(sum(100 * (X[i + 1] - X[i]^2)^2 + (1 - X[i])^2 for i in 1:3), X)

@@ -1542,13 +1542,15 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     exprs = Array{Num}(undef, length(I))
     fill!(exprs, 0)
 
+    # grouping the addends walks the whole objective, which only pays off over several columns
+    one_column = allequal(j for (i, j) in zip(I, J) if j <= i)
+    addends = one_column ? nothing : _addends_by_var(value(op), vars; kwargs...)
+
     prev_j = 0
     d = nothing
-    addends = nothing
     for (k, (i, j)) in enumerate(zip(I, J))
         j > i && continue
         if j != prev_j
-            prev_j == 0 && (addends = _addends_by_var(value(op), vars; kwargs...))
             d = if addends === nothing
                 expand_derivatives(Differential(vars[j])(op), false; kwargs...)
             else
