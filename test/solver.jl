@@ -792,15 +792,27 @@ end
         Base.get_extension(Symbolics, :SymbolicsNemoExt)
 
     p, q = big(32416190071), big(32416187567)
-    large = [p, p^2, p * q, 4p * q, p^2 * q, p^3 * q^2, (p * q)^2, big(2)^100, big(10)^30]
+    m89, m107 = big(2)^89 - 1, big(2)^107 - 1 # primes
+    large = [p, p^2, p * q, 4p * q, p^2 * q, p^3 * q^2, (p * q)^2, big(2)^100, big(10)^30,
+        m89, 12m89, m107 * p]
     for n in [big.(-100:1000); large; -large]
         @test Dict(Symbolics._factor_integer(n)) == Dict(Symbolics.Primes.factor(n))
     end
     @test Dict(Symbolics._factor_integer(360)) == Dict(Symbolics.Primes.factor(360))
+    # too slow to cross-check with Primes
+    @test Dict(Symbolics._factor_integer(m89^2)) == Dict(m89 => 2)
 
     root(n) = Symbolics.postprocess_root(Symbolics.term(sqrt, n))
     @test isequal(root(p^2), p)
     @test isequal(root(-p^2), im * p)
     @test isequal(root(p^2 * q), p * Symbolics.term(sqrt, q))
     @test isequal(root(p^2 // q^2), p // q)
+
+    # `Nemo.factor` records large primes in an unsynchronised global, which is not
+    # thread safe; solving must not go through it.
+    if isdefined(Nemo, :big_primes)
+        cached = copy(Nemo.big_primes)
+        Symbolics._factor_integer(big(2)^127 - 1)
+        @test Nemo.big_primes == cached
+    end
 end
