@@ -1029,9 +1029,18 @@ function _augment_with_call_args!(vs)
     extra = SymbolicT[]
     for s in vs
         SymbolicUtils.iscall(s) || continue
-        for arg in SymbolicUtils.arguments(s)
-            push!(extra, arg)
+        args = SymbolicUtils.arguments(s)
+        # A literal element `arr[1]` of a variable is not an occurrence of the whole of
+        # `arr`; only the arguments of `arr` are, such as `t` in `arr(t)[1]`.
+        if is_scalar_indexed(s) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(args, 1))
+            arr = args[1]
+            SymbolicUtils.issym(arr) && continue
+            if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
+                append!(extra, SymbolicUtils.arguments(arr))
+                continue
+            end
         end
+        append!(extra, args)
     end
     for e in extra
         push!(vs, e)
