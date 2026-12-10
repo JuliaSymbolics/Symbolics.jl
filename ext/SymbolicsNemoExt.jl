@@ -63,10 +63,10 @@ end
 function Symbolics._factor_integer(n::BigInt)
     # FLINT rejects 0 and reports the sign separately.
     n <= 1 && return invoke(Symbolics._factor_integer, Tuple{Integer}, n)
-    # Not `Nemo.factor`, which reads and grows an unsynchronised global cache of large
-    # primes. `Nemo._factor` is the plain FLINT factorization.
-    factors, _ = Nemo._factor(Nemo.ZZ(n))
-    return Dict(BigInt(p) => e for (p, e) in factors)
+    # `Nemo.factor` of an integer reads and grows an unsynchronised global cache of large
+    # primes. Factoring `n` as a constant polynomial goes straight to FLINT instead.
+    R, _ = Nemo.polynomial_ring(Nemo.ZZ, [:x]; cached = false)
+    return Dict(BigInt(Nemo.coeff(p, 1)) => e for (p, e) in Nemo.factor(R(n)))
 end
 
 # Helps with precompilation time
