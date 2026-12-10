@@ -909,6 +909,9 @@ end
         @test isequal(Num.(jac_t), reshape([Symbolics.derivative(ex, t)], 1, 1))
         @test !isequal(Symbolics.derivative(ex, t), 0)
     end
+    # every row finds `t`, whichever elements of the same array it reads
+    ops = [v(t + 1)[1] + v(t + 1)[2], v(t + 1)[3]]
+    @test isequal(Symbolics.jacobian(ops, [t]), reshape(Symbolics.derivative.(ops, t), 2, 1))
     # shared arguments are searched once; visiting every path would take 2^100 steps
     nested = foldl((e, _) -> v(e, e)[1], 1:100; init = t)
     @test isequal(Symbolics.jacobian([nested], [s]), reshape([0], 1, 1))

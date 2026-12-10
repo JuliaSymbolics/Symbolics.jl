@@ -1027,6 +1027,7 @@ end
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]
+    expanded = nothing # array variables whose arguments are already in `extra`
     for s in vs
         SymbolicUtils.iscall(s) || continue
         args = SymbolicUtils.arguments(s)
@@ -1036,6 +1037,9 @@ function _augment_with_call_args!(vs)
             arr = args[1]
             SymbolicUtils.issym(arr) && continue
             if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
+                expanded === nothing && (expanded = Set{SymbolicT}())
+                arr in expanded && continue
+                push!(expanded, arr)
                 # Record every subexpression of the arguments. Nothing is reported as atomic,
                 # so the search descends to the leaves, visiting shared subexpressions once.
                 record = x -> (push!(extra, x); false)
