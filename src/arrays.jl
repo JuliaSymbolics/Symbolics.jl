@@ -304,16 +304,46 @@ function mul_into!(
 end
 mul_into!(copyfn::F, out, A, B) where {F} = copyfn(out, A * B)
 
-# The term for `copyfn(out, x)`, writing a matrix product `x` straight into `out`.
-function copy_result_term(copyfn, out, x)
-    kw = (; vartype = vartype(x), type = symtype(x), shape = shape(x))
-    if iscall(x) && operation(x) === (*) && length(arguments(x)) == 2
-        A, B = arguments(x)
-        if symtype(A) <: AbstractMatrix && symtype(B) <: AbstractVecOrMat
-            return term(mul_into!, copyfn, out, A, B; kw...)
+_is_binary_call(ex, f) = Meta.isexpr(ex, :call, 3) && ex.args[1] === f
+
+# `name = value`, with or without `local`
+function _assignment(ex)
+    Meta.isexpr(ex, :local, 1) && (ex = ex.args[1])
+    return Meta.isexpr(ex, :(=), 2) ? ex : nothing
+end
+
+_count_uses(ex, name) = ex === name ? 1 :
+    ex isa Expr ? sum(arg -> _count_uses(arg, name), ex.args; init = 0) : 0
+
+"""
+    $(TYPEDSIGNATURES)
+
+Rewrite `copyfn(out, a * b)` in generated code to `mul_into!(copyfn, out, a, b)`, including
+when the product is first assigned to a temporary used nowhere else.
+
+This runs on the final code, where a symbolic product that the caller bound to a name (an
+argument, an assignment, a rewrite rule) already appears as that name and is left alone.
+"""
+function use_mul_into!(code, copyfn, root = code)
+    code isa Expr || return code
+    if _is_binary_call(code, copyfn) && _is_binary_call(code.args[3], *)
+        code.args = Any[mul_into!, copyfn, code.args[2], code.args[3].args[2:3]...]
+    elseif code.head === :block
+        for i in (length(code.args) - 1):-1:1
+            product = _assignment(code.args[i])
+            product === nothing && continue
+            name, value = product.args
+            name isa Symbol && _is_binary_call(value, *) || continue
+            next = _assignment(code.args[i + 1])
+            call = next === nothing ? code.args[i + 1] : next.args[2]
+            _is_binary_call(call, copyfn) && call.args[2] isa Symbol &&
+                call.args[3] === name && _count_uses(root, name) == 2 || continue
+            call.args = Any[mul_into!, copyfn, call.args[2], value.args[2:3]...]
+            deleteat!(code.args, i)
         end
     end
-    return term(copyfn, out, x; kw...)
+    foreach(arg -> use_mul_into!(arg, copyfn, root), code.args)
+    return code
 end
 
 function inplace_expr(x, out_array, intermediates = nothing)
@@ -323,7 +353,7 @@ function inplace_expr(x, out_array, intermediates = nothing)
     elseif symtype(x) <: Number
         return term(broadcast_assign!, out_array, x)
     else
-        return copy_result_term(copy!, out_array, x)
+        return term(copy!, out_array, x)
     end
 end
 

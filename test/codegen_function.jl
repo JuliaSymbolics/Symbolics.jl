@@ -705,4 +705,64 @@ end
             @test out ≈ expected
         end
     end
+
+    @testset "product bound to a name" begin
+        @variables A[1:2, 1:2] B[1:2, 1:2] C[1:2, 1:2]
+        p = A * B
+        a, b, c = [1.0 2.0; 3.0 4.0], [5.0 6.0; 7.0 8.0], [9.0 10.0; 11.0 12.0]
+        build(args...; kw...) = build_function(p, args...; expression = Val(false), kw...)[2]
+        function codegen(args...; kw...)
+            code = Symbolics.codegen_function(ir, p, Any[args...]; kw...)[2]
+            return @RuntimeGeneratedFunction(code)
+        end
+        function check(f!, expected, vals...)
+            out = fill(NaN, 2, 2)
+            f!(out, vals...)
+            @test out == expected
+        end
+        # binds the product to the third argument inside the in-place function
+        function bind_product(f)
+            body = Let([Assignment(unwrap(p), unwrap(C))], f.body, false)
+            return Func(f.args, f.kwargs, body, f.pre)
+        end
+        # binds the factors, which are not arguments of the generated function
+        function bind_factors(f)
+            body = Let(
+                [Assignment(unwrap(A), unwrap(C)), Assignment(unwrap(B), unwrap(C))],
+                f.body, false
+            )
+            return Func(f.args, f.kwargs, body, f.pre)
+        end
+
+        for generate in (build, codegen)
+            # the product is an argument
+            check(generate(p), c, c)
+            check(generate(A, p), c, a, c)
+            # inside a destructured argument
+            check(generate([p]), c, [c])
+            check(generate(A, [p]), c, a, [c])
+            # bound by `wrap_code`
+            check(generate(A, B, C; wrap_code = (identity, bind_product)), c, a, b, c)
+            check(generate(C; wrap_code = (identity, bind_factors)), c * c, c)
+        end
+
+        # bound by a rewrite rule in `states`
+        states = SymbolicUtils.Code.LazyState()
+        states.rewrites[unwrap(p)] = :C
+        check(build(A, B, C; states), c, a, b, c)
+
+        # with common subexpression elimination
+        f! = build(A, B; cse = true)
+        check(f!, a * b, a, b)
+        @test allocations(f!, zeros(2, 2), a, b) == 0
+        check(build(p; cse = true), c, c)
+        check(build([p]; cse = true), c, [c])
+        check(build(A, B, C; cse = true, wrap_code = (identity, bind_product)), c, a, b, c)
+    end
+
+    @testset "temporary used again is kept" begin
+        product = Expr(:(=), :t, Expr(:call, *, :a, :b))
+        reused = Expr(:block, product, Expr(:call, copy!, :out, :t), :t)
+        @test Symbolics.use_mul_into!(copy(reused), copy!) == reused
+    end
 end
