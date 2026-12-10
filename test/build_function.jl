@@ -488,6 +488,31 @@ end
     end
 end
 
+@testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
+    leaf_lengths(f) = f.body isa Symbolics.SpawnFetch ?
+        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(f.body.elems)]
+    @variables x
+    # (length, cutoff, ncalls), including lengths that do not divide evenly
+    for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))
+        expressions = [x + i for i in 1:n]
+        form = Symbolics.ShardedForm(cutoff, ncalls)
+        top = Symbolics.make_array(form, [Symbolics.unwrap(x)], Symbolics.unwrap.(expressions), Array)
+        lengths = mapreduce(leaf_lengths, vcat, top.exprs)
+        @test sum(lengths) == n
+        @test maximum(lengths) <= max(cutoff, 1)
+
+        f = build_function(
+            expressions, x; parallel = form, expression = Val(false), iip_config = (true, false)
+        )[1]
+        @test f(3)::Vector{Int} == [3 + i for i in 1:n]
+    end
+
+    matrix = reshape([x + i for i in 1:391], 17, 23)
+    form = Symbolics.ShardedForm(5, 3)
+    f = build_function(matrix, x; parallel = form, expression = Val(false))[1]
+    @test f(3.0)::Matrix{Float64} == reshape(4.0:394.0, 17, 23)
+end
+
 @testset "MultithreadedForm expressions can be written to a file and included" begin
     @variables x y
     A = [

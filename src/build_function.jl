@@ -491,13 +491,26 @@ function make_array(s::ShardedForm, closed_args, arr, similarto)
     end
     per_task = ceil(Int, length(arr) / s.ncalls)
     slices = collect(Iterators.partition(arr, per_task))
-    arrays = map(slices) do slice
-        Func(closed_args, [], _make_array(slice, similarto)), closed_args
-    end
+    fs = map(slice -> _shard_func(s, closed_args, slice, similarto), slices)
     return SpawnFetch{typeof(s)}(
-        first.(arrays), last.(arrays),
+        fs, [closed_args for _ in fs],
         VcatReshape(size(arr))
     )
+end
+
+function _shard_func(s::ShardedForm, closed_args, arr, similarto)
+    return Func(closed_args, [], _make_array(arr, similarto))
+end
+
+function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
+    # splitting only makes progress with at least two parts of at least one element
+    if s.cutoff === nothing || s.ncalls < 2 || length(arr) <= max(s.cutoff, 1)
+        return Func(closed_args, [], _make_array(arr, similarto))
+    end
+    per_part = ceil(Int, length(arr) / s.ncalls)
+    slices = collect(Iterators.partition(arr, per_part))
+    fs = map(slice -> _shard_func(s, closed_args, slice, similarto), slices)
+    return Func(closed_args, [], SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], vcat))
 end
 
 struct Funcall{F, T}
