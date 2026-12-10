@@ -779,14 +779,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
         end
         BSImpl.AddMul(; coeff, dict, variant) => begin
                 if variant == SymbolicUtils.AddMulVariant.ADD
-                    inner_args = arguments(arg)
-                    summed_args = SymbolicUtils.ArgsT{VartypeT}()
-                    for iarg in inner_args
-                        t2 = executediff(D, iarg; simplify, throw_no_derivative)
-                        _iszero_derivative(t2) && continue
-                        push!(summed_args, t2)
-                    end
-                    return SymbolicUtils.add_worker(VartypeT, summed_args)
+                    return _sum_derivatives(D, arguments(arg); simplify, throw_no_derivative)
                 else
                     # Do the `add_with_div` trick where we write to `inner_args` to avoid
                     # copying the array but restore its state after.
@@ -827,6 +820,17 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
 end
 executediff(D::Differential, arg::Num; kw...) = executediff(D, unwrap(arg); kw...)
 executediff(D::Differential, arg::Number; kw...) = COMMON_ZERO
+
+# The derivative of the sum of `addends`
+function _sum_derivatives(D::Differential, addends; simplify = false, throw_no_derivative = false)
+    summed_args = SArgsT()
+    for a in addends
+        der = executediff(D, a; simplify, throw_no_derivative)
+        _iszero_derivative(der) && continue
+        push!(summed_args, der)
+    end
+    return SymbolicUtils.add_worker(VartypeT, summed_args)
+end
 
 """
 $(SIGNATURES)
@@ -1464,6 +1468,62 @@ function sparsehessian(op, vars::AbstractVector; simplify::Bool=false, full::Boo
     return H
 end
 
+# For a sum `op`, map each of `vars` to the addends of `expand_derivatives(op)` that contain
+# it, so that differentiating by one variable need not visit the whole sum. Returns `nothing`
+# if `op` is not a sum, or has a term for which containment does not decide whether the
+# derivative is zero.
+function _addends_by_var(op, vars; kwargs...)
+    op isa SymbolicT && SU.isadd(op) || return nothing
+    all(v -> unwrap(v) isa SymbolicT && !SU.is_array_shape(shape(unwrap(v))), vars) || return nothing
+    expanded = expand_derivatives(op, false; kwargs...)
+    SU.isadd(expanded) && !SU.is_array_shape(shape(expanded)) || return nothing
+    addends = Dict{SymbolicT, Vector{SymbolicT}}(unwrap(v) => SymbolicT[] for v in vars)
+    haskey(addends, expanded) && return nothing
+    visited = IdDict{SymbolicT, SymbolicT}()
+    for term in arguments(expanded)
+        symtype(term) <: Number && _record_addend!(addends, visited, term, term) || return nothing
+    end
+    return addends
+end
+
+# Append `term` to the list of every variable occurring in its subexpression `ex`. Returns
+# `false` on reaching a node that `executediff` or `occursin_info` treat specially: array
+# expressions (other than the indexee of a `getindex`), reductions, integrals and vector
+# calculus operators.
+function _record_addend!(addends, visited, ex::SymbolicT, term::SymbolicT)
+    get(visited, ex, nothing) === term && return true
+    visited[ex] = term
+    SU.is_array_shape(shape(ex)) && return false
+    list = get(addends, ex, nothing)
+    # `ex` may be one of several distinct objects that are `isequal` to the same variable
+    list === nothing || (!isempty(list) && last(list) === term) || push!(list, term)
+    record = child -> _record_addend!(addends, visited, child, term)
+    return @match ex begin
+        BSImpl.Const(;) => true
+        BSImpl.Sym(;) => true
+        BSImpl.AddMul(;) => all(record, arguments(ex))
+        BSImpl.Div(; num, den) => record(num) && record(den)
+        BSImpl.Term(; f, args) && if f === getindex end => begin
+            # only elements of array variables, such as `x[i]` and `u(t)[i]`
+            arr = args[1]
+            inner = @match arr begin
+                BSImpl.Sym(;) => ()
+                BSImpl.Term(; f = g, args = gargs) && if g isa SymbolicT end => gargs
+                _ => return false
+            end
+            all(record, inner) && all(record, @view args[2:end])
+        end
+        BSImpl.Term(; f, args) => begin
+            (
+                f isa Union{Integral, LazyVectorOperator} || f === LinearAlgebra.dot ||
+                    f === LinearAlgebra.norm || f === adjoint
+            ) && return false
+            all(record, args)
+        end
+        _ => false
+    end
+end
+
 """
 $(SIGNATURES)
 
@@ -1482,12 +1542,20 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     exprs = Array{Num}(undef, length(I))
     fill!(exprs, 0)
 
+    # grouping the addends walks the whole objective, which only pays off over several columns
+    one_column = allequal(j for (i, j) in zip(I, J) if j <= i)
+    addends = one_column ? nothing : _addends_by_var(value(op), vars; kwargs...)
+
     prev_j = 0
     d = nothing
     for (k, (i, j)) in enumerate(zip(I, J))
         j > i && continue
         if j != prev_j
-            d = expand_derivatives(Differential(vars[j])(op), false; kwargs...)
+            d = if addends === nothing
+                expand_derivatives(Differential(vars[j])(op), false; kwargs...)
+            else
+                _sum_derivatives(Differential(vars[j]), addends[unwrap(vars[j])]; kwargs...)
+            end
         end
         expr = expand_derivatives(Differential(vars[i])(d), simplify; kwargs...)
         exprs[k] = expr
