@@ -1842,3 +1842,46 @@ end
     @test Symbolics.is_laplacian(eq.rhs) && !Symbolics.is_vector_operator(eq.lhs)
     @test Symbolics.hasnode(Symbolics.is_laplacian, eq.rhs + 1)
 end
+
+# `sparsehessian_vals` differentiates only the addends of a sum that contain the variable
+@testset "`sparsehessian_vals` of sums" begin
+    @variables t a b c x[1:4] u(t)[1:3] v(t)
+    @register_symbolic opaque_addend(a, b)
+    D = Differential(t)
+    X = collect(x)
+    U = collect(u)
+    integral = Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))
+    am = SymbolicUtils.setmetadata(unwrap(a), Symbolics.VariableDefaultValue, 1.0)
+
+    # every entry of the lower triangle equals differentiating the whole objective
+    function check(op, vars; kw...)
+        n = length(vars)
+        I = [i for j in 1:n for i in j:n]
+        J = [j for j in 1:n for i in j:n]
+        vals = Symbolics.sparsehessian_vals(op, vars, I, J; kw...)
+        ref = map(I, J) do i, j
+            d = expand_derivatives(Differential(vars[j])(op); kw...)
+            expand_derivatives(Differential(vars[i])(d); kw...)
+        end
+        @test isequal(vals, ref)
+    end
+
+    check(sum(100 * (X[i + 1] - X[i]^2)^2 + (1 - X[i])^2 for i in 1:3), X)
+    check(3 + 0.1a * b + 0.2a * c + 0.3a * b * c + a / (b + c), [a, b, c])
+    check(sum(a * sin(X[i]) for i in 1:4), [X; a; X[1]])
+    check(U[1]^2 * U[2] + U[2] * U[3] + t * U[3]^2, [U; t])
+    check(D(v)^2 * v + D(v) * a + t * v^2, [D(v), v, a, t])
+    check(D(v^2 + t * v) + v^3, [v, t])
+    check((a + b)^2 + c^2 + sin(a + b), [a + b, c])
+    check(ifelse(a > 0, a^2, b^3) + max(b, c)^2 + opaque_addend(a, c), [a, b, c])
+    check(Num(am) * b + a^2 * c + sin(Num(am) * a), [a, b, c])
+    # terms that are differentiated as part of the whole objective
+    check(sum(x .^ 2) + a^2, [a, b])
+    check(integral(t^2 * b) + b^2 + c, [a, b, c])
+    check(X[1]' * X[1] + sin.(x)[2] + a^2, [X[1], X[2], a])
+
+    err = Symbolics.DerivativeNotDefinedError
+    @test_throws err Symbolics.sparsehessian_vals(
+        opaque_addend(a, b) + c^2, [a, c], [1, 2], [1, 2]; throw_no_derivative = true
+    )
+end
