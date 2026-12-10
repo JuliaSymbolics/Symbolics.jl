@@ -648,3 +648,39 @@ struct Baz{T} end
 end
 
 include("registration_signatures.jl")
+
+view_sum(v) = sum(v)
+@register_symbolic view_sum(v::AbstractVector)
+@register_symbolic view_sum(v::AbstractMatrix)
+
+@testset "Registered functions accept array views" begin
+    @variables q[1:6] Q[1:3, 1:4]
+    @testset "call: $(summary(v))" for v in (
+            view(q, 1:3), view(view(q, 2:5), 2:3), view(q, [3, 1, 1]), view(Q, :, 2),
+            view(Q, 2:3, 2:4), reshape(view(q, 1:4), 2, 2), view(collect(Q), 2:3, 2:4),
+        )
+        @test isequal(view_sum(v), view_sum(collect(v)))
+    end
+
+    V = collect(q)
+    M = collect(Q)
+    @testset "elements: $(summary(v))" for v in (
+            view(q, 1:3), view(q, 2), view(q, 1:0), view(Q, 2:3, 2:4), view(Q, 2, 3),
+            reshape(view(q, 1:4), 2, 2), transpose(view(Q, 1:2, 1:3)),
+            view(V, 2:4), view(V, 2), view(M, 2:3, 2:4), view(M, 5),
+            view(view(M, 2:3, :), 2, 2:3), reshape(view(M, 2:3, 2:4), 3, 2),
+        )
+        u = Symbolics._recursive_unwrap(v)
+        @test size(u) == size(v)
+        @test all(isequal(u[I], unwrap(v[I])) for I in CartesianIndices(v))
+    end
+
+    # only the viewed elements are copied, not the whole parent
+    u = Symbolics._recursive_unwrap(view(V, 2:3))
+    @test u isa SubArray
+    @test length(parent(u)) == 2
+
+    u = Symbolics._recursive_unwrap(view([1.0, 2.0, 3.0], 2:3))
+    @test u isa SubArray{Float64}
+    @test u == [2.0, 3.0]
+end

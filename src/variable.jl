@@ -397,6 +397,18 @@ function _recursive_unwrap(val, ::Val{eval} = Val(false)) where {eval}
     end
 end
 
+# Unwrap only the viewed elements. Replacing the parent, as for other wrappers, copies all
+# of it, and is impossible for an `Arr`, which unwraps to a scalar symbolic.
+function _recursive_unwrap(
+        val::SubArray{<:Any, <:Any, <:Union{Array, Arr}}, ::Val{eval} = Val(false)
+    ) where {eval}
+    # not `map(f, val)`: a `:` view of an `Arr` has `UnitRange` axes, which `similar` rejects
+    unwrapped = map(CartesianIndices(size(val))) do I
+        _recursive_unwrap(val[I], Val{eval}())
+    end
+    return view(unwrapped, map(Returns(:), size(unwrapped))...)
+end
+
 function _recursive_unwrap(val::NamedTuple, ::Val{eval} = Val(false)) where {eval}
     return map(v -> _recursive_unwrap(v, Val{eval}()), val)
 end
