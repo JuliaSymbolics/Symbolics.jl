@@ -878,6 +878,46 @@ end
                          Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]))
 end
 
+# `hessian_sparsity` only checks the variables one by one if the expression uses
+# arrays other than through their elements
+hess_array_arg(v::AbstractVector, a) = sum(v) * a
+@register_symbolic hess_array_arg(v::AbstractVector, a)
+
+@testset "Hessian sparsity of array elements and lazy arrays" begin
+    @variables x[1:3] t u(t)[1:3] k::Int
+    xs = collect(x)
+    us = collect(u)
+
+    # arrays used only through their elements
+    pattern = sparse([2, 1, 3], [1, 2, 3], true, 3, 3)
+    for v in (xs, us)
+        @test Symbolics.hessian_sparsity(v[1] * v[2] + v[3]^2, v) == pattern
+    end
+    @test Symbolics.hessian_sparsity(x[k] * x[1] + x[2]^2, xs) ==
+        sparse([2], [2], true, 3, 3)
+    @test Symbolics.hessian_sparsity(u[k] * u[1] + u[2]^2, us) ==
+        sparse([2], [2], true, 3, 3)
+
+    # elements hidden inside lazy arrays are an error, also next to plain elements
+    for (ex, v) in (
+            (sum(x .^ 2), xs),
+            (x[1]^2 + sum(u .^ 2), us),
+            (x' * x, xs),
+            (x[1:2]' * x[1:2], xs),
+            (hess_array_arg(x, 2) + x[1]^2, xs),
+            (hess_array_arg([1.0, 2.0], x[1]), xs),  # constant array argument
+            (ifelse(sum(x .^ 2) > 0, x[1], x[2]), xs),
+            (Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, sum(x .^ 2)))(t), xs),
+        )
+        @test_throws ErrorException Symbolics.hessian_sparsity(ex, v)
+    end
+
+    # variables that are not array elements are never checked
+    @variables y z
+    @test Symbolics.hessian_sparsity(y * z + sum(x .^ 2), [y, z]) ==
+        sparse([2, 1], [1, 2], true, 2, 2)
+end
+
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/2005
 @testset "Sparsity of dependent array element accesses" begin
     # `x(t)[k]` reads one element, just like `x[k]` for a bare array

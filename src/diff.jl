@@ -1344,6 +1344,17 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
+# For an indexed `x`, `occursin_info(x, ex)` can only throw if it reaches an array
+# expression or the limits of an `Integral`.
+_is_array_or_integral(ex) = SymbolicUtils.is_array_shape(shape(ex)) || iscall(ex) && operation(ex) isa Integral
+
+# `arr[i]` or `arr(t)[i]`, which `occursin_info` never looks inside
+function _is_array_element(ex)
+    is_scalar_indexed(ex) || return false
+    arr = arguments(ex)[1]
+    return issym(arr) || iscall(arr) && issym(operation(arr))
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1374,9 +1385,12 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
-    # silently wrong pattern
-    for ui in u
-        ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+    # silently wrong pattern. Each call walks all of `expr`, so first check once
+    # whether any of them could throw.
+    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+        for ui in u
+            ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+        end
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
     f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
