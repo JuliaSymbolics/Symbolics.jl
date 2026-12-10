@@ -107,11 +107,14 @@ function get_variables!(buffer, e; kw...)
     return search_variables!(buffer, unwrap(e); kw...)
 end
 
-function _get_is_atomic(varlist, prev_atomic)
+function _get_is_atomic(varlist, prev_atomic, kw)
     # A `Set` is used as is: copying it on every call is quadratic for callers that search
     # many expressions against the same large set. Other collections are converted, since
-    # their `in` may differ from a `Set`'s (e.g. `Base.IdSet`).
-    return let vars = varlist isa Set ? varlist : Set(varlist), prev_atomic = prev_atomic
+    # their `in` may differ from a `Set`'s (e.g. `Base.IdSet`). User callbacks run during
+    # the search and may mutate `varlist`, so they get a snapshot of it.
+    share = varlist isa Set && prev_atomic === SymbolicUtils.default_is_atomic &&
+        !haskey(kw, :recurse)
+    return let vars = share ? varlist : Set(varlist), prev_atomic = prev_atomic
         function _is_atomic(ex)
             prev_atomic(ex) && ex in vars
         end
@@ -119,11 +122,11 @@ function _get_is_atomic(varlist, prev_atomic)
 end
 
 function get_variables(e, varlist; is_atomic = SymbolicUtils.default_is_atomic, kw...)
-    search_variables(unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
+    search_variables(unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic, kw))
 end
 
 function get_variables!(buffer, e, varlist; is_atomic = SymbolicUtils.default_is_atomic, kw...)
-    search_variables!(buffer, unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
+    search_variables!(buffer, unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic, kw))
 end
 
 """

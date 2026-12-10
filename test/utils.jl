@@ -64,6 +64,13 @@ end
     Symbolics.get_variables!(allowed, x + z, allowed)
     @test isequal(allowed, expected)
 
+    # callbacks that mutate the allowlist do not affect the search in progress
+    allowed = Set([ux])
+    @test isequal(only(get_variables(x, allowed; is_atomic = _ -> (empty!(allowed); true))), ux)
+    allowed = Set([ux, uy])
+    recurse = ex -> (empty!(allowed); SymbolicUtils.iscall(ex))
+    @test isequal(Set(get_variables(x + y, allowed; recurse)), expected)
+
     # searching against a `Set` does not allocate in proportion to its size
     function allowlist_allocations(n)
         vars = unwrap.(Symbolics.variables(:a, 1:n))
