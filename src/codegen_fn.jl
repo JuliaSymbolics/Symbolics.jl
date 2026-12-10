@@ -185,10 +185,7 @@ function codegen_function(
         iipexpr = if Code.supports_with_allocator(expr)
             Code.with_allocator(IIP_ALLOCATOR, expr)
         else
-            SU.Term{VartypeT}(
-                copyto!, SArgsT((IIP_OUTSYM, expr));
-                type = SU.symtype(expr), shape = SU.shape(expr)
-            )
+            copy_result_term(copyto!, IIP_OUTSYM, expr)
         end
         iipfn = wrap_code[2](Func([IIP_OUTSYM; args], [], iipexpr))
         iip = Code.fast_toexpr(iipfn, ir, rewrites)

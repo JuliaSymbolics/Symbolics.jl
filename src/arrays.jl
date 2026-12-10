@@ -268,6 +268,54 @@ function broadcast_assign!(dst, src)
     dst .= src
 end
 
+const BlasEltype = Union{Float32, Float64, ComplexF32, ComplexF64}
+const DenseOrView{T, N} = Union{Array{T, N}, SubArray{T, N, <:Array{T}}}
+
+# `A * B` is `mul!` into a new column-major array, so only these layouts are sure to
+# reach the same kernel, and give bitwise equal results, when writing into `out`.
+_is_column_major(x::Array) = true
+function _is_column_major(x::SubArray)
+    return x isa StridedArray && stride(x, 1) == 1 &&
+        (ndims(x) == 1 || stride(x, 2) >= size(x, 1))
+end
+
+# Compares the parents' whole address ranges: `Base.mightalias` misses distinct arrays
+# made by `unsafe_wrap` over the same memory.
+function _shares_memory(x, y)
+    px, py = parent(x), parent(y)
+    return pointer(px) < pointer(py) + sizeof(py) && pointer(py) < pointer(px) + sizeof(px)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Equivalent to `copyfn(out, A * B)`, but does not allocate the product when it can safely be
+computed directly into `out` with `mul!`.
+"""
+function mul_into!(
+        copyfn::F, out::DenseOrView{T, N}, A::DenseOrView{T, 2}, B::DenseOrView{T, N}
+    ) where {F, T <: BlasEltype, N}
+    if size(A, 2) == size(B, 1) && size(out) == (size(A, 1), Base.tail(size(B))...) &&
+            _is_column_major(out) && _is_column_major(A) && _is_column_major(B) &&
+            !_shares_memory(out, A) && !_shares_memory(out, B)
+        return mul!(out, A, B)
+    end
+    return copyfn(out, A * B)
+end
+mul_into!(copyfn::F, out, A, B) where {F} = copyfn(out, A * B)
+
+# The term for `copyfn(out, x)`, writing a matrix product `x` straight into `out`.
+function copy_result_term(copyfn, out, x)
+    kw = (; vartype = vartype(x), type = symtype(x), shape = shape(x))
+    if iscall(x) && operation(x) === (*) && length(arguments(x)) == 2
+        A, B = arguments(x)
+        if symtype(A) <: AbstractMatrix && symtype(B) <: AbstractVecOrMat
+            return term(mul_into!, copyfn, out, A, B; kw...)
+        end
+    end
+    return term(copyfn, out, x; kw...)
+end
+
 function inplace_expr(x, out_array, intermediates = nothing)
     x = unwrap(x)
     if SymbolicUtils.isarrayop(x) && x.term === nothing
@@ -275,7 +323,7 @@ function inplace_expr(x, out_array, intermediates = nothing)
     elseif symtype(x) <: Number
         return term(broadcast_assign!, out_array, x)
     else
-        return term(copy!, out_array, x)
+        return copy_result_term(copy!, out_array, x)
     end
 end
 

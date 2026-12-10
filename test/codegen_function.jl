@@ -6,6 +6,8 @@ using SparseArrays
 using LinearAlgebra
 using RuntimeGeneratedFunctions
 using Serialization
+using StaticArrays: MMatrix, SMatrix
+import ForwardDiff
 
 if VERSION >= v"1.11"
     @test Base.ispublic(Symbolics, :FunctionUnimplementedError)
@@ -550,5 +552,157 @@ end
         oop, _ = Symbolics.codegen_function(ir, xlp^3, [[xlp]]; use_literal_pow = false)
         @test !occursin("literal_pow", string(oop))
         @test @invokelatest(eval(oop)([2])) == 8
+    end
+end
+
+@testset "In-place matrix product" begin
+    # In-place functions for `A * B` from `build_function` and `codegen_function`
+    function matmul_functions(sizeA, sizeB)
+        A = only(@variables A[1:sizeA[1], 1:sizeA[2]])
+        B = length(sizeB) == 1 ? only(@variables B[1:sizeB[1]]) :
+            only(@variables B[1:sizeB[1], 1:sizeB[2]])
+        f! = build_function(A * B, A, B; expression = Val(false))[2]
+        g! = Symbolics.codegen_function(ir, A * B, [A, B])[2]
+        return f!, @RuntimeGeneratedFunction(g!)
+    end
+    function allocations(f!, out, a, b)
+        f!(out, a, b)
+        return @allocated f!(out, a, b)
+    end
+
+    @testset "no allocations, same result: $T $sizeA * $sizeB" for T in (Float32, Float64, ComplexF64),
+            (sizeA, sizeB) in (
+                ((2, 2), (2, 2)), ((3, 3), (3, 3)), ((4, 4), (4, 4)), ((5, 3), (3, 7)),
+                ((32, 32), (32, 32)), ((3, 3), (3,)), ((5, 3), (3,)), ((64, 32), (32,)),
+            )
+        a, b = rand(T, sizeA), rand(T, sizeB)
+        expected = a * b
+        # contiguous views of larger arrays
+        va = view(rand(T, sizeA .+ 2), 2:(sizeA[1] + 1), 2:(sizeA[2] + 1))
+        vb = view(rand(T, sizeB .+ 2), map(n -> 2:(n + 1), sizeB)...)
+        vout = view(zeros(T, size(expected) .+ 2), map(n -> 2:(n + 1), size(expected))...)
+        vexpected = va * vb
+        for f! in matmul_functions(sizeA, sizeB)
+            out = fill(T(NaN), size(expected))
+            @test f!(out, a, b) === out
+            @test isequal(out, expected)
+            f!(vout, va, vb)
+            @test isequal(vout, vexpected)
+            @test allocations(f!, out, a, b) == 0
+            @test allocations(f!, vout, va, vb) == 0
+        end
+    end
+
+    @testset "output aliasing an input" begin
+        for f! in matmul_functions((4, 4), (4, 4))
+            a, b = rand(4, 4), rand(4, 4)
+            expected = a * b
+            for (out, x, y) in (
+                    (x = copy(a); (x, x, b)),
+                    (y = copy(b); (y, a, y)),
+                    (x = copy(a); (reshape(x, 4, 4), x, b)),
+                    (x = copy(a); (view(x, :, :), x, b)),
+                )
+                f!(out, x, y)
+                @test out == expected
+            end
+            # partially overlapping views of one buffer
+            buffer = rand(4, 6)
+            x = view(buffer, :, 1:4)
+            overlapping = x * b
+            f!(view(buffer, :, 3:6), x, b)
+            @test buffer[:, 3:6] == overlapping
+            # distinct `Array`s over the same memory
+            memory = rand(20)
+            GC.@preserve memory begin
+                x = unsafe_wrap(Array, pointer(memory), (4, 4))
+                out = unsafe_wrap(Array, pointer(memory, 5), (4, 4))
+                overlapping = x * b
+                f!(out, x, b)
+                @test out == overlapping
+            end
+        end
+        for f! in matmul_functions((4, 4), (4,))
+            a, x = rand(4, 4), rand(4)
+            expected = a * x
+            f!(x, a, x)
+            @test x == expected
+        end
+    end
+
+    @testset "fallback for other arrays and element types" begin
+        a, b = [1.0 2.0; 3.0 4.0] ./ 3, [5.0 6.0; 7.0 8.0] ./ 7
+        for f! in matmul_functions((2, 2), (2, 2))
+            for (out, x, y) in (
+                    (zeros(BigFloat, 2, 2), big.(a), big.(b)),
+                    (zeros(Int, 2, 2), [1 2; 3 4], [5 6; 7 8]),
+                    (zeros(Float32, 2, 2), a, b),
+                    (zeros(2, 2), Float32.(a), b),
+                    (zeros(ComplexF64, 2, 2), a, b),
+                    (zeros(ComplexF64, 2, 2), complex.(a, b), b),
+                    (spzeros(2, 2), a, b),
+                    (zeros(2, 2), sparse(a), b),
+                    (zeros(2, 2), a', b),
+                    (zeros(2, 2), a, transpose(b)),
+                    (view(zeros(4, 2), 1:2:3, :), a, b),
+                    (view(zeros(2, 2), :, 2:-1:1), a, b),
+                    (zeros(2, 2), view(a, [2, 1], :), b),
+                    (MMatrix{2, 2}(zeros(2, 2)), SMatrix{2, 2}(a), SMatrix{2, 2}(b)),
+                    (zeros(2, 2), SMatrix{2, 2}(a), b),
+                )
+                f!(out, x, y)
+                @test out == copyto!(similar(out), x * y)
+            end
+            dual = ForwardDiff.Dual.(a, b)
+            out = similar(dual)
+            f!(out, dual, dual)
+            @test out == dual * dual
+            @variables s t
+            symbolic = [s t; t s]
+            out = zeros(Num, 2, 2)
+            f!(out, symbolic, symbolic)
+            @test isequal(out, symbolic * symbolic)
+            @test_throws DimensionMismatch f!(zeros(2, 2), rand(2, 3), rand(2, 2))
+        end
+    end
+
+    @testset "differently shaped output" begin
+        f!, g! = matmul_functions((2, 2), (2, 2))
+        a, b = rand(2, 2), rand(2, 2)
+        # `build_function` uses `copy!`, which requires matching axes
+        @test_throws ArgumentError f!(zeros(4, 1), a, b)
+        # `codegen_function` uses `copyto!`, which only requires enough room
+        for out in (zeros(4), zeros(4, 1), zeros(3, 3))
+            g!(out, a, b)
+            @test out[1:4] == vec(a * b)
+        end
+        f!, g! = matmul_functions((3, 3), (3,))
+        a, x = rand(3, 3), rand(3)
+        out = zeros(5)
+        g!(out, a, x)
+        @test out == [a * x; 0; 0]
+        # `copy!` resizes a `Vector`
+        f!(out, a, x)
+        @test out == a * x
+    end
+
+    @testset "longer products" begin
+        @variables A[1:3, 1:3] B[1:3, 1:3] C[1:3, 1:3] x[1:3]
+        a, b, c, v = rand(3, 3), rand(3, 3), rand(3, 3), rand(3)
+        for (expr, args, vals, expected) in (
+                (A * B * C, [A, B, C], (a, b, c), a * b * c),
+                (A * B * x, [A, B, x], (a, b, v), a * b * v),
+                (2 * A * x, [A, x], (a, v), 2 * a * v),
+                ((A + B) * x, [A, B, x], (a, b, v), (a + b) * v),
+            )
+            f! = build_function(expr, args...; expression = Val(false))[2]
+            g! = eval(Symbolics.codegen_function(ir, expr, args)[2])
+            out = similar(expected)
+            f!(out, vals...)
+            @test out ≈ expected
+            out = similar(expected)
+            Base.invokelatest(g!, out, vals...)
+            @test out ≈ expected
+        end
     end
 end
