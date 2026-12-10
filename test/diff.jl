@@ -891,6 +891,44 @@ end
         sparse([1, 1], [1, 3], true, 1, 4)
 end
 
+@testset "Dense jacobian of array element accesses" begin
+    @variables t z(t) x[1:3] w(t)[1:3] m(t)[1:2, 1:2] i::Int
+    D = Differential(t)
+    # `w(t)[1]` depends on `t` even though `t` only occurs inside `w(t)`
+    @test isequal(
+        Symbolics.jacobian([w[1], z, w[1] + z], [t]),
+        reshape([D(w[1]), D(z), D(w[1]) + D(z)], 3, 1)
+    )
+    @test isequal(Symbolics.jacobian([m[1, 2]], [t]), reshape([D(m[1, 2])], 1, 1))
+    @test isequal(Symbolics.jacobian([w[1] * w[2]], [w[1], w[2], w[3]]), [w[2] w[1] 0])
+    # also when `t` is nested inside an argument of the array function
+    @variables v(..)[1:3] s
+    for ex in (v(t + 1)[1], v(z)[1], v(sin(z))[1], v(w[i])[1])
+        # `w[i]` cannot be scalarized
+        jac_t = Symbolics.jacobian([unwrap(ex)], [unwrap(t)]; scalarize = Val(false))
+        @test isequal(Num.(jac_t), reshape([Symbolics.derivative(ex, t)], 1, 1))
+        @test !isequal(Symbolics.derivative(ex, t), 0)
+    end
+    # every row finds `t`, whichever elements of the same array it reads
+    ops = [v(t + 1)[1] + v(t + 1)[2], v(t + 1)[3]]
+    @test isequal(Symbolics.jacobian(ops, [t]), reshape(Symbolics.derivative.(ops, t), 2, 1))
+    # shared arguments are searched once; visiting every path would take 2^100 steps
+    nested = foldl((e, _) -> v(e, e)[1], 1:100; init = t)
+    @test isequal(Symbolics.jacobian([nested], [s]), reshape([0], 1, 1))
+
+    # an element access does not mark the whole array, or every element would be differentiated
+    vs = Symbolics._augment_with_call_args!(SymbolicUtils.search_variables(unwrap(x[1] * w[2])))
+    @test !(unwrap(x) in vs)
+    @test !(unwrap(w) in vs)
+    @test unwrap(t) in vs
+
+    # slices and symbolic indices can read any element
+    xs = unwrap.([x[1], x[2], x[3]])
+    jac(ex) = Num.(Symbolics.jacobian([unwrap(ex)], xs; scalarize = Val(false)))
+    @test isequal(jac(sum(x[:])), [1 1 1])
+    @test isequal(jac(x[i] * x[1]), [x[i] 0 0])
+end
+
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/2004
 @testset "Sparsity of array slices" begin
     # a slice reads only the elements it names, like the scalar equivalent
