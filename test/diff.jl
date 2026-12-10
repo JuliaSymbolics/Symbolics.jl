@@ -901,6 +901,12 @@ end
     )
     @test isequal(Symbolics.jacobian([m[1, 2]], [t]), reshape([D(m[1, 2])], 1, 1))
     @test isequal(Symbolics.jacobian([w[1] * w[2]], [w[1], w[2], w[3]]), [w[2] w[1] 0])
+    # also when `t` is nested inside an argument of the array function
+    @variables v(..)[1:3]
+    for ex in (v(t + 1)[1], v(z)[1], v(sin(z))[1])
+        @test isequal(Symbolics.jacobian([ex], [t]), reshape([Symbolics.derivative(ex, t)], 1, 1))
+        @test !isequal(Symbolics.derivative(ex, t), 0)
+    end
 
     # an element access does not mark the whole array, or every element would be differentiated
     vs = Symbolics._augment_with_call_args!(SymbolicUtils.search_variables(unwrap(x[1] * w[2])))

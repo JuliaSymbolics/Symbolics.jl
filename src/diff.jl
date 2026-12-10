@@ -1031,12 +1031,16 @@ function _augment_with_call_args!(vs)
         SymbolicUtils.iscall(s) || continue
         args = SymbolicUtils.arguments(s)
         # A literal element `arr[1]` of a variable is not an occurrence of the whole of
-        # `arr`; only the arguments of `arr` are, such as `t` in `arr(t)[1]`.
+        # `arr`; only what `arr` depends on is, such as `t` in `arr(t + 1)[1]`.
         if is_scalar_indexed(s) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(args, 1))
             arr = args[1]
             SymbolicUtils.issym(arr) && continue
             if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
-                append!(extra, SymbolicUtils.arguments(arr))
+                for arg in SymbolicUtils.arguments(arr)
+                    push!(extra, arg)
+                    SymbolicUtils.issym(arg) ||
+                        append!(extra, _augment_with_call_args!(SymbolicUtils.search_variables(arg)))
+                end
                 continue
             end
         end
