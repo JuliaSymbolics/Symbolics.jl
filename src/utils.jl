@@ -104,7 +104,8 @@ julia> sort!(collect(buffer), by = string)
 ```
 """
 function get_variables!(buffer, e; kw...)
-    return search_variables!(buffer, unwrap(e); kw...)
+    search_variables!(buffer, unwrap(e); kw...)
+    return buffer
 end
 
 function _get_is_atomic(varlist, prev_atomic)
@@ -121,6 +122,7 @@ end
 
 function get_variables!(buffer, e, varlist; is_atomic = SymbolicUtils.default_is_atomic, kw...)
     search_variables!(buffer, unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
+    return buffer
 end
 
 """

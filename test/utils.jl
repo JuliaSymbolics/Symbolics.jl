@@ -75,6 +75,18 @@ end
     @test @doc(Symbolics.@wrapped) !== nothing
 end
 
+@testset "get_variables! returns buffer" begin
+    @variables x y z
+    buffer = Set{Any}()
+    @test Symbolics.get_variables!(buffer, x + y) === buffer
+    @test Set{Any}([unwrap(x), unwrap(y)]) == buffer
+    buffer = Set{Any}()
+    @test Symbolics.get_variables!(buffer, x + y, [x]) === buffer
+    @test buffer == Set{Any}([unwrap(x)])
+    @test Symbolics.get_variables!(buffer, z, [z]) === buffer
+    @test length(buffer) == 2
+end
+
 @testset "wrapper macro public API" begin
     VERSION >= v"1.11" && @test Base.ispublic(Symbolics, Symbol("@symbolic_wrap"))
     VERSION >= v"1.11" && @test Base.ispublic(Symbolics, Symbol("@wrapped"))
