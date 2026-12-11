@@ -486,6 +486,44 @@ end
             @test out == expected
         end
     end
+
+    @testset "ShardedForm arguments" begin
+        @variables x[1:4]
+        rhs = [x[1] + x[2], x[3] * x[4], x[1] - x[4], x[2]^2]
+        sparse_rhs = sparse([1, 2, 3, 4], [1, 1, 2, 2], rhs, 4, 2)
+        u = [1.0, 2.0, 3.0, 4.0]
+        expected = [3.0, 12.0, -3.0, 4.0]
+        @testset "$Form" for Form in (Symbolics.ShardedForm, Symbolics.MultithreadedForm)
+            for (cutoff, ncalls) in ((2, 1), (1, 1), (nothing, 1), (0, 4), (0, 1), (-1, 4))
+                parallel = Form(cutoff, ncalls)
+                @test_throws ArgumentError build_function(rhs, x; parallel)
+                @test_throws ArgumentError build_function(sparse_rhs, x; parallel)
+            end
+            for (cutoff, ncalls) in ((80, 4), (80, 1), (4, 1), (1, 2), (3, 2), (nothing, 2))
+                _, f! = build_function(rhs, x; parallel = Form(cutoff, ncalls), expression = Val(false))
+                out = zeros(4)
+                f!(out, u)
+                @test out == expected
+            end
+        end
+    end
+
+    @testset "Empty output" begin
+        @variables x
+        empties = (Num[], spzeros(Num, 2, 3), spzeros(Num, 3))
+        forms = (Symbolics.ShardedForm(80, 4), Symbolics.ShardedForm(80, 1),
+            Symbolics.MultithreadedForm())
+        @testset "$parallel, $(typeof(rhs))" for rhs in empties, parallel in forms
+
+            serial, _ = build_function(rhs, x; expression = Val(false))
+            f, f! = build_function(rhs, x; parallel, expression = Val(false))
+            @test f(1.0) == serial(1.0)
+            @test typeof(f(1.0)) == typeof(serial(1.0))
+            out = similar(rhs, Float64)
+            f!(out, 1.0)
+            @test size(out) == size(rhs)
+        end
+    end
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin
