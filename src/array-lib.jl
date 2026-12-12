@@ -5,16 +5,29 @@ inner_unwrap(x) = x isa AbstractArray ? unwrap.(x) : x
 @inline _indexed_ndims(idx, idxs...) = SymbolicUtils._indexed_ndims(typeof(idx)) + _indexed_ndims(idxs...)
 @inline _indexed_ndims() = 0
 
+# Indexing a lazy broadcast yields a binary term. A folded result can
+# already contain equations, and a slice still needs its array wrapper.
+function _wrap_equation(x)
+    if iscall(x) && operation(x) === (~) && length(arguments(x)) == 2
+        return Equation(arguments(x)...)
+    end
+    return wrap(unwrap_const(x))
+end
+
 function wrapper_fn_from_idxs(x::Arr{T, N}, idxs...) where {T, N}
+    T === Equation && return _wrap_equation
     any(i -> i isa Union{Num, BasicSymbolic{VartypeT}, Arr}, idxs) && return identity
-    
+
     nd = _indexed_ndims(idxs...)
     return nd == 0 ? is_wrapper_type(T) ? T : identity : Arr{T, nd}
 end
-wrapper_fn_from_idxs(x::Arr{T, N}, idx::SymbolicUtils.StableIndex{Int}) where {T, N} = T
+function wrapper_fn_from_idxs(x::Arr{T, N}, idx::SymbolicUtils.StableIndex{Int}) where {T, N}
+    return T === Equation ? _wrap_equation : T
+end
 # Wrapped array should wrap the elements too
 function Base.getindex(x::Arr{T, N}, idx::CartesianIndex{N}) where {T, N}
-    if is_wrapper_type(T)
+    T === Equation && return _wrap_equation(unwrap(x)[idx])
+    return if is_wrapper_type(T)
         T(unwrap(x)[idx])
     else
         unwrap(x)[idx]
