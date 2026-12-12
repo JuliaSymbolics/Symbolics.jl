@@ -45,5 +45,11 @@ function Base.show(io::IO, a::Complex{Num})
 end
 
 function (s::SymbolicUtils.Substituter)(x::Complex{Num})
-    Complex{Num}(s(real(x)), s(imag(x)))
+    a = s(unwrap(real(x)))
+    b = s(unwrap(imag(x)))
+    if symtype(a) <: Real && symtype(b) <: Real
+        return Complex{Num}(Num(a), Num(b))
+    end
+    # Substitution can make either coefficient of a + im*b complex.
+    return Complex{Num}(Num(real(a) - imag(b)), Num(imag(a) + real(b)))
 end
