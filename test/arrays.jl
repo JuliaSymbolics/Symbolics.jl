@@ -13,6 +13,35 @@ import ..limit2
 struct TestMetaT end
 Symbolics.option_to_metadata_type(::Val{:test_meta}) = TestMetaT
 
+@testset "Broadcasted equations (#855)" begin
+    @variables x[1:2] y[1:2] A[1:2, 1:2] i::Int b[1:2]::Bool t
+    eqs = x .~ x
+    @test eqs isa AbstractVector{Equation}
+    @test eqs[1] isa Equation
+    @test isequal(eqs[1], x[1] ~ x[1])
+    @test isequal((x .~ y)[i], x[i] ~ y[i])
+    @test isequal(eqs[CartesianIndex(2)], x[2] ~ x[2])
+    @test isequal(eqs[Symbolics.SymbolicUtils.StableIndex([2])], x[2] ~ x[2])
+    @test isequal(eqs[1:2][2], x[2] ~ x[2])
+    @test collect(eqs[1:0]) isa Vector{Equation}
+    @test isequal(collect(eqs[1:2]), [x[j] ~ x[j] for j in 1:2])
+    @test isequal(scalarize((A .~ 3t)[:, 2]), [A[j, 2] ~ 3t for j in 1:2])
+    @test isequal(collect(eqs), [x[j] ~ x[j] for j in 1:2])
+    @test (A .~ 3t) isa AbstractMatrix{Equation}
+    @test isequal((A .~ 3t)[2, 1], A[2, 1] ~ 3t)
+    rules = Dict(x => [1, 2], y => [2, 3])
+    @test isequal(substitute(x .~ y, rules; fold = Val(true))[1], 1 ~ 2)
+    @test isequal(collect(substitute(x .~ y, rules; fold = Val(true))), [1 ~ 2, 2 ~ 3])
+    D = Differential(t)
+    @test isequal(collect(D.(x) .~ x), [D(x[j]) ~ x[j] for j in 1:2])
+    @test (A ~ A) isa Equation
+    @test (~).(b) isa Arr
+    @test isequal(scalarize((~).(b)[1]), ~b[1])
+    @test operation((~).(b)[i]) === (~)
+    @test isequal(only(arguments((~).(b)[i])), b[i])
+    @test isequal(scalarize((~).(b)[i], Val(true)), ~b[i])
+end
+
 @testset "arrays" begin
     @variables X[1:5, 1:5] Y[1:5, 1:5]
     @test_throws ArgumentError X[1000]

@@ -242,11 +242,14 @@ function SymbolicUtils.scalarize(x::Arr{T, N}, ::Val{toplevel}) where {toplevel,
     scal = SymbolicUtils.scalarize(unwrap(x), Val{toplevel}())::(AbstractArray{_T, N} where {_T})
     if is_wrapper_type(T)
         scal = map(T, scal)
+    elseif T === Equation && !(scal isa AbstractArray{Equation})
+        scal = map!(_wrap_equation, similar(scal, Equation), scal)
     end
     return scal
 end
 
 Base.isempty(x::Arr) = isempty(unwrap(x))
+Base.collect(x::Arr{Equation}) = scalarize(x, Val(true))
 Base.collect(x::Arr) = wrap.(collect(unwrap(x)))
 isarraysymbolic(x) = false
 # this should be validated in the constructor
