@@ -48,7 +48,7 @@ journal = {ACM Commun. Comput. Algebra},
 month = {jan},
 pages = {92–96},
 numpages = {5}
-}</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/JuliaSymbolics/Symbolics.jl/blob/3d9f86186ef0037f2e71334dcab79087ea6cc141/src/Symbolics.jl#L1">source</a></section></details></article><p>Symbolics.jl is a fast and modern Computer Algebra System (CAS) for a fast and modern programming language (Julia). The goal is to have a high-performance and parallelized symbolic algebra system that is directly extendable in the same language as that of the users.</p><h2 id="Installation"><a class="docs-heading-anchor" href="#Installation">Installation</a><a id="Installation-1"></a><a class="docs-heading-anchor-permalink" href="#Installation" title="Permalink"></a></h2><p>To install Symbolics.jl, use the Julia package manager:</p><pre><code class="language-julia hljs">using Pkg
+}</code></pre></div><a class="docs-sourcelink" target="_blank" href="https://github.com/JuliaSymbolics/Symbolics.jl/blob/25ba03a857cd62a306567e33cd67730db332ce02/src/Symbolics.jl#L1">source</a></section></details></article><p>Symbolics.jl is a fast and modern Computer Algebra System (CAS) for a fast and modern programming language (Julia). The goal is to have a high-performance and parallelized symbolic algebra system that is directly extendable in the same language as that of the users.</p><h2 id="Installation"><a class="docs-heading-anchor" href="#Installation">Installation</a><a id="Installation-1"></a><a class="docs-heading-anchor-permalink" href="#Installation" title="Permalink"></a></h2><p>To install Symbolics.jl, use the Julia package manager:</p><pre><code class="language-julia hljs">using Pkg
 Pkg.add(&quot;Symbolics&quot;)</code></pre><h2 id="Citation"><a class="docs-heading-anchor" href="#Citation">Citation</a><a id="Citation-1"></a><a class="docs-heading-anchor-permalink" href="#Citation" title="Permalink"></a></h2><p>If you use Symbolics.jl, please <a href="https://arxiv.org/abs/2105.03949">cite this paper</a></p><pre><code class="nohighlight hljs">@article{gowda2021high,
   title={High-performance symbolic-numerics via multiple dispatch},
   author={Gowda, Shashi and Ma, Yingbo and Cheli, Alessandro and Gwozdz, Maja and Shah, Viral B and Edelman, Alan and Rackauckas, Christopher},
@@ -58,7 +58,7 @@ Pkg.add(&quot;Symbolics&quot;)</code></pre><h2 id="Citation"><a class="docs-head
   [6e4b80f9] BenchmarkTools v1.8.0
   [e30172f5] Documenter v1.20.0
   [0b43b601] Groebner v0.10.12
-  [23fbe1c1] Latexify v0.16.18
+⌅ [23fbe1c1] Latexify v0.16.18
 ⌅ [2edaba10] Nemo v0.57.2
   [91a5bcdd] Plots v1.41.10
   [90137ffa] StaticArrays v1.9.26
@@ -66,18 +66,18 @@ Pkg.add(&quot;Symbolics&quot;)</code></pre><h2 id="Citation"><a class="docs-head
   [a0d8a0e1] SymbolicSMT v1.4.1
   [d1185830] SymbolicUtils v4.56.4
   [0c5d862f] Symbolics v7.52.0 `~/work/Symbolics.jl/Symbolics.jl`
-Info Packages marked with ⌅ have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated`</code></pre></details><details><summary>and using this machine and Julia version.</summary><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Julia Version 1.13.4
-Commit c1ac32ab733 (2026-11-13 17:30 UTC)
+Info Packages marked with ⌅ have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated`</code></pre></details><details><summary>and using this machine and Julia version.</summary><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Julia Version 1.13.5
+Commit f7631d18750 (2026-12-10 07:42 UTC)
 Build Info:
   Official https://julialang.org release
 Platform Info:
   OS: Linux (x86_64-linux-gnu)
-  CPU: 4 × AMD EPYC 9V45 96-Core Processor
+  CPU: 4 × AMD EPYC 9V74 80-Core Processor
   WORD_SIZE: 64
-  LLVM: libLLVM-20.1.8 (ORCJIT, znver5)
+  LLVM: libLLVM-20.1.8 (ORCJIT, znver4)
   GC: Built with stock GC
 Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></details><details><summary>A more complete overview of all dependencies and their versions is also provided.</summary><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Status `~/work/Symbolics.jl/Symbolics.jl/docs/Manifest.toml`
-  [47edcb42] ADTypes v1.24.0
+  [47edcb42] ADTypes v1.25.0
   [a4c015fc] ANSIColoredPrinters v0.0.1
 ⌅ [c3fe647b] AbstractAlgebra v0.51.4
   [6e696c72] AbstractPlutoDingetjes v1.4.1
@@ -113,7 +113,7 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [864edb3b] DataStructures v0.19.7
   [e2d170a0] DataValueInterfaces v1.0.0
   [8bb1440f] DelimitedFiles v1.9.1
-  [b552c78f] DiffRules v1.18.0
+  [b552c78f] DiffRules v1.18.1
 ⌅ [ffbed154] DocStringExtensions v0.9.5
   [e30172f5] Documenter v1.20.0
   [5b8099bc] DomainSets v0.8.3
@@ -125,7 +125,7 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [53c48c17] FixedPointNumbers v0.9.4
   [1fa38f19] Format v1.3.7
   [a85aefff] FunctionMaps v0.1.2
-  [28b8d3ca] GR v0.73.27
+  [28b8d3ca] GR v0.73.30
   [d7ba0133] Git v1.6.0
   [86223c79] Graphs v1.15.0
   [0b43b601] Groebner v0.10.12
@@ -141,9 +141,9 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [692b3bcd] JLLWrappers v1.8.0
   [682c06a0] JSON v1.13.4
   [ae98c720] Jieko v0.2.1
-  [929cbde3] LLVM v10.8.3
+  [929cbde3] LLVM v10.11.0
   [b964fa9f] LaTeXStrings v1.4.1
-  [23fbe1c1] Latexify v0.16.18
+⌅ [23fbe1c1] Latexify v0.16.18
   [0e77f7df] LazilyInitializedFields v1.3.0
   [21706172] LazyJLLWrappers v1.2.7
   [2ab3a3ac] LogExpFunctions v1.0.6
@@ -225,7 +225,7 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [d7e528f0] FreeType2_jll v2.15.0+0
   [559328eb] FriBidi_jll v1.0.19+0
   [0656b61e] GLFW_jll v3.5.1+0
-  [d2c73de3] GR_jll v0.73.27+0
+  [d2c73de3] GR_jll v0.73.30+0
 ⌅ [b0724c58] GettextRuntime_jll v0.22.4+0
   [61579ee1] Ghostscript_jll v10.8.0+0
   [020c3dae] Git_LFS_jll v3.8.1+0
@@ -234,12 +234,12 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [3b182d85] Graphite2_jll v1.3.16+0
   [2e76f6c2] HarfBuzz_jll v100.15002.0+0
   [aacddb02] JpegTurbo_jll v3.2.1+0
-  [c1c5ebd0] LAME_jll v3.100.3+0
-  [88015f11] LERC_jll v4.3.0+0
-  [dad2f222] LLVMExtra_jll v0.0.61+0
+  [c1c5ebd0] LAME_jll v4.1.0
+  [88015f11] LERC_jll v4.3.1
+  [dad2f222] LLVMExtra_jll v0.0.62+0
   [1d63c593] LLVMOpenMP_jll v23.1.1+0
 ⌅ [e9f186c6] Libffi_jll v3.4.7+0
-  [7e76a0d4] Libglvnd_jll v1.7.1+1
+  [7e76a0d4] Libglvnd_jll v1.7.2+0
   [94ce4f54] Libiconv_jll v1.18.1
   [4b2f31a3] Libmount_jll v2.42.4+0
   [89763e89] Libtiff_jll v4.7.3+0
@@ -249,7 +249,7 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [9bd350c2] OpenSSH_jll v10.6.2+0
   [efe28fd5] OpenSpecFun_jll v0.5.6+0
   [91d4177d] Opus_jll v1.6.1+0
-  [36c8627f] Pango_jll v1.58.2+0
+  [36c8627f] Pango_jll v1.58.3+0
   [30392449] Pixman_jll v0.46.4+0
   [c0090381] Qt6Base_jll v6.10.2+2
   [629bc702] Qt6Declarative_jll v6.10.2+2
@@ -263,7 +263,7 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [c834827a] Xorg_libSM_jll v1.2.6+0
   [4f6342f7] Xorg_libX11_jll v1.8.14+1
   [0c0b7dd1] Xorg_libXau_jll v1.0.13+0
-  [935fb764] Xorg_libXcursor_jll v1.2.4+0
+  [935fb764] Xorg_libXcursor_jll v1.2.4+1
   [a3789734] Xorg_libXdmcp_jll v1.1.6+0
   [1082639a] Xorg_libXext_jll v1.3.8+0
   [d091e8ba] Xorg_libXfixes_jll v6.0.2+0
@@ -296,6 +296,7 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [b53b4c65] libpng_jll v1.6.59+1
   [9a156e7d] libva_jll v2.24.1+0
   [f27f6e37] libvorbis_jll v1.3.8+0
+  [3205ef68] mpg123_jll v1.34.0
   [009596ad] mtdev_jll v1.1.7+0
   [1270edf5] x264_jll v10165.0.0+0
   [dfaa095f] x265_jll v4.2.0+0
@@ -335,19 +336,19 @@ Threads: 1 default, 1 interactive, 1 GC (on 4 virtual cores)</code></pre></detai
   [4ec0a83e] Unicode v1.11.0
   [e66e0078] CompilerSupportLibraries_jll v1.5.5+2
   [781609d7] GMP_jll v6.3.0+2
-  [deac9b47] LibCURL_jll v8.22.0+0
+  [deac9b47] LibCURL_jll v8.23.0+0
   [e37daf67] LibGit2_jll v1.9.7+0
   [29816b5a] LibSSH2_jll v1.11.104+0
   [3a97d323] MPFR_jll v4.2.2+2
-  [14a3606d] MozillaCACerts_jll v2026.11.5
+  [14a3606d] MozillaCACerts_jll v2026.12.3
   [4536629a] OpenBLAS_jll v0.3.30+1
   [05823500] OpenLibm_jll v0.8.7+0
-  [458c3c95] OpenSSL_jll v3.5.8+0
-  [efcefdf7] PCRE2_jll v10.47.0+0
+  [458c3c95] OpenSSL_jll v3.5.10+0
+  [efcefdf7] PCRE2_jll v10.49.1+0
   [bea87d4a] SuiteSparse_jll v7.10.1+0
-  [83775a58] Zlib_jll v1.3.2+0
-  [3161d3a3] Zstd_jll v1.5.7+1
+  [83775a58] Zlib_jll v1.4.0+0
+  [3161d3a3] Zstd_jll v1.6.0+1
   [8e850b90] libblastrampoline_jll v5.15.0+0
   [8e850ede] nghttp2_jll v1.70.0+0
   [3f19e933] p7zip_jll v17.8.5+0
-Info Packages marked with ⌅ have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated -m`</code></pre></details><p>You can also download the <a href="https://github.com/SciML/Symbolics.jl/tree/gh-pages/v7.52.0/assets/Manifest.toml">manifest</a> file and the <a href="https://github.com/SciML/Symbolics.jl/tree/gh-pages/v7.52.0/assets/Project.toml">project</a> file.</p></article><nav class="docs-footer"><a class="docs-footer-nextpage" href="getting_started/">Getting Started with Symbolics.jl »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Monday 7 December 2026 09:41">Monday 7 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+Info Packages marked with ⌅ have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated -m`</code></pre></details><p>You can also download the <a href="https://github.com/SciML/Symbolics.jl/tree/gh-pages/v7.52.0/assets/Manifest.toml">manifest</a> file and the <a href="https://github.com/SciML/Symbolics.jl/tree/gh-pages/v7.52.0/assets/Project.toml">project</a> file.</p></article><nav class="docs-footer"><a class="docs-footer-nextpage" href="getting_started/">Getting Started with Symbolics.jl »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Sunday 13 December 2026 11:29">Sunday 13 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
