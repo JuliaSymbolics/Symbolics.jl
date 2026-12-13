@@ -203,6 +203,7 @@ function _compose_terms(delta::TruncatedSeries, order)
     isempty(delta) && return 0
     v = _series_valuation(delta)
     v > 0 || error("composition needs a vanishing inner series, got valuation $v")
+    order <= 0 && return 0
     return Int(ceil(order / v))
 end
 
@@ -222,16 +223,45 @@ function _compose(c, delta::TruncatedSeries, order::Rational{Int})
     return acc
 end
 
-# `_compose` for real numbers `c(k)`. Float increments are composed exactly and rounded once,
-# so `delta^k` cannot overflow before it is scaled by `c(k) = 1/k!`, as in `exp(100.0x)`.
-function _compose_exact(c, delta::TruncatedSeries, order::Rational{Int})
+# The exponents below `order` of `Σ_k c(k) * delta^k` that a float coefficient of `delta`, or a
+# `c(k)` with `isfloat(k)`, can reach
+function _float_exponents(c, isfloat, delta::TruncatedSeries, order::Rational{Int})
+    function sums(as, bs)
+        es = Set{Rational{Int}}()
+        for a in as, b in bs
+            e = _exp_add(a, b)
+            e < order && push!(es, _store_exp(e))
+        end
+        return es
+    end
+    exps = keys(delta.coeffs)
+    float_exps = [e for (e, v) in delta.coeffs if v isa AbstractFloat]
+    # the exponents of `delta^k`, and those of its terms with a float factor
+    all_k, float_k = Set([0 // 1]), Set{Rational{Int}}()
+    found = Set{Rational{Int}}()
+    for k in 1:_compose_terms(delta, order)
+        all_k, float_k = sums(all_k, exps), union(sums(float_k, exps), sums(all_k, float_exps))
+        _iszero(c(k)) || union!(found, isfloat(k) ? all_k : float_k)
+    end
+    return found
+end
+
+# `_compose` for real numbers `c(k)`, in exact arithmetic, so `delta^k` cannot overflow before it
+# is scaled by `c(k) = 1/k!`, as in `exp(100.0x)`. Only the exponents in `_float_exponents` are
+# converted to `Float64`. `isfloat(k)` defaults to `c(k) isa AbstractFloat`.
+function _compose_exact(c, delta::TruncatedSeries, order::Rational{Int}; isfloat = nothing)
     cs = values(delta.coeffs)
-    (all(v -> v isa _Real, cs) && any(v -> v isa AbstractFloat, cs)) ||
-        return _compose(c, delta, order)
+    floats = any(v -> v isa AbstractFloat, cs) ||
+             (isfloat !== nothing && any(isfloat, 1:_compose_terms(delta, order)))
+    rounded = isfloat === nothing ? c : (k -> isfloat(k) ? _float_coeff(c(k)) : c(k))
+    (floats && all(v -> v isa _Real, cs)) || return _compose(rounded, delta, order)
+    isfloat = something(isfloat, k -> c(k) isa AbstractFloat)
     exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : v
-    # the constant term `c(0)` does not depend on `delta` and keeps its type
+    # the constant term `c(0)` does not depend on `delta`
     s = _compose(k -> k == 0 ? 0 : exact(c(k)), _exact_float_increments(delta), order)
-    return _series_monomial(c(0), 0, order) + _series_float(s)
+    fe = _float_exponents(c, isfloat, delta, order)
+    d = SeriesDict(e => (e in fe ? _float_coeff(v) : v) for (e, v) in s.coeffs)
+    return _series_monomial(rounded(0), 0, order) + TruncatedSeries(d, s.order, s.var, s.x0)
 end
 
 function _split_const(f, arg, x, order::Rational{Int})
@@ -784,18 +814,24 @@ through order `K`. Values are kept symbolic unless exact (see `_fold_exact_numer
 # approximates irrational values by rationals (#1299), and its `factorial(n)` overflows
 # for n > 20.
 function _taylor_coeffs(f, y, c0, K::Int)
+    return _taylor_coeffs(_taylor_derivs(f, y, c0, K))
+end
+function _taylor_coeffs(ds)
+    return SeriesCoeff[_ts_coeff(_fold_exact_numeric((1 // factorial(big(k))) * d))
+                       for (k, d) in zip(0:(length(ds) - 1), ds)]
+end
+
+# The derivatives `[f(c0), f'(c0), …, f^(K)(c0)]` of `f` in `y`
+function _taylor_derivs(f, y, c0, K::Int)
     D = Differential(y)
     # an exact center in BigInt, so that high derivatives at `1//2` do not overflow `Int`
     c0 = c0 isa _Exact ? big(c0) : c0
     at_c0 = SymbolicUtils.Substituter{false}(y => c0, symdiff_substitute_filter)
     cur = expand_derivatives(f)
-    out = SeriesCoeff[]
-    for k in 0:K
-        raw = value(at_c0(cur))
-        push!(out, _ts_coeff(_fold_exact_numeric((1 // factorial(big(k))) * raw)))
-        k < K && (cur = expand_derivatives(D(cur)))
+    return map(0:K) do k
+        k > 0 && (cur = expand_derivatives(D(cur)))
+        value(at_c0(cur))
     end
-    return out
 end
 
 _is_finite_coeff(c::Number) = isfinite(c)
@@ -1118,13 +1154,22 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
     # When the variable part of `arg` lies beyond `order`, the first derivative of `g` is still
     # checked: at a branch point such as `acos(1 - x)` the series has a term below `x`
     K == 0 && !_has_differential(expand_derivatives(Differential(y)(g(y)))) && (K = 1)
-    cs = _taylor_coeffs(g(y), unwrap(y), c0, K)
+    ds = _taylor_derivs(g(y), unwrap(y), c0, K)
+    cs = _taylor_coeffs(ds)
     if !all(_is_finite_coeff, cs)
         r = get(_pole_rewrites, g, nothing)
         r === nothing || return _nseries(r(arg), x, order)
         foreach(c -> _check_finite(c, "$(g)($(arg))", x), cs)
     end
-    return (all(c -> c isa _Real, cs) ? _compose_exact : _compose)(k -> cs[k + 1], delta, order)
+    all(c -> c isa _Real, cs) || return _compose(k -> cs[k + 1], delta, order)
+    # a float derivative is divided by `k!` exactly, as `cosh(0.5)/180!` underflows `Float64`
+    isfloat(k) = cs[k + 1] isa AbstractFloat
+    folded = [isfloat(k) ? _fold_exact_numeric(ds[k + 1]) : nothing for k in 0:K]
+    function exact(k)
+        d = folded[k + 1]
+        return d isa AbstractFloat ? Rational{BigInt}(d) // factorial(big(k)) : cs[k + 1]
+    end
+    return _compose_exact(exact, delta, order; isfloat)
 end
 
 _fits_int(n) = typemin(Int) <= n <= typemax(Int)

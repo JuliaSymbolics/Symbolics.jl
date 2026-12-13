@@ -678,4 +678,35 @@ end
     # a float center: the Taylor coefficients cosh(0.5)/k! are floats
     exact = Float64(cosh(big(0.5)) * big(100)^160 / factorial(big(160)))
     @test isapprox(expand_series(cosh(0.5 + 100.0x), x, 161).coeffs[160//1], exact; rtol = 200eps())
+    # cosh(0.5)/180! underflows Float64, but its product with 100^180 does not
+    exact = Float64(cosh(big(0.5)) * big(100)^180 / factorial(big(180)))
+    for f in (cosh(0.5 + 100.0x), cosh(0.5 + 100x))
+        c = expand_series(f, x, 181).coeffs[180//1]
+        @test c isa Float64 && isapprox(c, exact; rtol = 200eps())
+    end
+    @test expand_series(cosh(0.5 + a * x), x, 3).coeffs[0//1] === cosh(0.5)
+end
+
+@testset "a float makes only the coefficients it reaches inexact" begin
+    # the float 0.5x^6 first contributes at degree 7, so degree 4 cancels exactly
+    g = cos(x + 0.5x^6) + cos(2x) - 2 + (5//2)*x^2 - (17//24)*x^4
+    sg = expand_series(g, x, 8)
+    @test !haskey(sg.coeffs, 4//1)
+    @test sg.coeffs[6//1] === -13//144
+    @test sg.coeffs[7//1] === -0.5
+    s = expand_series(1 / g, x, 0)
+    @test minimum(keys(s.coeffs)) == -6
+    @test s.coeffs[-6//1] === -144//13
+    @test expand_series(exp(x + 0.5x^4), x, 5).coeffs[3//1] === 1//6
+    @test nc(exp(x + 0.5x^6), 4, 7) === 1//24 && nc(exp(x + 0.5x^6), 6, 7) isa Float64
+    @test nc(log(1 + x + 0.5x^6), 4, 7) === -1//4 && nc(log(1 + x + 0.5x^6), 6, 7) isa Float64
+    @test nc(sqrt(1 + x + 0.5x^6), 4, 7) === -5//128 && nc(sqrt(1 + x + 0.5x^6), 6, 7) isa Float64
+    @test nc(tanh(x + 0.5x^6), 5, 7) === 2//15 && nc(tanh(x + 0.5x^6), 6, 7) === 0.5
+end
+
+@testset "a cutoff below 0 gives an empty series" begin
+    # `sqrt(x)` has valuation 1//2: without the clamp, `ceil(-1 / (1//2)) = -2` terms
+    for f in (atan(sqrt(x)), cot(sqrt(x)), asin(sqrt(x)), cosh(0.5 + sqrt(x)))
+        @test isempty(expand_series(f, x, -1))
+    end
 end
