@@ -740,24 +740,85 @@ function _zero_output!(out)
     return nothing
 end
 
-function _set_sparse_entries(out, indices, values, checkbounds, skipzeros)
+_matches_sparse_pattern(out, dims, rows, column_ranges) = false
+
+function _matches_sparse_pattern(out::SparseVector, dims::Tuple{Int}, rows, ::Nothing)
+    return size(out) == dims && nnz(out) == length(rows) && SparseArrays.rowvals(out) == rows
+end
+
+function _matches_sparse_pattern(out::SparseMatrixCSC, dims::Tuple{Int, Int}, rows, column_ranges)
+    size(out) == dims && nnz(out) == length(rows) &&
+        length(SparseArrays.nonzeros(out)) == length(rows) &&
+        SparseArrays.rowvals(out) == rows || return false
+    @inbounds for i in eachindex(column_ranges)
+        column, expected = column_ranges[i]
+        slots = @inline SparseArrays.nzrange(out, column)
+        first(slots) == first(expected) && last(slots) == last(expected) || return false
+    end
+    return true
+end
+
+function _sparse_column_ranges(coords)
+    column_ends = [
+        coord[2] => i for (i, coord) in enumerate(coords)
+            if i == lastindex(coords) || coord[2] != coords[i + 1][2]
+    ]
+    ranges = Tuple{Int, UnitRange{Int}}[]
+    first_slot = 1
+    for (i, (column, last_slot)) in enumerate(column_ends)
+        # A column between two checked neighbors shares both of their storage bounds.
+        bounded_by_neighbors = !isempty(ranges) && ranges[end][1] == column - 1 &&
+            i < length(column_ends) && first(column_ends[i + 1]) == column + 1
+        bounded_by_neighbors || push!(ranges, (column, first_slot:last_slot))
+        first_slot = last_slot + 1
+    end
+    return ranges
+end
+
+function _set_sparse_entries(out, dims, indices, values, checkbounds, skipzeros)
     if skipzeros || any(v -> v isa AbstractArray, values)
         return _set_array(out, indices, values, checkbounds, skipzeros)
     end
     names = [Symbol(:ˍ₋sparse_entry, i) for i in eachindex(values)]
-    # Every value is evaluated before the zero fill because `out` may alias an argument.
+    # Stage the RHS before mutating a destination that may alias an argument.
     assignments = Assignment[Assignment(n, _tuple_codegen(v)) for (n, v) in zip(names, values)]
-    zero_fill = LiteralExpr(:($_zero_output!($out)))
-    push!(assignments, Assignment(:ˍ₋sparse_zero_fill, zero_fill))
+    zero_fill = :($_zero_output!($out))
     writes = [AtIndex(i, n) for (i, n) in zip(indices, names)]
-    return Let(assignments, SetArray(!checkbounds, out, writes, true), false)
+    coordinate_writes = SetArray(!checkbounds, out, writes, true)
+    if length(dims) > 2 || isempty(dims)
+        push!(assignments, Assignment(:ˍ₋sparse_zero_fill, LiteralExpr(zero_fill)))
+        return Let(assignments, coordinate_writes, false)
+    end
+
+    order = sortperm(indices)
+    rows, column_ranges = if length(dims) == 2
+        coords = CartesianIndices(dims)[indices[order]]
+        [coord[1] for coord in coords], _sparse_column_ranges(coords)
+    else
+        indices[order], nothing
+    end
+    storage = gensym(:stored_values)
+    stored_writes = SetArray(!checkbounds, storage, names[order])
+    body = LiteralExpr(
+        quote
+            if $_matches_sparse_pattern($out, $dims, $(QuoteNode(rows)), $(QuoteNode(column_ranges)))
+                $storage = $(SparseArrays.nonzeros)($out)
+                $stored_writes
+                $out
+            else
+                $zero_fill
+                $coordinate_writes
+            end
+        end
+    )
+    return Let(assignments, body, false)
 end
 
 function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
     storage = parent(rhss)
     if _has_sparse_coordinates(rhss)
         indices, values = _sparse_entries(rhss)
-        return _set_sparse_entries(out, indices, values, checkbounds, skipzeros)
+        return _set_sparse_entries(out, size(rhss), indices, values, checkbounds, skipzeros)
     elseif storage !== rhss
         # Sparse parents are written through `out.nzval`. Any other wrapper (e.g.
         # `Transpose`) may index differently from its parent, so densify it.

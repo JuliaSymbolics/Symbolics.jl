@@ -1,6 +1,6 @@
 using BenchmarkTools, Symbolics, Random, LinearAlgebra
-using SparseArrays: sparse
-using Symbolics: linear_expansion
+using SparseArrays: sparse, sparsevec
+using Symbolics: IRStructure, SymReal, codegen_function, linear_expansion
 
 const SUITE = BenchmarkGroup()
 
@@ -36,6 +36,23 @@ let args = [a, b]
         SUITE["sparse_reshape/m=$m"] = @benchmarkable build_function(
             $rhs, $args; iip_config = (false, true), checkbounds = true
         )
+    end
+end
+
+let n = 1024, input = [3.0]
+    diagonal = 1:n
+    flat = 1:(n + 1):(n * n)
+    storage = sparse(diagonal, diagonal, fill(a, n), n, n)
+    for (name, rhs, out) in (
+            ("transpose", transpose(storage), sparse(diagonal, diagonal, ones(n), n, n)),
+            ("reshape_csc", reshape(storage, n * n, 1), sparse(flat, ones(Int, n), ones(n), n * n, 1)),
+            ("reshape_vector", reshape(storage, n * n), sparsevec(flat, ones(n), n * n)),
+        )
+        build! = last(build_function(rhs, [a]; expression = Val{false}, iip_config = (false, true)))
+        codegen! = eval(last(codegen_function(IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true))))
+        for (generator, write!) in (("build_function", build!), ("codegen_function", codegen!))
+            SUITE["sparse_inplace/$name/$generator"] = @benchmarkable $write!($out, $input)
+        end
     end
 end
 

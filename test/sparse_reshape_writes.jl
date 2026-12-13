@@ -25,6 +25,7 @@ function test_sparse_reshape_writes(generate_iip)
         @invokelatest f!(out, [3.0, 5.0])
         @test findnz(storage) == ([1, 4], [1, 1], [[3.0, 6.0], [5.0, 10.0]])
     end
+    test_matching_sparse_patterns(generate_iip, args)
     return @testset "partial view generation allocations" begin
         function generation_bytes(m, rows)
             storage = sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m)
@@ -35,6 +36,52 @@ function test_sparse_reshape_writes(generate_iip)
         @test generation_bytes(256, 1:511) <= generation_bytes(32, 1:63) + 16_384
         @test generation_bytes(1024, 1:2:2048) <= generation_bytes(512, 1:2:1024) + 16_384
     end
+end
+
+function test_matching_sparse_patterns(generate_iip, args)
+    S = transpose(sparse([3, 1], [1, 3], args, 3, 3))
+    nonzeros_call(ex, out) = ex isa Expr && (
+        (Meta.isexpr(ex, :call, 2) && ex.args[1] === nonzeros && ex.args[2] === out) ||
+            any(arg -> nonzeros_call(arg, out), ex.args)
+    )
+    matching_branch(ex, out) = ex isa Expr && (
+        (Meta.isexpr(ex, :if, 3) && nonzeros_call(ex.args[2], out)) ||
+            any(arg -> matching_branch(arg, out), ex.args)
+    )
+
+    cases = (
+        (
+            S, sparse([3, 1], [1, 3], [5.0, 3.0], 3, 3),
+            sparse([3, 1], [2, 3], [NaN, NaN], 3, 3),
+            ([3, 3, 1], [1, 2, 3], [5.0, 0.0, 3.0]),
+        ),
+        (
+            reshape(S, 9, 1), sparse([3, 7], [1, 1], [5.0, 3.0], 9, 1),
+            sparse([1, 7], [1, 1], [NaN, NaN], 9, 1),
+            ([1, 3, 7], [1, 1, 1], [0.0, 5.0, 3.0]),
+        ),
+        (
+            reshape(S, 9), sparsevec([3, 7], [5.0, 3.0], 9),
+            sparsevec([1, 7], [NaN, NaN], 9),
+            ([1, 3, 7], [0.0, 5.0, 3.0]),
+        ),
+    )
+    @testset "matching sparse pattern for size $(size(rhs))" for (rhs, expected, different, different_entries) in cases
+        iip = generate_iip(rhs, args, false)
+        @test matching_branch(iip, first(iip.args[1].args))
+        f! = eval(iip)
+
+        out = copy(expected)
+        fill!(nonzeros(out), NaN)
+        @test (@invokelatest f!(out, [3.0, 5.0])) === out
+        @test findnz(out) == findnz(expected)
+        @invokelatest f!(out, nonzeros(out))
+        @test findnz(out) == (findnz(expected)[1:(end - 1)]..., [3.0, 5.0])
+
+        @invokelatest f!(different, [3.0, 5.0])
+        @test findnz(different) == different_entries
+    end
+    return
 end
 
 function test_sparse_wrapper_writes(generate_iip)
