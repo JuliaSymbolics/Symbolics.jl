@@ -268,23 +268,42 @@ function empty_reduction_value(ex)
 end
 
 """
-    scalarize_known_shapes(ex)
+    scalarize_known_shapes(ex, deps = nothing)
 
-Scalarize the scalar expression `ex`, leaving lazy only the subexpressions that involve
-arrays of unknown size. Reductions over empty arrays are replaced by their value.
+Scalarize the scalar expression `ex`, leaving lazy reductions over arrays of unknown size
+and, when `deps` is provided, reductions proven independent of `deps`. Reductions over
+empty arrays are replaced by their value.
 """
-function scalarize_known_shapes(ex)
+function scalarize_known_shapes(ex, deps::Union{Nothing, AbstractSet{SymbolicT}} = nothing)
     ex isa SymbolicT || return ex
     sh = shape(ex)
     (sh isa Unknown || !isempty(sh)) && return ex
     val = empty_reduction_value(ex)
-    val === nothing || return val
-    has_empty_reduction = SU.query(a -> empty_reduction_value(a) !== nothing, ex)
-    has_unknown_shape(ex) || has_empty_reduction ||
+    val === nothing || return scalarize_known_shapes(val, deps)
+    iscall(ex) || return ex
+    if SU.isarrayop(ex)
+        has_unknown_shape(ex) && return ex
+        SU.query(a -> empty_reduction_value(a) !== nothing, ex) && return ex
+        if deps !== nothing && !_reduction_may_depend_on(a -> a isa SymbolicT && a in deps, ex)
+            return ex
+        end
         return SymbolicUtils.scalarize(ex)::SymbolicT
-    (iscall(ex) && !SU.isarrayop(ex)) || return ex
+    end
     args = arguments(ex)
-    newargs = map(scalarize_known_shapes, args)
+    if any(a -> a isa SymbolicT && (shape(a) isa Unknown || !isempty(shape(a))), args)
+        if is_scalar_indexed(ex) &&
+                (issym(args[1]) || is_dependent_variable(args[1])) &&
+                all(_is_literal_index, @view(args[2:end]))
+            return ex
+        end
+        has_unknown_shape(ex) && return ex
+        SU.query(a -> empty_reduction_value(a) !== nothing, ex) && return ex
+        if deps !== nothing && !_reduction_may_depend_on(a -> a isa SymbolicT && a in deps, ex)
+            return ex
+        end
+        return SymbolicUtils.scalarize(ex)::SymbolicT
+    end
+    newargs = map(a -> scalarize_known_shapes(a, deps), args)
     all(Base.splat(===), zip(args, newargs)) && return ex
     return maketerm(typeof(ex), operation(ex), newargs, metadata(ex))
 end
@@ -327,17 +346,27 @@ end
 is_dependent_variable(ex) =
     iscall(ex) && operation(ex) isa SymbolicT && all(issym, arguments(ex))
 
-function reduction_may_depend_on(x, reduction)
-    dependency = is_scalar_indexed(x) ? arguments(x)[1] : x
-    issym(dependency) || is_dependent_variable(dependency) || return true
-
+function _reduction_may_depend_on(matches, reduction)
     # Arbitrary callables can introduce dependencies during scalarization.
     function depends_on(ex)
-        isequal(ex, dependency) && return true
+        matches(ex) && return true
+        ex isa SymbolicT ||
+            return !(ex isa Union{Number, AbstractArray} || is_builtin_callable(ex))
         return @match ex begin
-            BSImpl.ArrayOp(; expr, reduce) =>
-                !is_builtin_callable(reduce) ||
+            BSImpl.ArrayOp(; expr, reduce, term) => begin
+                !is_builtin_callable(reduce) && return true
+                if term !== nothing
+                    op = operation(term)
+                    if op isa SU.Mapreducer
+                        !is_builtin_callable(op.f) && return true
+                        if op.init !== nothing &&
+                                SU.query(depends_on, unwrap(op.init); recurse = !SU.isarrayop)
+                            return true
+                        end
+                    end
+                end
                 SU.query(depends_on, expr; recurse = !SU.isarrayop)
+            end
             BSImpl.Term(; f) => !(f isa SymbolicT || is_builtin_callable(f))
             BSImpl.Const(; val) => !(val isa Union{Number, AbstractArray} || is_builtin_callable(val))
             _ => false
@@ -345,6 +374,72 @@ function reduction_may_depend_on(x, reduction)
     end
     return SU.query(depends_on, reduction; recurse = !SU.isarrayop)
 end
+
+function reduction_may_depend_on(x, reduction)
+    dependency = is_scalar_indexed(x) ? arguments(x)[1] : x
+    issym(dependency) || is_dependent_variable(dependency) || return true
+    return _reduction_may_depend_on(ex -> isequal(ex, x) || isequal(ex, dependency), reduction)
+end
+
+function coordinate_dependencies(coords)
+    deps = Set{SymbolicT}()
+    _recurse(a) = !SU.isarrayop(a) && !is_dependent_variable(a)
+    for v in coords
+        v isa SymbolicT || return nothing
+        push!(deps, v)
+        if issym(v) || is_dependent_variable(v)
+            continue
+        elseif is_scalar_indexed(v)
+            arr = arguments(v)[1]
+            if issym(arr) || is_dependent_variable(arr)
+                push!(deps, arr)
+                continue
+            end
+        end
+        found = false
+        bound = Set{SymbolicT}()
+        function collect_atom(a)
+            a isa SymbolicT || return false
+            a in bound && return false
+            if issym(a) || is_dependent_variable(a)
+                push!(deps, a)
+                found = true
+                return false
+            end
+            return @match a begin
+                BSImpl.ArrayOp(; expr, term, ranges) => begin
+                    if term !== nothing
+                        op = operation(term)
+                        if op isa SU.Mapreducer && op.init !== nothing
+                            SU.query(collect_atom, unwrap(op.init); recurse = _recurse)
+                        end
+                        SU.query(collect_atom, term; recurse = _recurse)
+                    else
+                        prev = copy(bound)
+                        union!(bound, keys(ranges))
+                        SU.query(collect_atom, expr; recurse = _recurse)
+                        copy!(bound, prev)
+                    end
+                    false
+                end
+                BSImpl.Term(; f) => begin
+                    if f isa SymbolicT
+                        push!(deps, f)
+                        found = true
+                    end
+                    false
+                end
+                _ => false
+            end
+        end
+        SU.query(collect_atom, v; recurse = _recurse)
+        found || return nothing
+    end
+    return deps
+end
+
+_is_symbolic_operand(v) =
+    v isa SymbolicT || unwrap(v) isa SymbolicT || (v isa Type && v <: Union{SymbolicT, Num})
 
 # Calls to functions without a `promote_shape` method stay opaque after scalarization.
 function occursin_scalarized(x, ex, fail)
@@ -354,7 +449,17 @@ function occursin_scalarized(x, ex, fail)
         iscall(a) && shape(a) isa Unknown || return false
         f = operation(a)
         f isa Function && !is_builtin_callable(f) || return false
-        return SU.query(isequal(x), unwrap(f(map(unwrap_const, arguments(a))...)))
+        any(arg -> occursin_info(x, arg, fail), arguments(a)) && return true
+        evaluated = try
+            f(map(unwrap_const, arguments(a))...)
+        catch err
+            if (err isa TypeError && _is_symbolic_operand(err.got)) ||
+                    (err isa MethodError && any(_is_symbolic_operand, err.args))
+                return false
+            end
+            rethrow()
+        end
+        return SU.query(isequal(x), unwrap(evaluated))
     end
 end
 
@@ -1476,10 +1581,15 @@ function scalarize_linearity_expression(expr, vars::AbstractVector)
     end
 
     # Mask exact matches before scalarization and keep coordinates it exposes.
-    expr = scalarize_known_shapes(substitute(value(expr), aliases; filterer = Returns(true)))
-    for (v, alias) in aliases
-        coordinates[alias] = coordinates[v]
+    expr = value(expr)
+    if !isempty(aliases)
+        expr = substitute(expr, aliases; filterer = Returns(true))
+        for (v, alias) in aliases
+            coordinates[alias] = coordinates[v]
+        end
     end
+    deps = coordinate_dependencies(keys(coordinates))
+    expr = scalarize_known_shapes(expr, deps)
     return expr, coordinates
 end
 
