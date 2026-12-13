@@ -308,6 +308,20 @@ end
     ndims = ndims(x)
 end
 
+# With a norm order, `normalize` otherwise falls into LinearAlgebra's generic method,
+# which compares the symbolic norm against a float threshold. A symbolic `p` is only
+# accepted for symbolic arrays, to stay unambiguous with StaticArrays' method.
+@register_array_symbolic LinearAlgebra.normalize(x::AbstractArray, p::Real) begin
+    size = size(x)
+    eltype = eltype(x)
+    ndims = ndims(x)
+    signatures = [
+        (SymbolicT, Real), (Arr, Real),
+        (AbstractArray{<:SymbolicT}, Real), (AbstractArray{<:Num}, Real),
+        (SymbolicT, Num), (Arr, Num),
+    ]
+end
+
 @register_symbolic LinearAlgebra.tr(x::AbstractMatrix)
 
 # Eigenvalues of a symbolic matrix have no closed form, so `eigmax`/`eigmin`
