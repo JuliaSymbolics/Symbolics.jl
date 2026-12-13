@@ -147,6 +147,35 @@ M = [1 a; 0 2]
 M \ b
 M \ [1, 2]
 
+@testset "Cofactor solves and numeric substitution" begin
+    @variables M[1:2, 1:2] v[1:2]
+    Ms = scalarize(M)
+    vs = scalarize(v)
+    sol_inv = inv(Ms) * vs
+    d = det(Ms)
+    sol_cramer = [det(hcat(Ms[:, 1:(i - 1)], vs, Ms[:, (i + 1):end])) / d
+                  for i in axes(Ms, 2)]
+
+    substitutions(A, b) = Dict((Ms .=> A)..., (vs .=> b)...)
+    specialize(exprs, values) = value.(substitute.(exprs, Ref(values)))
+
+    zero_pivot = substitutions([0.0 1.0; 1.0 1.0], [1.0, 2.0])
+    @test specialize(sol_inv, zero_pivot) == [1.0, 1.0]
+    @test specialize(sol_cramer, zero_pivot) == [1.0, 1.0]
+
+    scale = big(1) // big(10)^200
+    exact = substitutions(scale .* [1 1; 1 2], scale .* [3, 5])
+    @test specialize(sol_inv, exact) == [1, 2]
+    @test specialize(sol_cramer, exact) == [1, 2]
+
+    floating = substitutions(1.0e-200 .* [1.0 1.0; 1.0 2.0], 1.0e-200 .* [3.0, 5.0])
+    A_num = specialize(Ms, floating)
+    b_num = specialize(vs, floating)
+    @test A_num isa Matrix{Float64}
+    @test b_num isa Vector{Float64}
+    @test A_num \ b_num ≈ [1.0, 2.0]
+end
+
 # test det
 @variables X[1:4,1:4]
 d1 = det(X, laplace=true)
