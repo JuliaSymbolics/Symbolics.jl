@@ -158,10 +158,13 @@ function solve_zerodim(eqs, vars; dropmultiplicity = true, warns = true, tentati
     
     rng = Groebner.Random.Xoshiro(42)
     all_indeterminates = collect(reduce(union!, map(Symbolics.get_variables, eqs)))
+    if tentative && (isempty(vars) || !issubset(Symbolics.unwrap.(vars), Set(all_indeterminates)))
+        return nothing
+    end
     params = map(Symbolics.Num, setdiff(all_indeterminates, vars))
 
     # Use a new variable to separate the input polynomials (Reference above)
-    new_var = gen_separating_var(vars)
+    new_var = gen_separating_var(vcat(vars, params))
     old_len = length(vars)
     old_vars = deepcopy(vars)
     vars = vcat(vars, new_var)
@@ -254,11 +257,11 @@ function solve_zerodim(eqs, vars; dropmultiplicity = true, warns = true, tentati
     minpoly_sols = if Symbolics.degree(minpoly, new_var) == 1
         [-Symbolics.substitute(minpoly, Dict(new_var => 0); fold = Val(false))]
     else
-        if tentative
+        if tentative && !isempty(params)
             _, filtered = Symbolics.filter_poly(minpoly, new_var)
             Symbolics.check_polynomial(filtered; strict = false) || return nothing
         end
-        Symbolics.symbolic_solve(minpoly, new_var; dropmultiplicity = dropmultiplicity)
+        Symbolics.symbolic_solve(minpoly, new_var; dropmultiplicity, warns)
     end
     solutions = [Dict{Num, Any}(new_var => sol) for sol in minpoly_sols]
 
@@ -343,12 +346,18 @@ function component_basis(eqs, vars)
 end
 
 function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, warns = true)
+    allunique(vars) || throw(DomainError(vars, "Solve variables must be unique."))
     return solve_components(eqs, vars; dropmultiplicity, warns, tentative = false)
 end
 
 function solve_components(eqs, vars; dropmultiplicity, warns, tentative)
+    sol = solve_zerodim(eqs, vars; dropmultiplicity, warns = false, tentative = true)
+    isnothing(sol) || return sol
+
     basis, positive_dimensional = component_basis(eqs, vars)
-    positive_dimensional || return solve_zerodim(eqs, vars; dropmultiplicity, warns, tentative)
+    if !positive_dimensional
+        return tentative ? nothing : solve_zerodim(eqs, vars; dropmultiplicity, warns)
+    end
     warns && @warn("Infinite number of solutions")
     # Factoring preserves components where a coefficient in the free variables vanishes.
     for (i, eq) in enumerate(basis)

@@ -174,3 +174,23 @@ end
         )
     end
 end
+
+@testset "Finite solver dispatch" begin
+    @variables x y
+    vars = [x, y]
+    linear = [x - 1, y - 2]
+    @test_throws DomainError symbolic_solve(linear, [x, x, y]; warns = false)
+    solution = only(symbolic_solve(linear, vars; warns = false))
+    @test isequal(Dict(v => Symbolics.value(root) for (v, root) in solution), Dict(x => 1, y => 2))
+
+    cubic = [x^3 - x - 1, y - x]
+    extension = Base.get_extension(Symbolics, :SymbolicsGroebnerExt)
+    direct() = extension.solve_zerodim(cubic, vars; warns = false)
+    dispatch() = Symbolics.solve_multivar(cubic, vars; warns = false)
+    @test length(symbolic_solve(cubic, vars; warns = false)) == 3
+    @test length(direct()) == 3
+    @test length(dispatch()) == 3
+    direct_bytes = @allocated direct()
+    dispatch_bytes = @allocated dispatch()
+    @test dispatch_bytes <= 1.05 * direct_bytes
+end
