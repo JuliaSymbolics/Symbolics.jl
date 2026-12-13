@@ -111,6 +111,9 @@ Wrap the symbolic or non-symbolic value `x` in the appropriate wrapper type.
 """
 function wrap(x)
     T = SymbolicUtils.symtype(x)
+    if T === Number && is_exact_complex(x)
+        return Complex{Num}(x)
+    end
     Symbolics.has_symwrapper(T) ?
         Symbolics.wrapper_type(T)(x) : x
 end
