@@ -410,6 +410,12 @@ function _recursive_unwrap(val::AbstractSparseArray, ::Val{eval} = Val(false)) w
         (Is, Vs) = findnz(val)
         Vs = _recursive_unwrap.(Vs, Val{eval}())
         return SparseVector(length(val), Is, Vs)
+    elseif val isa SparseMatrixCSC &&
+            nnz(val) == length(SparseArrays.rowvals(val)) == length(SparseArrays.nonzeros(val))
+        values = _recursive_unwrap.(SparseArrays.nonzeros(val), Val{eval}())
+        result = similar(val, eltype(values))
+        copyto!(SparseArrays.nonzeros(result), values)
+        return result
     else
         (Is, Js, Vs) = findnz(val)
         Vs = _recursive_unwrap.(Vs, Val{eval}())
