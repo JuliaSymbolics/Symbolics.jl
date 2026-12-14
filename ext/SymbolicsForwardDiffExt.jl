@@ -6,6 +6,10 @@ using ForwardDiff.DiffRules
 using ForwardDiff: value, Dual, partials
 using Symbolics
 
+function Symbolics._unordered_before_promotion(d::Dual, other::Real)
+    return !(other isa Dual) && isunordered(value(d))
+end
+
 # The method generation in this file have been adapted from
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/v0.10.36/src/dual.jl
 
@@ -273,6 +277,20 @@ end
         Dual{Tz}(muladd(x, y, value(z)), partials(z)),     # z_body
         $AMBIGUOUS_TYPES
     )
+end
+
+# signal primitives #
+#-------------------#
+
+# ForwardDiff >= 1 breaks ties between equal values with the partials, which would move the
+# point values at jumps, kinks and impulses.
+Symbolics._primal(x::Dual) = Symbolics._primal(value(x))
+for f in (:heaviside, :rect, :dtri)  # piecewise constant
+    @eval Symbolics.$f(x::Dual) = oftype(float(x), Symbolics.$f(value(x)))
+end
+function Symbolics.tri(x::Dual{T}) where {T}
+    v = value(x)
+    return Dual{T}(Symbolics.tri(v), Symbolics.dtri(v) * partials(x))
 end
 
 # promotion #

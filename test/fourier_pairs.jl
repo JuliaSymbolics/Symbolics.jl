@@ -99,6 +99,15 @@ end
     @test all(k -> F(k) ≈ G(k), (-2.0, 0.3, 1.9))
 end
 
+@testset "a symbolic function takes a symbolic scale with a proven sign" begin
+    @syms f(t)
+    term(ex, k = w) = FourierTransform(t => k)(ex)
+    @test isequal(fourier(f(a * t), t => w), term(f(a * t)))
+    @test isequal(fourier(f(a * t), t => w; assume), term(f(t), w / a) / a)
+    # its shift still needs an exact phase, unlike a table pair's
+    @test isequal(fourier(f(a * t + 1), t => 1; assume), term(f(a * t + 1), 1))
+end
+
 @testset "constants are exact" begin
     # integer coefficients that would wrap in Int arithmetic
     m = big(2)^62

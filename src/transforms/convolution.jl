@@ -57,10 +57,10 @@ function _split_coefficient(ex::SymbolicT, t::SymbolicT)
         args = arguments(ex)
         free = filter(a -> !_depends_on(a, t), args)
         isempty(free) && return Num(1), ex
-        return prod(_exact, free), unwrap(prod(Num, filter(a -> _depends_on(a, t), args)))
+        return prod(_widen_coefficient, free), unwrap(prod(Num, filter(a -> _depends_on(a, t), args)))
     elseif isdiv(ex) && !_depends_on(arguments(ex)[2], t)
         c, h = _split_coefficient(arguments(ex)[1], t)
-        return c / _exact(arguments(ex)[2]), h
+        return c / _widen_coefficient(arguments(ex)[2]), h
     end
     return Num(1), ex
 end
@@ -104,7 +104,7 @@ end
 
 # Numeric coefficients are widened to `BigInt` while the rules compute, so that no product or
 # sum of them wraps around, and the coefficients of the result are narrowed back where they fit.
-_exact(a) = Num(SymbolicUtils.isconst(a) && unwrap_const(a) isa Union{Integer, Rational} ? _widen(unwrap_const(a)) : a)
+_widen_coefficient(a) = Num(SymbolicUtils.isconst(a) && unwrap_const(a) isa Union{Integer, Rational} ? _widen(unwrap_const(a)) : a)
 _narrow_coefficient(a) = Num(SymbolicUtils.isconst(a) ? _narrow(unwrap_const(a), true) : a)
 function _convolve_exact(op::Convolution, f, g)
     ex = _convolve(op, f, g)
