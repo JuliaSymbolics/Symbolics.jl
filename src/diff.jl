@@ -1027,7 +1027,8 @@ end
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]
-    expanded = nothing # array variables whose arguments are already in `extra`
+    nested = Set{SymbolicT}() # every subexpression of array variable arguments
+    expanded = nothing # array variables whose arguments are already in `nested`
     for s in vs
         SymbolicUtils.iscall(s) || continue
         args = SymbolicUtils.arguments(s)
@@ -1040,21 +1041,19 @@ function _augment_with_call_args!(vs)
                 expanded === nothing && (expanded = Set{SymbolicT}())
                 arr in expanded && continue
                 push!(expanded, arr)
-                # Record every subexpression of the arguments. Nothing is reported as atomic,
-                # so the search descends to the leaves, visiting shared subexpressions once.
-                record = x -> (push!(extra, x); false)
                 for arg in SymbolicUtils.arguments(arr)
-                    SymbolicUtils.search_variables!(extra, arg; is_atomic = record)
+                    arg in nested && continue
+                    # Record every subexpression. One recorded earlier is reported as atomic,
+                    # to walk it only once; `arg` itself may be asked about more than once.
+                    record = x -> x !== arg && x in nested || (push!(nested, x); false)
+                    SymbolicUtils.search_variables!(nested, arg; is_atomic = record)
                 end
                 continue
             end
         end
         append!(extra, args)
     end
-    for e in extra
-        push!(vs, e)
-    end
-    return vs
+    return union!(vs, extra, nested)
 end
 
 function jacobian(ops, vars; simplify=false, kwargs...)
