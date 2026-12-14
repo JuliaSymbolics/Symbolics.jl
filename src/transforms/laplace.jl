@@ -135,7 +135,11 @@ end
 # h(c x + d) ↔ e^{κkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument depending
 # on `x`, with `c` a finite nonzero real number and `d` real; `_shift_multiplier` lowers
 # e^{κkd/c}. One-sided, the forward rule needs c > 0 and d = 0, and the inverse rule c > 0.
-function _transform_affine(op::TransformOperator, g::SymbolicT)
+# The widened constants are computed at no less than the default `BigFloat` precision, so that
+# a lower ambient precision cannot change the result.
+_transform_affine(op::TransformOperator, g::SymbolicT) =
+    setprecision(() -> _affine_rule(op, g), BigFloat, max(256, precision(BigFloat)))
+function _affine_rule(op::TransformOperator, g::SymbolicT)
     x = op.var
     args = arguments(g)
     i = findall(a -> _depends_on(a, x), args)
@@ -149,7 +153,8 @@ function _transform_affine(op::TransformOperator, g::SymbolicT)
     _onesided(op) && !(c > 0 && (op isa InverseLaplaceTransform || _iszero(d))) && return _transform_term(op, g)
     ic = c isa Integer ? 1 // c : inv(c)
     keepbig = _hasbigfloat(g) || _hasbigfloat(op.point)
-    narrow = v -> _narrow(v, keepbig)
+    # Laplace keeps a subnormal scale such as 1/1e308; Fourier never has
+    narrow = v -> _narrow(v, keepbig, op isa LaplaceOperator)
     point = _mapconsts(narrow, Num(_mapconsts(_widen, op.point)) * ic)
     scale = narrow(abs(ic))
     multiplier = _shift_multiplier(op, args[only(i)], Num(d) * ic, narrow)

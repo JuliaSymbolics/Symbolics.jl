@@ -135,6 +135,14 @@ end
     @test isequal(laplace(2a, t => s), 2a / s)
     @test isequal(laplace(a * b, t => s; twosided = true), a * b * LaplaceTransform(t => s; twosided = true)(Num(1)))
     @test isequal(inverse_laplace(2a, s => t), 2a * InverseLaplaceTransform(s => t)(Num(1)))
+    # a low ambient BigFloat precision does not change a scale (it gave 0.375 for 1/3.0)
+    @variables ω
+    @test isequal(setprecision(() -> laplace(f(3.0t), t => s), BigFloat, 2), laplace(f(3.0t), t => s))
+    @test isequal(setprecision(() -> fourier(f(3.0t), t => ω), BigFloat, 2), fourier(f(3.0t), t => ω))
+    @test isequal(laplace(f(3.0t), t => s), (1 / 3.0) * LaplaceTransform(t => (1 / 3.0) * s)(f(t)))
+    # a subnormal scale is finite: Laplace keeps it, Fourier leaves the term unevaluated
+    @test isequal(laplace(f(1.0e308t), t => s), 1.0e-308 * LaplaceTransform(t => 1.0e-308 * s)(f(t)))
+    @test isequal(fourier(f(1.0e308t), t => ω), FourierTransform(t => ω)(f(1.0e308t)))
     # a scale or shift whose reciprocal or ratio is not a finite float
     for (ex, twosided) in [(f(nextfloat(0.0) * t), false), (f(1.0e-320 * t), true), (f(1.0e-300 * t + 1.0e300), true)]
         @test isequal(laplace(ex, t => s; twosided), LaplaceTransform(t => s; twosided)(ex))

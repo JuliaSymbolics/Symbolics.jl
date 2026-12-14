@@ -168,15 +168,16 @@ _rules(op::FourierOperator, g::SymbolicT) =
 # Numeric constants are widened to `BigInt` and `BigFloat` while the shift rule computes, so
 # that no fixed-width arithmetic wraps around or underflows. `_narrow` converts the results
 # back: integers that fit become `Int`, and floats become `Float64` (unless the input had
-# `BigFloat`s), or `NaN` if that would overflow, underflow or round a nonzero value to zero.
+# `BigFloat`s), or `NaN` if that would overflow, round a nonzero value to zero or, unless
+# `subnormal`, underflow.
 _mapconsts(f, ex) = SymbolicUtils.Rewriters.Postwalk(z -> SymbolicUtils.isconst(z) ? Const{VartypeT}(f(unwrap_const(z))) : z)(unwrap(ex))
 _widen(v) = v isa Union{Rational, Integer, AbstractFloat} && !(v isa Bool) ? big(v) : v
-function _narrow(v, keepbig = false)
+function _narrow(v, keepbig = false, subnormal = false)
     v isa BigInt && typemin(Int) <= v <= typemax(Int) && return Int(v)
     v isa Rational{BigInt} && _narrow(numerator(v)) isa Int && _narrow(denominator(v)) isa Int && return Rational{Int}(v)
     (v isa BigFloat && !keepbig) || return v
     x = Float64(v)
-    return isfinite(x) && !issubnormal(x) && iszero(x) == iszero(v) ? x : NaN
+    return isfinite(x) && (subnormal || !issubnormal(x)) && iszero(x) == iszero(v) ? x : NaN
 end
 # `query` does not see the coefficients of sums and products, and `_mapconsts` does
 _anyconst(pred, ex) = (found = Ref(false); _mapconsts(v -> (found[] |= pred(v); v), ex); found[])
