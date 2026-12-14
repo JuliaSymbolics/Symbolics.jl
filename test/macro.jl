@@ -658,6 +658,7 @@ view_sum(v) = sum(v)
     @testset "call: $(summary(v))" for v in (
             view(q, 1:3), view(view(q, 2:5), 2:3), view(q, [3, 1, 1]), view(Q, :, 2),
             view(Q, 2:3, 2:4), reshape(view(q, 1:4), 2, 2), view(collect(Q), 2:3, 2:4),
+            view(Q, 2:4), view(vec(Q), 2:4), view(reshape(q, 2, 3), :, 1),
         )
         @test isequal(view_sum(v), view_sum(collect(v)))
     end
@@ -669,6 +670,7 @@ view_sum(v) = sum(v)
             reshape(view(q, 1:4), 2, 2), transpose(view(Q, 1:2, 1:3)),
             view(V, 2:4), view(V, 2), view(M, 2:3, 2:4), view(M, 5),
             view(view(M, 2:3, :), 2, 2:3), reshape(view(M, 2:3, 2:4), 3, 2),
+            view(Q, 2:4), view(reshape(q, 2, 3), 2, 2:3), view(view(reshape(q, 2, 3), :, 2:3), :, 1),
         )
         u = Symbolics._recursive_unwrap(v)
         @test size(u) == size(v)
@@ -678,7 +680,8 @@ view_sum(v) = sum(v)
     @variables p[0:5] P[0:2, -1:1]
     @testset "offset parent: $(summary(v))" for v in (
             view(p, :), view(p, 2:4), view(P, :, 0), view(P, 0, :), view(P, :, :),
-            view(P, 1:2, :), view(P, 0:1, -1:0), view(P, 0, -1),
+            view(P, 1:2, :), view(P, 0:1, -1:0), view(P, 0, -1), view(P, 2:4),
+            view(vec(P), Base.IdentityUnitRange(2:4)),
         )
         u = Symbolics._recursive_unwrap(v)
         @test size(u) == size(v)
