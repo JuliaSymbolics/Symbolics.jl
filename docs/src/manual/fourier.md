@@ -92,12 +92,21 @@ f.([-0.5, 0.0, 0.5])
 | `tri(t)` | `max(1 - abs(t), 0)` | `1` on `(-1, 0)`, `-1` on `(0, 1)`, `0` outside |
 | `dirac(t)`, `dirac(t, n)` | `0` for `t != 0`, `DomainError` at `0` | `dirac(t, n + 1)` |
 | `diraccomb(t, T)` | `0` away from multiples of `T`, `DomainError` on them | left unevaluated |
-| `sinc(t)` | `sin(π t) / (π t)`, `1` at `t = 0` | `cosc(t)` |
+| `sinc(t)` | `sin(π t) / (π t)`, `1` at `t = 0` | `cosc(t)`, held as `dsinc(t, 1)` |
 
 At its kinks the derivative of `tri` takes the mean of the two sides.
 
-`sinc` is Julia's normalized `sinc`. Its second derivative evaluates to `-π^2/3` at `t = 0`;
-the third and higher derivatives are left unevaluated.
+`sinc` is Julia's normalized `sinc`. Its derivatives are held as the internal function
+`dsinc(t, n)`, which evaluates every order, including at `t = 0`, where the second is
+`-π^2/3`, and stays finite where Base's `cosc` overflows. It evaluates in the precision of
+its argument without cancellation, so a `Float64` result is accurate to about `1e-14`
+relative even at order 600. Only where `π^n`, or `sinpi` of a complex argument, would
+overflow does it use `BigFloat`, for its range; it then throws an `ArgumentError` if the
+`BigFloat` precision is below 106 bits.
+
+The shifted impulses in the derivatives of `rect` and `tri` are held as the internal
+function `_dirac_at(t, a, n)`, the `n`-th derivative of `dirac(t - a)`. It compares `t`
+with `a` instead of subtracting, so integer and rational arguments cannot wrap or overflow.
 
 `heaviside`, `rect` and `tri` are registered with
 [`@register_discontinuity`](@ref Symbolics.@register_discontinuity). `dirac` and `diraccomb`
