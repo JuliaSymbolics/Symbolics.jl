@@ -75,7 +75,7 @@ end
 transform_num(T, convention, g, k) = ((N, β) = kernel(T, convention); N * simpson(u -> g(u) * cis(β * k * u)))
 
 # Value of `ex` with the symbols in `vals` and `f` replaced by `h`, computing every transform
-# term by quadrature.
+# term by quadrature. A shifted `f` stays inside its term at a symbolic frequency.
 function evalnum(ex, vals)
     ex = unwrap(ex)
     isconst(ex) && return unwrap_const(ex)
@@ -83,9 +83,10 @@ function evalnum(ex, vals)
     op, args = operation(ex), arguments(ex)
     if (op === real || op === imag) && Symbolics.is_fourier_term(args[1])
         F = operation(args[1])
-        @assert isequal(only(arguments(args[1])), unwrap(f(F.var)))
-        return op(transform_num(typeof(F), F.convention, h, evalnum(F.point, vals)))
+        integrand = x -> evalnum(only(arguments(args[1])), merge(vals, Dict(F.var => x)))
+        return op(transform_num(typeof(F), F.convention, integrand, evalnum(F.point, vals)))
     end
+    isequal(op, operation(unwrap(f(t)))) && return h(evalnum(only(args), vals))
     return op(map(z -> evalnum(z, vals), args)...)
 end
 evalnum(z::Complex{Num}, vals) = evalnum(real(z), vals) + im * evalnum(imag(z), vals)
@@ -103,6 +104,10 @@ evalnum(z::Complex{Num}, vals) = evalnum(real(z), vals) + im * evalnum(imag(z), 
             @test evalnum(result, vals) ≈ transform_num(T, convention, conv, kv) atol = 1.0e-8
         end
     end
+    # where the phase of the shift is exact, the theorem leaves only transforms of `f` itself
+    lowered = fourier(Convolution(t)(f(t), 2f(2t - 1 // 2)), t => 1)
+    terms = Symbolics.filterchildren(Symbolics.is_fourier_term, unwrap(real(lowered)))
+    @test !isempty(terms) && all(z -> isequal(only(arguments(z)), unwrap(f(t))), terms)
     # a convolution in another variable is not taken apart
     @variables s
     @test isequal(fourier(Convolution(s)(f(t), s), t => w), FourierTransform(t => w)(Convolution(s)(f(t), s)))
