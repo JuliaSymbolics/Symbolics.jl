@@ -490,8 +490,10 @@ end
 end
 
 @testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
+    # a leaf below a split group returns its elements as the only leaf of a tuple of leaves
+    leaf_elems(body) = body isa Symbolics.Code.MakeTuple ? only(body.elems).elems : body.elems
     leaf_lengths(f) = f.body isa Symbolics.SpawnFetch ?
-        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(f.body.elems)]
+        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(leaf_elems(f.body))]
     @variables x
     # (length, cutoff, ncalls), including lengths that do not divide evenly
     for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))
@@ -527,6 +529,42 @@ end
         expression = Val(false), iip_config = (true, false)
     )[1]
     @test f(3)::SArray == 4:15
+end
+
+@testset "Out-of-place ShardedForm promotes each call's elements like one array literal" begin
+    @variables a b c d
+    sharded(exprs, form, args...) = build_function(
+        exprs, args...; parallel = form, expression = Val(false), iip_config = (true, false)
+    )[1]
+    # Promotion is not associative: π and 2049 give Float64, but 2049 and Float16(0) give Float16.
+    f = sharded([a, a, b, c, c, c, c, c], Symbolics.ShardedForm(1, 2), a, b, c)
+    out = f(π, 2049, Float16(0))
+    @test out isa Vector{Float64}
+    @test out[3] == 2049
+
+    f = sharded([a, b, c, d, a, b, c, d], Symbolics.ShardedForm(2, 2), a, b, c, d)
+    out = f(9007199254740993, 0.0, big(0), big(0))
+    @test out isa Vector{BigFloat}
+    @test out[1] == out[5] == 9007199254740993
+
+    # The output is that of `ncalls` array literals concatenated, whatever the cutoff.
+    function expected(values, ncalls)
+        groups = Iterators.partition(values, cld(length(values), ncalls))
+        return vcat([[group...] for group in groups]...)
+    end
+    pattern = [1, 1, 2, 3, 3, 3, 3, 3, 2, 1, 3, 2, 1]
+    exprs = [a, b, c][pattern]
+    pool = (π, 2049, Float16(0.5), 0.5f0, 1 // 3)
+    forms = [Symbolics.ShardedForm(cutoff, 2) for cutoff in (1, 2)]
+    fs = [sharded(exprs, form, a, b, c) for form in forms]
+    for x in pool, y in pool, z in pool
+        values = (x, y, z)[pattern]
+        reference = expected(values, 2)
+        for f in fs
+            out = Base.invokelatest(f, x, y, z)
+            @test typeof(out) == typeof(reference) && isequal(out, reference)
+        end
+    end
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin

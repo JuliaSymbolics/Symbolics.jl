@@ -503,15 +503,78 @@ function _shard_func(s::ShardedForm, closed_args, arr, similarto)
 end
 
 function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
-    # splitting only makes progress with at least two parts of at least one element
-    if s.cutoff === nothing || s.ncalls < 2 || length(arr) <= max(s.cutoff, 1)
+    if !_splits(s, arr)
         return Func(closed_args, [], _make_array(arr, similarto))
     end
+    # The parts return their raw elements, so that the group promotes its element type
+    # exactly like the single array literal it replaces: promotion is not associative.
+    fs = _shard_parts(s, closed_args, arr, similarto)
+    group = ShardGroup(similarto, length(arr))
+    return Func(closed_args, [], SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], group))
+end
+
+# splitting only makes progress with at least two parts of at least one element
+_splits(s, arr) = s.cutoff !== nothing && s.ncalls >= 2 && length(arr) > max(s.cutoff, 1)
+
+function _shard_parts(s, closed_args, arr, similarto)
     per_part = ceil(Int, length(arr) / s.ncalls)
-    slices = collect(Iterators.partition(arr, per_part))
-    fs = map(slice -> _shard_func(s, closed_args, slice, similarto), slices)
-    # concatenating here would copy at every level and promote element types too early
-    return Func(closed_args, [], SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], tuple))
+    return map(collect(Iterators.partition(arr, per_part))) do slice
+        body = if _splits(s, slice)
+            fs = _shard_parts(s, closed_args, slice, similarto)
+            SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], _cat_leaves)
+        else
+            leaf = Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice)))
+            Code.MakeTuple([leaf])
+        end
+        Func(closed_args, [], body)
+    end
+end
+
+# A shard part returns a flat tuple of leaves, each a tuple of elements.
+_cat_leaves() = ()
+_cat_leaves(leaves, rest...) = (leaves..., _cat_leaves(rest...)...)
+
+# codegen for the combine step of a split group, typed like `MakeArray` types its output
+struct ShardGroup
+    similarto::Any
+    len::Int
+end
+
+function toexpr(g::ShardGroup, st)
+    similarto = toexpr(g.similarto, st)
+    T = similarto isa Type ? similarto : :(typeof($similarto))
+    return :($ShardGroupArray{$T, $(g.len)}())
+end
+
+struct ShardGroupArray{A, N} end
+
+function (::ShardGroupArray{A, N})(parts...) where {A, N}
+    return _shard_group_array(A, Val(N), _cat_leaves(parts...))
+end
+
+# same result as `create_array(A, nothing, Val(1), Val((N,)), elems...)`, which for `Array` is `[elems...]`
+function _shard_group_array(::Type{<:Array}, ::Val{N}, leaves) where {N}
+    # `promote_typeof` folds from the left, so each element's type is promoted with the result so far
+    T = Base.afoldl(_promote_leaf, Union{}, leaves...)
+    out = Vector{T}(undef, N)
+    Base.afoldl((i, leaf) -> _fill_leaf!(out, i, leaf), 0, leaves...)
+    return out
+end
+
+function _shard_group_array(A, ::Val{N}, leaves) where {N}
+    return Code.create_array(A, nothing, Val(1), Val((N,)), _cat_leaves(leaves...)...)
+end
+
+function _promote_leaf(::Type{T}, leaf) where {T}
+    return Base.afoldl(((::Type{S}, x) where {S}) -> promote_type(S, typeof(x)), T, leaf...)
+end
+
+function _fill_leaf!(out, i, leaf)
+    for x in leaf
+        i += 1
+        @inbounds out[i] = x
+    end
+    return i
 end
 
 struct Funcall{F, T}
@@ -525,39 +588,7 @@ struct VcatReshape{Dims}
     dims::Dims
 end
 
-(c::VcatReshape)(xs...) = reshape(_concat_shards(xs), c.dims)
-
-# A shard result is an array, or a tuple of shard results if the shard was subdivided.
-_concat_shards(xs::Tuple{Vararg{AbstractArray}}) = vcat(xs...)
-
-function _concat_shards(xs::Tuple)
-    # other array types (e.g. static arrays) need `vcat` to pick the output type
-    _vector_leaves(xs) || return vcat(_flatten_shards(xs)...)
-    out = Vector{_leaf_eltype(xs)}(undef, _leaf_length(xs))
-    _copy_leaves!(out, 1, xs)
-    return out
-end
-
-_vector_leaves(x) = x isa Vector
-_vector_leaves(x::Tuple) = all(_vector_leaves, x)
-
-_flatten_shards(x) = (x,)
-_flatten_shards(x::Tuple) = reduce((leaves, y) -> (leaves..., _flatten_shards(y)...), x; init = ())
-
-_leaf_eltype(x) = eltype(x)
-_leaf_eltype(x::Tuple) = promote_type(map(_leaf_eltype, x)...)
-
-_leaf_length(x) = length(x)
-_leaf_length(x::Tuple) = sum(map(_leaf_length, x))
-
-function _copy_leaves!(out, offset, x)
-    copyto!(out, offset, x, 1, length(x))
-    return offset + length(x)
-end
-_copy_leaves!(out, offset, x::Tuple{Any}) = _copy_leaves!(out, offset, x[1])
-function _copy_leaves!(out, offset, x::Tuple)
-    return _copy_leaves!(out, _copy_leaves!(out, offset, x[1]), Base.tail(x))
-end
+(c::VcatReshape)(xs...) = reshape(vcat(xs...), c.dims)
 
 function toexpr(p::SpawnFetch{MultithreadedForm}, st)
     args = isnothing(p.args) ?
