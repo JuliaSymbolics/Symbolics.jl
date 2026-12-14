@@ -39,7 +39,7 @@ These functions all have `sympy` in the name, and includes:
 
 The library [SymbolicsMathLink.jl](https://github.com/eswagel/SymbolicsMathLink.jl) is capable of
 converting Symbolics.jl expressions for use with Mathematica calls via Wolfram's MathLink.
-The package requires an installation of either [Mathematica](http://www.wolfram.com/mathematica/) or the free [Wolfram Engine](https://www.wolfram.com/engine/). It will attempt to find the installation at build time; if this fails, please see the [installation troubleshoot on the MathLink.jl README](https://github.com/JuliaInterop/MathLink.jl?tab=readme-ov-file#installation-troubleshoot).
+The package requires an installation of either [Mathematica](http://www.wolfram.com/mathematica/) or the free Wolfram Engine. It will attempt to find the installation at build time; if this fails, please see the [installation troubleshoot on the MathLink.jl README](https://github.com/JuliaInterop/MathLink.jl?tab=readme-ov-file#installation-troubleshoot).
 
 Round-trip conversion is given by the functions:
 
