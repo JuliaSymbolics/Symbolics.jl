@@ -145,10 +145,13 @@ function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
     end
     iscall(g) && operation(g) isa SymbolicT && return _laplace_affine(op, g)
     (op.twosided || _has_opaque_call(g)) && return _transform_term(op, g)
+    # t^n ↔ n!/s^(n+1), exact for every n: the table's `factorial(n)` overflows for n > 20
+    n = _int_power(g, t)
+    n !== nothing && n >= 0 && return _narrow(factorial(big(n))) / Num(s)^(n + 1)
     # the one-sided table of `laplace`, at a fresh variable since its rules differentiate in `s`
     σ = variable(gensym(:s))
-    G = laplace(Num(g), _TABLE_F, Num(t), _TABLE_F, σ)
-    _has_integral(G) && return _transform_term(op, g)
+    G = _table_or_nothing(() -> laplace(Num(g), _TABLE_F, Num(t), _TABLE_F, σ))
+    (G === nothing || _has_integral(G) || _depends_on(unwrap(Num(G)), t)) && return _transform_term(op, g)
     return substitute(G, Dict(σ => Num(s)))
 end
 # never applied: the rules for the transformed function only fire on `f(t)` itself
@@ -159,15 +162,36 @@ function _laplace_rules(op::InverseLaplaceTransform, G::SymbolicT)::Num
     _depends_on(G, s) || return Num(G) * _transform_term(op, Const{VartypeT}(1))
     iscall(G) && operation(G) isa SymbolicT && return _laplace_affine(op, G)
     (op.twosided || _has_opaque_call(G)) && return _transform_term(op, G)
+    # 1/s^n ↔ t^(n-1)/(n-1)!, exact for every n, as for t^n above
+    if isdiv(G) && _isone(arguments(G)[1])
+        n = _int_power(arguments(G)[2], s)
+        n !== nothing && n >= 1 && return Num(t)^(n - 1) / _narrow(factorial(big(n - 1)))
+    end
     rules = Chain(filter(r -> !occursin(_WRONG_INVERSE_RULE, string(r.expr)), inverse_transform_rules(_TABLE_F, Num(s), _TABLE_F, Num(t)).rws))
-    g = try
-        inverse_laplace(Num(G), _TABLE_F, Num(s), _TABLE_F, Num(t); rules, warns = false)
+    g = _table_or_nothing(() -> inverse_laplace(Num(G), _TABLE_F, Num(s), _TABLE_F, Num(t); rules, warns = false))
+    # the table's coefficient slots are not checked to be free of `s`: 1/(s + e^{-s}) would
+    # match 1/(a + s) and give e^{-e^{-s} t}
+    (g === nothing || _depends_on(unwrap(Num(g)), s)) && return _transform_term(op, G)
+    return g
+end
+
+# `n` if `ex` is `x^n` with `n` an integer, else `nothing`
+function _int_power(ex::SymbolicT, x::SymbolicT)
+    isequal(ex, x) && return 1
+    ispow(ex) && isequal(arguments(ex)[1], x) || return nothing
+    n = unwrap_const(arguments(ex)[2])
+    return n isa Integer ? n : nothing
+end
+
+# Partial fractions reject some inputs, such as symbolic coefficients, with a MethodError, and
+# a rule whose result fails, such as an overflowing `factorial`, throws a RuleRewriteError.
+function _table_or_nothing(f)
+    return try
+        f()
     catch err
-        # partial fractions reject some inputs, such as symbolic coefficients, with a MethodError
-        err isa MethodError || rethrow()
+        err isa Union{MethodError, SymbolicUtils.RuleRewriteError} || rethrow()
         nothing
     end
-    return g === nothing ? _transform_term(op, G) : g
 end
 # (s sin b + a cos b)/(a + s²) is not the transform of sin(b + √a t) unless a = 1
 const _WRONG_INVERSE_RULE = "sin(~b + processed_sqrt(~a) * t)"
@@ -188,11 +212,15 @@ function _laplace_affine(op::LaplaceOperator, g::SymbolicT)::Num
     isone(c) && _iszero(d) && return _transform_term(op, g)
     op.twosided || c > 0 && (op isa InverseLaplaceTransform || _iszero(d)) || return _transform_term(op, g)
     ic = c isa Integer ? 1 // c : inv(c)
+    dic = Num(d) * ic
+    # a scale or shift too large for a float would make the result wrong
+    isfinite(ic) && !(SymbolicUtils.isconst(unwrap(dic)) && !isfinite(unwrap_const(unwrap(dic)))) ||
+        return _transform_term(op, g)
     sgn = op isa LaplaceTransform ? 1 : -1
     newargs = collect(SymbolicT, args)
     newargs[only(i)] = x
     h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
-    return _exp(sgn * Num(op.point) * Num(d) * ic) * abs(ic) * _transform_term(_at(op, Num(op.point) * ic), h)
+    return _exp(sgn * Num(op.point) * dic) * abs(ic) * _transform_term(_at(op, Num(op.point) * ic), h)
 end
 
 """

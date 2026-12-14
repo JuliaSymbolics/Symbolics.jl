@@ -72,7 +72,7 @@ end
             cos(2t) + 2t * sin(2t), sin(1 + 2t), cos(1 + 2t), sin(b + a * t), exp(-t) * sin(2t),
             exp(-t) * cos(2t), exp(-t) * sinh(2t), exp(-t) * cosh(2t), t^3 * exp(-2t), t * exp(-2t),
             t^2 * exp(t), t * exp(t), exp(-t) * t^(-1 // 2), t^2 * sin(3t), t * exp(-t) * cos(t),
-            t * cosh(t), 3t^2 - a * exp(-t) + 5,
+            t * cosh(t), 3t^2 - a * exp(-t) + 5, t^21, t^21 * exp(-t), t^30 * exp(-t),
         ]
         F = laplace(ex, t => s)
         @test !has_transform(F)
@@ -100,6 +100,7 @@ end
             s * (s^2 - 4) / (s^2 + 4)^2, s * (s^2 + 12) / (s^2 + 4)^2,
             1 / (s^2 - 4), s / (s^2 - 4), 1 / ((s + 1)^2 + 4), (s + 1) / ((s + 1)^2 + 4), 1 / (s + 2)^3,
             1 / (s + 2)^(5 // 2), (s + 2) / (s^2 - 3s - 4), 1 / (s^2 + 2s + 5), 3 / s - 2 / (s + 1)^2, 2cos(b) / (s^2 + 4),
+            1 / (s + 2.5), 1 / (s + exp(-2)), 1 / s^22,
         ]
         f_ = inverse_laplace(F, s => t)
         @test !has_transform(f_)
@@ -116,6 +117,24 @@ end
         @test has_transform(inverse_laplace(F, s => t))
     end
     @test isequal(inverse_laplace(2, s => t), 2InverseLaplaceTransform(s => t)(Num(1)))
+end
+
+@testset "regressions" begin
+    # n! overflows Int for n > 20
+    @test isequal(laplace(t^21, t => s), factorial(big(21)) / s^22)
+    @test isequal(inverse_laplace(1 / s^22, s => t), t^21 / factorial(big(21)))
+    @test has_transform(inverse_laplace(1 / (s + 1)^22, s => t))
+    # a table coefficient slot must not bind an expression in s (or t)
+    for F in [1 / (s + exp(-s)), 1 / (s^2 + sin(s)), exp(-s) / s, s / (s^2 + s * exp(-s))]
+        @test isequal(inverse_laplace(F, s => t), InverseLaplaceTransform(s => t)(F))
+    end
+    for ex in [exp(t * exp(-t)), 1 / (t + exp(-t)), sin(t * exp(-t))]
+        @test isequal(laplace(ex, t => s), LaplaceTransform(t => s)(ex))
+    end
+    # a scale or shift whose reciprocal or ratio is not a finite float
+    for (ex, twosided) in [(f(nextfloat(0.0) * t), false), (f(1.0e-320 * t), true), (f(1.0e-300 * t + 1.0e300), true)]
+        @test isequal(laplace(ex, t => s; twosided), LaplaceTransform(t => s; twosided)(ex))
+    end
 end
 
 @testset "symbolic functions, checked by quadrature" begin
