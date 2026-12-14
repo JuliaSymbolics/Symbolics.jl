@@ -245,7 +245,7 @@ inverse_transform_rules(F, s, f, t) = Symbolics.Chain([
     @rule s^2 / (~a + s^2)^2 => (sin(processed_sqrt(~a)*t) + processed_sqrt(~a)*t*cos(processed_sqrt(~a)*t)) / (2*processed_sqrt(~a))
     @rule s*(-~a + s^2) / (~a + s^2)^2 => cos(processed_sqrt(~a)*t) - processed_sqrt(~a)*t*sin(processed_sqrt(~a)*t)
     @rule s*(3*~a + s^2) / (~a + s^2)^2 => cos(processed_sqrt(~a)*t) + processed_sqrt(~a)*t*sin(processed_sqrt(~a)*t)
-    @rule (s*sin(~b) + ~a*cos(~b)) / (~a + s^2) => sin(~b + processed_sqrt(~a)*t)
+    @rule (s*sin(~b) + ~a*cos(~b)) / (~c + s^2) => isequal(unwrap_const(~c), unwrap_const(~a)^2) ? sin(~b + ~a*t) : nothing
     @rule (s*cos(~b) - ~a*sin(~b)) / ((~a)^2 + s^2) => cos(~b + ~a*t)
     @rule 1/(s^2 - (~b)^2) => sinh(~b * t)/~b
     @rule s/(s^2 - (~b)^2) => cosh(~b * t)
@@ -379,7 +379,7 @@ function inverse_laplace(expr, F, s, f, t; rules=nothing, warns=true)
         if !isempty(constant)
             transformed_term = inverse_laplace(prod(non_constant), F, s, f, t, rules=rules, warns=warns)
             isnothing(transformed_term) && return nothing
-            result += transformed_term * constant[1]
+            result += transformed_term * prod(constant)
         else
             transformed_term = inverse_laplace(term, F, s, f, t, rules=rules, warns=warns)
             isnothing(transformed_term) && return nothing

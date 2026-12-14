@@ -137,6 +137,22 @@ end
 @variables c d
 @test isequal(inverse_laplace(c/(s+d), F, s, f, t; warns=false), c*exp(-d*t))
 
+# every constant factor of a term is kept, and sin(b + a*t) is only recognized when the
+# cos(b) coefficient squares to the constant in the denominator
+@testset "inverse_laplace constant factors" begin
+    d0 = Dict(a => 2, b => 0.7, c => 5, d => 3, t => 1.3)
+    ilval(ex) = Float64(Symbolics.value(substitute(inverse_laplace(ex, F, s, f, t; warns=false), d0; fold=Val(true))))
+    @test ilval(a*b/(s+d)) ≈ 2*0.7*exp(-3*1.3)
+    @test ilval(a/(c*(s+d))) ≈ (2/5)*exp(-3*1.3)
+    @test ilval(4cos(b)/(s^2+4)) ≈ 2cos(0.7)*sin(2.6)
+    @test ilval((s*sin(b) + 4cos(b))/(s^2+4)) ≈ sin(0.7)*cos(2.6) + 2cos(0.7)*sin(2.6)
+    @test ilval((s*sin(b) + 2cos(b))/(s^2+4)) ≈ sin(0.7 + 2.6)
+    @test ilval((s*sin(b) - 2cos(b))/(s^2+4)) ≈ sin(0.7 - 2.6)
+    @test ilval((s*cos(b) - 4sin(b))/(s^2+4)) ≈ cos(0.7)*cos(2.6) - 2sin(0.7)*sin(2.6)
+    # symbolic frequency: inverts the forward transform of sin(b + a*t)
+    @test isequal(inverse_laplace(laplace(sin(b + a*t), f, t, F, s), F, s, f, t; warns=false), sin(b + a*t))
+end
+
 # irreducible quadratic denominators via completing the square (values verified against SymPy)
 # (2s+3)/((s+2)^2+9) = (2(s+2)-1)/((s+2)^2+9) -> exp(-2t)(2cos3t - (1/3)sin3t)
 @test isequal(inverse_laplace((2s+3)/(s^2+4s+13), F, s, f, t; warns=false),
