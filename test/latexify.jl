@@ -156,8 +156,10 @@ end
 
 # test for https://github.com/JuliaSymbolics/Symbolics.jl/issues/1167
 # note these tests need updating if/when https://github.com/korsbo/Latexify.jl/issues/331 is fixed
-@test_reference "latexify_refs/indices3.txt" latexify(hh[10, 10])
-@test_reference "latexify_refs/indices4.txt" latexify(gg[10, 10])
+indices3_ref = pkgversion(Latexify) >= v"0.17" ? "latexify_refs/indices3_latexify017.txt" : "latexify_refs/indices3.txt"
+@test_reference indices3_ref latexify(hh[10, 10])
+indices4_ref = pkgversion(Latexify) >= v"0.17" ? "latexify_refs/indices4_latexify017.txt" : "latexify_refs/indices4.txt"
+@test_reference indices4_ref latexify(gg[10, 10])
 
 @test_reference "latexify_refs/indices5.txt" latexify(a'a)
 
