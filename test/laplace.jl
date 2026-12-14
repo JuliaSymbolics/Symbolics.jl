@@ -153,6 +153,18 @@ end
     @test isequal(inverse_laplace(laplace(sin(b + a*t), f, t, F, s), F, s, f, t; warns=false), sin(b + a*t))
 end
 
+# the sin(b + a*t) rule needs a and b free of s, and must not wrap around when squaring a
+@testset "inverse_laplace sin(b + a*t) guards" begin
+    il(ex) = inverse_laplace(ex, F, s, f, t; warns=false)
+    @test il((s*sin(s) + 2cos(s))/(s^2+4)) === nothing
+    @test il((s*sin(b) + sin(s)*cos(b))/(s^2+sin(s)^2)) === nothing
+    a0 = 4294967298 # a0^2 wraps around to 17179869188 in Int64
+    ω = sqrt(17179869188)
+    res = il((s*sin(b) + a0*cos(b))/(s^2 + 17179869188))
+    @test Float64(Symbolics.value(substitute(res, Dict(b => 0.7, t => 1e-5); fold=Val(true)))) ≈
+          sin(0.7)*cos(ω*1e-5) + (a0/ω)*cos(0.7)*sin(ω*1e-5)
+end
+
 # irreducible quadratic denominators via completing the square (values verified against SymPy)
 # (2s+3)/((s+2)^2+9) = (2(s+2)-1)/((s+2)^2+9) -> exp(-2t)(2cos3t - (1/3)sin3t)
 @test isequal(inverse_laplace((2s+3)/(s^2+4s+13), F, s, f, t; warns=false),

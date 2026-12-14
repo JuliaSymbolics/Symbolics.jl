@@ -230,6 +230,12 @@ function processed_sqrt(x)
     return postprocess_root(term(sqrt, x))
 end
 
+# whether c == a^2, squaring exact numbers as BigInt so that the square cannot wrap around
+function _is_square_of(c, a)
+    a = unwrap_const(a)
+    return isequal(unwrap_const(c), (a isa Union{Integer, Rational} ? big(a) : a)^2)
+end
+
 # F and f aren't used here, but are here for future-proofing
 inverse_transform_rules(F, s, f, t) = Symbolics.Chain([
     @rule 1/s => 1
@@ -245,7 +251,7 @@ inverse_transform_rules(F, s, f, t) = Symbolics.Chain([
     @rule s^2 / (~a + s^2)^2 => (sin(processed_sqrt(~a)*t) + processed_sqrt(~a)*t*cos(processed_sqrt(~a)*t)) / (2*processed_sqrt(~a))
     @rule s*(-~a + s^2) / (~a + s^2)^2 => cos(processed_sqrt(~a)*t) - processed_sqrt(~a)*t*sin(processed_sqrt(~a)*t)
     @rule s*(3*~a + s^2) / (~a + s^2)^2 => cos(processed_sqrt(~a)*t) + processed_sqrt(~a)*t*sin(processed_sqrt(~a)*t)
-    @rule (s*sin(~b) + ~a*cos(~b)) / (~c + s^2) => isequal(unwrap_const(~c), unwrap_const(~a)^2) ? sin(~b + ~a*t) : nothing
+    @rule (s*sin(~b) + ~a*cos(~b)) / (~c + s^2) => _is_free_of(~a, s) && _is_free_of(~b, s) && _is_square_of(~c, ~a) ? sin(~b + ~a*t) : nothing
     @rule (s*cos(~b) - ~a*sin(~b)) / ((~a)^2 + s^2) => cos(~b + ~a*t)
     @rule 1/(s^2 - (~b)^2) => sinh(~b * t)/~b
     @rule s/(s^2 - (~b)^2) => cosh(~b * t)
