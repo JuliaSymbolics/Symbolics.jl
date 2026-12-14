@@ -410,6 +410,14 @@ function _nseries_impl(expr, x, order::Rational{Int})
             throw(ArgumentError(
                 "series expansion is only supported for real expressions as of now"))
         end
+        # an operator acts on the whole function, not on its value at each point
+        if op isa Union{Operator, Integral}
+            if op isa Differential
+                ex = expand_derivatives(u)
+                isequal(ex, u) || return _nseries(ex, x, order)
+            end
+            return _nseries_diff(expr, x, order)
+        end
         args = arguments(u)
         if length(args) != 1
             op in (max, min) && return _nseries_extremum(op, u, x, order)
@@ -427,6 +435,8 @@ function _nseries_impl(expr, x, order::Rational{Int})
             return _nseries_trig(op, a, x, order)
         elseif op === log
             return _nseries_log(a, x, order)
+        elseif op === log1p
+            return _nseries_log(1 + wrap(a), x, order)
         elseif op === log2 || op === log10
             return _nseries(log(wrap(a)) / Symbolics.term(log, op === log2 ? 2 : 10), x, order)
         else
@@ -865,11 +875,14 @@ function _outside_domain(op, args)
         return (e < 0 && sgn() === 0) || (!isinteger(e) && sgn() === -1)
     end
     length(args) == 1 || return false
-    op === log && return sgn() in (0, -1)
+    op in (log, log2, log10) && return sgn() in (0, -1)
+    op === log1p && return sgn(-1) in (0, -1)
     op === sqrt && return sgn() === -1
     op in (asin, acos) && return sgn(1) === 1 || sgn(-1) === -1
+    op in (asec, acsc) && return sgn(1) === -1 && sgn(-1) === 1
     op === acosh && return sgn(1) === -1
     op === atanh && return sgn(1) in (0, 1) || sgn(-1) in (0, -1)
+    op === acoth && return sgn(1) in (0, -1) && sgn(-1) in (0, 1)
     return false
 end
 
@@ -917,13 +930,18 @@ function _nseries_atan2(u, x, order)
     end
     angle0 = _fold_exact_numeric(Symbolics.term(atan, y0, z0))
     floating = y0 isa AbstractFloat || z0 isa AbstractFloat
-    if floating && y0 isa _Real && z0 isa _Real
-        dy, dz = _exact_float_increments(dy), _exact_float_increments(dz)
+    # exact only when both are numbers; else the weights stay symbolic
+    if y0 isa _Real && z0 isa _Real
+        floating && ((dy, dz) = (_exact_float_increments(dy), _exact_float_increments(dz)))
+        y0, z0 = Rational{BigInt}(y0), Rational{BigInt}(z0)
     end
-    y0 = y0 isa _Real ? Rational{BigInt}(y0) : y0
-    z0 = z0 isa _Real ? Rational{BigInt}(z0) : z0
     norm2 = y0^2 + z0^2
     wy, wz = _ts_div(y0, norm2), _ts_div(z0, norm2)
+    # with a symbolic increment the weights are not composed exactly, so they are rounded
+    real_coeffs(s) = all(v -> v isa _Real, values(s.coeffs))
+    if floating && !(real_coeffs(dy) && real_coeffs(dz))
+        wy, wz = _float_coeff(wy), _float_coeff(wz)
+    end
     cross = _series_scale(wz, dy, _atan_scale) + _series_scale(-wy, dz, _atan_scale)
     dot = _series_scale(wy, dy, _atan_scale) + _series_scale(wz, dz, _atan_scale)
     # The normalized dot product is 1 + dot, positive near the center.
@@ -964,16 +982,25 @@ end
 
 function _nseries_ifelse(u, x, order)
     cond, yes, no = arguments(u)
-    _series_has_var(cond, x) || return _nseries_diff(u, x, order)
     center, nearby... = _predicate_sides(cond, x)
     chosen = first(nearby)
-    (chosen isa Bool && all(t -> t === chosen, nearby)) || throw(_not_smooth(u, x))
-    if center !== chosen
-        gap = wrap(yes) - wrap(no)
-        gap0 = first(_split_const(ifelse, gap, x, 1//1))
-        _certified_sign(gap0) === 0 || throw(_not_smooth(u, x))
+    if chosen isa Bool && all(t -> t === chosen, nearby)
+        if center !== chosen
+            gap = wrap(yes) - wrap(no)
+            gap0 = first(_split_const(ifelse, gap, x, 1//1))
+            _certified_sign(gap0) === 0 || throw(_not_smooth(u, x))
+        end
+        return _nseries(chosen ? yes : no, x, order)
     end
-    return _nseries(chosen ? yes : no, x, order)
+    _series_has_var(cond, x) && throw(_not_smooth(u, x))
+    # an undecided condition free of `x`, as `a > 0`, is applied to each coefficient
+    sy, sn = _nseries(yes, x, order), _nseries(no, x, order)
+    d = SeriesDict()
+    for e in union(keys(sy.coeffs), keys(sn.coeffs))
+        cy, cn = _series_coeff_at(sy, e), _series_coeff_at(sn, e)
+        d[e] = isequal(cy, cn) ? cy : Symbolics.term(operation(u), cond, cy, cn)
+    end
+    return TruncatedSeries(_ts_clean(d, order), order)
 end
 
 function _not_smooth(ex, x)
@@ -1135,8 +1162,19 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
         throw(ArgumentError("$(g)($(arg)) has no finite real value at $x = 0"))
     if g in (abs, sign, floor, ceil, trunc)
         center = _fold_exact_numeric(c0)
+        center = something(_exact_rational(center), center)
         _on_boundary(g, center) &&
             return _nseries_piecewise(g, arg, value(c0), center, x, order)
+        # away from a kink or a jump, `g` is constant, or `±arg` for `abs`
+        if center isa Real
+            g === abs && return _series_scale(center > 0 ? 1 : -1, _nseries(arg, x, order))
+            return _series_monomial(g(center), 0, order)
+        elseif g === trunc
+            sc = _certified_sign(wrap(center))
+            sc === 1 && return _nseries(floor(wrap(arg)), x, order)
+            sc === -1 && return _nseries(ceil(wrap(arg)), x, order)
+            throw(_not_smooth("$(g)($(arg))", x))
+        end
     end
     b = get(_branch_rewrites, g, nothing)
     if b !== nothing
@@ -1268,11 +1306,11 @@ function _trig_at_pi_multiple(op, k)
     sn, cs = _sin_sixths[m + 1], _sin_sixths[mod(m + 3, 12) + 1]
     op === sin && return sn === nothing ? nothing : sn // 1
     op === cos && return cs === nothing ? nothing : cs // 1
+    op === sec && return cs === nothing ? nothing : 1 // cs
+    op === csc && return sn === nothing ? nothing : 1 // sn
     (sn === nothing || cs === nothing) && return nothing
     op === tan && return sn // cs
     op === cot && return cs // sn
-    op === sec && return 1 // cs
-    op === csc && return 1 // sn
     return nothing
 end
 
@@ -1318,6 +1356,31 @@ function _exact_square(c)
     return nothing
 end
 
+# The exact rational value of the constant `c`, as `2` for `4^(1//2)` or `4` for
+# `sqrt(2)*sqrt(8)`, from its sign and exact square; `nothing` if none is found
+function _exact_rational(c)
+    u = unwrap_const(unwrap(c))
+    u isa _Exact && return isfinite(u) ? _narrow_coeff(u) : nothing
+    u isa SymbolicT && iscall(u) || return nothing
+    op = operation(u)
+    if op in (+, *, /)
+        vs = map(v -> (r = _exact_rational(v); r === nothing ? r : Rational{BigInt}(r)),
+            arguments(u))
+        if !any(isnothing, vs) && !(op === (/) && iszero(vs[2]))
+            r = op === (+) ? sum(vs) : op === (*) ? prod(vs) : vs[1] / vs[2]
+            return _narrow_coeff(r)
+        end
+        # a sum of terms that are not all rational, as `sqrt(2) + 1`, is not rational
+        op === (+) && return nothing
+    end
+    s = _structural_sign(u)
+    s === nothing && return nothing
+    s == 0 && return 0
+    a2 = _exact_square(u)
+    r = a2 === nothing ? nothing : _pow_const(a2, 1//2)
+    return r isa _Exact ? _narrow_coeff(s * Rational{BigInt}(r)) : nothing
+end
+
 function _structural_sign(c)
     u = unwrap_const(unwrap(c))
     u isa Real && return u > 0 ? 1 : u < 0 ? -1 : iszero(u) ? 0 : nothing
@@ -1331,6 +1394,10 @@ function _structural_sign(c)
         # `log(u)` has the sign of `u - 1` for `u > 0`
         _structural_sign(only(args)) == 1 || return nothing
         return _structural_sign(wrap(only(args)) - 1)
+    elseif op === log1p
+        # `log1p(u)` has the sign of `u` for `u > -1`
+        _structural_sign(wrap(only(args)) + 1) == 1 || return nothing
+        return _structural_sign(only(args))
     elseif op === sqrt || op === cbrt
         sa = _structural_sign(only(args))
         return op === sqrt && sa == -1 ? nothing : sa
@@ -1344,6 +1411,9 @@ function _structural_sign(c)
     elseif op === +
         all(>=(0), ss) && return maximum(ss)
         all(<=(0), ss) && return minimum(ss)
+        # exact rational terms, as `(sqrt(2)*sqrt(8) + 1)/5 - 1`
+        vs = map(_exact_rational, args)
+        any(isnothing, vs) || return Int(sign(sum(Rational{BigInt}, vs)))
         sq = map(_exact_square, args)
         any(isnothing, sq) && return nothing
         # the terms are exact when their squares have rational roots, as for `4^(1//2)`
@@ -1381,6 +1451,7 @@ function _fold_exact_numeric(ex)
             _trig_at_pi_multiple(op === sinpi ? sin : op === cospi ? cos : op, k)
         t === nothing || return t
     end
+    any(a -> a isa Number && !isfinite(a), nums) && return Symbolics.term(op, nums...)
     if !isempty(nums) && all(a -> a isa Number, nums)
         r = try
             _exact_arith(op, nums)
@@ -1448,6 +1519,7 @@ function expand_series(expr, x, order; x0 = 0)
     xu isa SymbolicT && (issym(xu) || iscall(xu) && !(operation(xu) in (+, *, /, ^))) ||
         throw(ArgumentError("the expansion variable must be a variable, got $x"))
     _series_has_var(x0, xu) && throw(ArgumentError("the expansion point $x0 depends on $x"))
+    _has_differential(e) && (e = expand_derivatives(e))
     if !iszero(x0)
         e = substitute_in_deriv(e, xu => xu + unwrap(x0))
     end

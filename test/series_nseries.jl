@@ -45,6 +45,7 @@ end
         @test matches_taylor(log(1 + x^2), 7)
         @test isempty(_nseries(log(1 + x), x, 0))
         @test isequal(nc(log2(1 + x), 1, 3), value(1 / Symbolics.term(log, 2)))  # exact, no Float64
+        @test nc(log1p(x), 22, 24) == -1//22 && nc(log1p(x), 23, 24) == 1//23
     end
 
     @testset "integer powers / sqrt (Puiseux) vs taylor_coeff" begin
@@ -250,6 +251,11 @@ end
         @test nc(f, 2, 3) === Float64(Rational{BigInt}(1e-320) / z)
         c = Int64(4_000_000_000)
         @test nc(atan(c + x, c), 1, 2) == 1//(2c)
+        # a float center with a symbolic increment: the weights are rounded
+        for f in (atan(0.3 + a * x, 1.0), atan(0.3 + x, a), atan(a + x, 0.3))
+            @test !any(c -> occursin(r"\d{25,}", string(c)),
+                values(expand_series(f, x, 4).coeffs))
+        end
         for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
             @test_throws ArgumentError _nseries(op(x < 0, -x, x), x, 3)
             @test_throws ArgumentError _nseries(op(x^2 <= 0, 1, x), x, 3)
@@ -258,6 +264,18 @@ end
             @test nc(op((x < 0) | (x < 1), x, x^2), 1, 3) == 1
             @test nc(op((x < 0) & (x > 1), x, x^2), 2, 3) == 1
             @test_throws ArgumentError _nseries(op((x < 0) & (x < 1), -x, x), x, 3)
+            # a condition free of `x`: decided, or undecided and applied to each coefficient
+            p = Num(π)
+            for f in (op(p > 0, sign(x), 0), op(p > 0, abs(x), 0),
+                      op(p > 0, floor(1 + x), 0), op(a > 0, abs(x), 0))
+                @test_throws ArgumentError expand_series(f, x, 4)
+            end
+            @test expand_series(op(p > 0, 1 / x, 0), x, 2).coeffs == Dict(-1//1 => 1)
+            @test expand_series(op(p < 0, 1 / x, exp(x)), x, 3).coeffs ==
+                  expand_series(exp(x), x, 3).coeffs
+            cond = value(a > 0)
+            @test isequal(nc(op(a > 0, 1 / x, x), -1, 2), Symbolics.term(op, cond, 1, 0))
+            @test isequal(nc(op(a > 0, 1 / x, x), 1, 2), Symbolics.term(op, cond, 0, 1))
         end
     end
 
@@ -307,6 +325,25 @@ end
         @test nc(held_trunc(x), 0, 3) == 0
         @test nc(held_trunc(-2 - x^2), 0, 3) == -2
         @test_throws ArgumentError expand_series(held_trunc(-2 + x^2), x, 3)
+        # held constants with exact integer values
+        for (c, v) in ((Symbolics.term(^, 4, 1//2), 2), (Symbolics.term(^, 8, 1//3), 2),
+                       (Symbolics.term(sqrt, 2) * Symbolics.term(sqrt, 8), 4)),
+            g in (floor, ceil, held_trunc)
+
+            s = g === ceil ? -1 : 1
+            @test_throws ArgumentError expand_series(g(Num(c) + x), x, 3)
+            @test_throws ArgumentError expand_series(g(Num(c) - s * x^2), x, 3)
+            @test nc(g(Num(c) + s * x^2), 0, 3) == v
+        end
+        @test string(expand_series(held_trunc(1.5 + x), x, 3)) == "1.0 + O(x^3)"
+        @test string(expand_series(held_trunc(Num(Symbolics.term(sqrt, 2)) + x), x, 3)) ==
+              "floor(sqrt(2)) + O(x^3)"
+        @test nc(abs(1.5 + x), 1, 3) === 1
+        # rational expressions of held roots: (sqrt(2)*sqrt(8) + 1)/5 == 1
+        c = (Num(Symbolics.term(sqrt, 2) * Symbolics.term(sqrt, 8)) + 1) / 5
+        @test_throws "not smooth" expand_series(floor(c + x), x, 3)
+        @test nc(floor(c + x^2), 0, 3) == 1
+        @test_throws "not smooth" expand_series(floor(c - x^2), x, 3)
     end
 
     @testset "principal fractional powers" begin
@@ -439,6 +476,13 @@ end
         @test_throws ArgumentError expand_series(asin(-r2 + x), x, 3)
         @test_throws ArgumentError expand_series(acosh(r2 / 2 + x), x, 3)
         @test_throws ArgumentError expand_series(atanh(r2 + x), x, 3)
+        for f in (log2(1 - Num(r2)) + x, log10(1 - Num(r2)) + x,
+                  Symbolics.term(log2, r - 4) + x, log10(log(Num(1//2))),
+                  log1p(-Num(r2) + x), acoth(Num(r2) / 2 + x),
+                  Symbolics.term(asec, r2 / 2) + x, Symbolics.term(acsc, r2 / 2) + x,
+                  1 / csc(Psym) + x, 1 / tan(Psym / 2) + x, log(log1p(Num(-1//2)) + x))
+            @test_throws ArgumentError expand_series(f, x, 2)
+        end
     end
 
     @testset "exponents that do not fit Rational{Int}" begin
@@ -658,6 +702,11 @@ end
     @test Symbolics._fold_exact_numeric(value(tan(3p / 4))) == -1
     @test Symbolics._fold_exact_numeric(value(sin(p / 3))) isa Symbolics.SymbolicT
     @test Symbolics._fold_exact_numeric(value(tan(p / 6))) isa Symbolics.SymbolicT
+    # sec(π/3) == 2 and csc(5π/6) == 2
+    @test expand_series(1 / (sec(p / 3) - 2 + x), x, 2).coeffs == Dict(-1//1 => 1)
+    @test expand_series(1 / (csc(5p / 6) - 2 + x), x, 2).coeffs == Dict(-1//1 => 1)
+    @test_throws ArgumentError expand_series(x / (sec(p / 3) - 2), x, 2)
+    @test_throws ArgumentError expand_series(log(sec(p / 3) - 3 + x), x, 2)
     # the sign of log of an exact number
     @test Symbolics._certified_sign(log(Num(1//2))) == -1
     @test_throws ArgumentError expand_series(log(log(Num(1)) + x), x, 2)
@@ -709,4 +758,21 @@ end
     for f in (atan(sqrt(x)), cot(sqrt(x)), asin(sqrt(x)), cosh(0.5 + sqrt(x)))
         @test isempty(expand_series(f, x, -1))
     end
+end
+
+@testset "derivatives and integrals agree with taylor_coeff" begin
+    @variables ϵ
+    D = Differential(x)
+    @test expand_series(D(sin(x)), x, 4).coeffs == expand_series(cos(x), x, 4).coeffs
+    @test isequal(expand_series(D(sin(x)), x, 4; x0 = 1).coeffs,
+        expand_series(cos(x), x, 4; x0 = 1).coeffs)
+    @test nc(D(x^2) + x, 1, 3) == 3
+    @test expand_series(Differential(a)(a * sin(x)), x, 4).coeffs ==
+          expand_series(sin(x), x, 4).coeffs
+    @test expand_series(D(exp(x) / x), x, 3).coeffs ==
+          Dict(-2//1 => -1, 0//1 => 1//2, 1//1 => 1//3, 2//1 => 1//8)
+    # `x` stays bound inside the integral; taylor_coeff writes `(1//2)*I(2x)` as `I(2x) / 2`
+    I = Integral(x in (0, 2a))
+    c = _series_coeff_at(expand_series(I(ϵ^2 * x + 1), ϵ, 3), 2//1)
+    @test isequal(2 * Num(c), 2 * taylor_coeff(I(ϵ^2 * x + 1), ϵ, 2))
 end
