@@ -5,6 +5,11 @@ using SymbolicUtils: unwrap
 using SparseArrays
 using LinearAlgebra
 using RuntimeGeneratedFunctions
+using Serialization
+
+if VERSION >= v"1.11"
+    @test Base.ispublic(Symbolics, :FunctionUnimplementedError)
+end
 
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
@@ -80,6 +85,45 @@ end
     @test out_1[3] == 10
     out_1[3] = 0
     @test out_1 == out_2
+end
+
+@testset "Disabled calling conventions across processes" begin
+    julia = joinpath(Sys.BINDIR, Sys.iswindows() ? "julia.exe" : "julia")
+    project = dirname(Base.active_project())
+    worker = raw"""
+        @assert VERSION == VersionNumber(ARGS[3])
+        using Serialization, Symbolics
+        oop, iip = deserialize(ARGS[1])
+        if ARGS[2] == "oop"
+            @assert Base.invokelatest(oop, [4.0]) == [8.0]
+            disabled, args = iip, (zeros(1), [4.0])
+        else
+            out = zeros(1)
+            Base.invokelatest(iip, out, [4.0])
+            @assert out == [8.0]
+            disabled, args = oop, ([4.0],)
+        end
+        @assert applicable(disabled, args...)
+        @assert !applicable(disabled, args[1:end-1]...)
+        @assert !applicable(disabled, args..., 1)
+        err = try
+            Base.invokelatest(disabled, args...)
+            nothing
+        catch e
+            e
+        end
+        @assert err isa Symbolics.FunctionUnimplementedError
+    """
+    for (config, enabled) in (((true, false), "oop"), ((false, true), "iip"))
+        expressions = Symbolics.codegen_function(ir, [2a], [[a]]; iip_config = config)
+        functions = map(ex -> Core.eval(Main, ex), expressions)
+        mktemp() do path, io
+            serialize(io, functions)
+            close(io)
+            cmd = `$julia --startup-file=no --project=$project -e $worker $path $enabled $VERSION`
+            @test success(run(ignorestatus(cmd)))
+        end
+    end
 end
 
 @testset "With unused arguments" begin
