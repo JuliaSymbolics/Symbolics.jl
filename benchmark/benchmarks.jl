@@ -3,6 +3,10 @@ using Symbolics: linear_expansion
 
 const SUITE = BenchmarkGroup()
 
+let mod = @__MODULE__, expr = :(@register_symbolic benchmark_register_five(a, b, c, d, e) false)
+    SUITE["macroexpand/register_symbolic/5"] = @benchmarkable macroexpand($mod, $expr)
+end
+
 # ── matrix / linear-algebra ───────────────────────────────────────────────────
 
 vars = @variables a, b, c, d, e, f, g, h, i
