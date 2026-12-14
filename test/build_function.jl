@@ -534,22 +534,27 @@ end
     sharded(exprs, form, args...) = build_function(
         exprs, args...; parallel = form, expression = Val(false), iip_config = (true, false)
     )[1]
-    # Promotion is not associative: π and 2049 give Float64, but 2049 and Float16(0) give Float16.
-    f = sharded([a, a, b, c, c, c, c, c], Symbolics.ShardedForm(1, 2), a, b, c)
-    out = f(π, 2049, Float16(0))
-    @test out isa Vector{Float64}
-    @test out[3] == 2049
+    # The output is that of `ncalls` array literals concatenated, whatever the cutoff.
+    function expected(values, ncalls)
+        groups = Iterators.partition(values, cld(length(values), ncalls))
+        return vcat([[group...] for group in groups]...)
+    end
+
+    # Promotion is not associative: π with 2049 gives Float64, but 2049 with Float16 gives
+    # Float16, and an array literal folds from the left on Julia 1.11 and from the right on 1.10.
+    # Each pattern rounds 2049 to 2048 if the fold runs in the wrong direction on one of them.
+    for pattern in ([1, 1, 2, 3, 3, 3, 3, 3], [3, 1, 2, 3, 3, 3])
+        f = sharded([a, b, c][pattern], Symbolics.ShardedForm(1, 2), a, b, c)
+        out = f(π, 2049, Float16(0))
+        reference = expected((π, 2049, Float16(0))[pattern], 2)
+        @test typeof(out) == typeof(reference) && isequal(out, reference)
+    end
 
     f = sharded([a, b, c, d, a, b, c, d], Symbolics.ShardedForm(2, 2), a, b, c, d)
     out = f(9007199254740993, 0.0, big(0), big(0))
     @test out isa Vector{BigFloat}
     @test out[1] == out[5] == 9007199254740993
 
-    # The output is that of `ncalls` array literals concatenated, whatever the cutoff.
-    function expected(values, ncalls)
-        groups = Iterators.partition(values, cld(length(values), ncalls))
-        return vcat([[group...] for group in groups]...)
-    end
     pattern = [1, 1, 2, 3, 3, 3, 3, 3, 2, 1, 3, 2, 1]
     exprs = [a, b, c][pattern]
     pool = (π, 2049, Float16(0.5), 0.5f0, 1 // 3)

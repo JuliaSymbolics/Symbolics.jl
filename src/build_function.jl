@@ -565,19 +565,28 @@ function _shard_group_array(A, ::Val{N}, parts::ShardParts) where {N}
     return Code.create_array(A, nothing, Val(1), Val((N,)), _flatten_part(parts)...)
 end
 
-# `promote_typeof` folds from the left, so each element's type is promoted with the result so far.
+# `[elems...]` promotes with `Base.promote_typeof`, which folds from the left since Julia
+# 1.11.0-beta2 (JuliaLang/julia#53665) and from the right before; promotion is not associative.
+const _PROMOTE_FROM_LEFT = VERSION >= v"1.11.0-beta2"
+
 # Loops rather than splatting: a long tuple splatted into a call is not resolved at compile time.
 function _promote_part(::Type{T}, elems::Tuple) where {T}
     S = T
-    for x in elems
-        S = promote_type(S, typeof(x))
+    if _PROMOTE_FROM_LEFT
+        for x in elems
+            S = promote_type(S, typeof(x))
+        end
+    else
+        for i in length(elems):-1:1
+            S = promote_type(typeof(elems[i]), S)
+        end
     end
     return S
 end
 
 function _promote_part(::Type{T}, p::ShardParts) where {T}
     S = T
-    for part in p.parts
+    for part in (_PROMOTE_FROM_LEFT ? p.parts : Iterators.reverse(p.parts))
         S = _promote_part(S, part)
     end
     return S
