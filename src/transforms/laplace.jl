@@ -113,12 +113,21 @@ _kernel_sign(op::TransformOperator) = op isa Union{FourierTransform, LaplaceTran
 _onesided(op::TransformOperator) = op isa LaplaceOperator && !op.twosided
 _transform_type(::LaplaceOperator) = Num
 
+# `f()` at no less than the default `BigFloat` precision, so that a lower ambient precision
+# cannot change a result. `setprecision` is global before Julia 1.11, so it is entered only
+# when the ambient precision is lower.
+_at_default_precision(f) = precision(BigFloat) >= 256 ? f() : setprecision(f, BigFloat, 256)
+
 # `f(xs...)` with integers and rationals widened, then narrowed, since arithmetic on narrowed
-# constants such as a table's `n!` or a shifted evaluation point can wrap around in `Int`
+# constants such as a table's `n!` or a shifted evaluation point can wrap around in `Int`. A
+# float outside the normal `Float64` range stays wide.
 function _exactly(f, xs...)
     keepbig = any(_hasbigfloat, xs)
-    y = f(map(x -> Num(_mapconsts(v -> v isa AbstractFloat ? v : _widen(v), x)), xs)...)
-    return Num(_mapconsts(v -> _narrow(v, keepbig, true), y))
+    narrow = v -> (w = _narrow(v, keepbig); w isa Float64 && isnan(w) ? v : w)
+    return _at_default_precision() do
+        y = f(map(x -> Num(_mapconsts(v -> v isa AbstractFloat ? v : _widen(v), x)), xs)...)
+        Num(_mapconsts(narrow, y))
+    end
 end
 # a constant factor times a transform
 _times(::LaplaceOperator, c, F) = _exactly(*, c, F)
@@ -146,11 +155,7 @@ end
 # h(c x + d) ↔ e^{κkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument depending
 # on `x`, with `c` a finite nonzero real number and `d` real; `_shift_multiplier` lowers
 # e^{κkd/c}. One-sided, the forward rule needs c > 0 and d = 0, and the inverse rule c > 0.
-# The widened constants are computed at no less than the default `BigFloat` precision, so that
-# a lower ambient precision cannot change the result. `setprecision` is global before Julia
-# 1.11, so it is entered only when the ambient precision is lower.
-_transform_affine(op::TransformOperator, g::SymbolicT) = precision(BigFloat) >= 256 ? _affine_rule(op, g) :
-    setprecision(() -> _affine_rule(op, g), BigFloat, 256)
+_transform_affine(op::TransformOperator, g::SymbolicT) = _at_default_precision(() -> _affine_rule(op, g))
 function _affine_rule(op::TransformOperator, g::SymbolicT)
     x = op.var
     args = arguments(g)

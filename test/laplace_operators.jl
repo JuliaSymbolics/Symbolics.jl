@@ -162,6 +162,16 @@ end
     @test isequal(laplace(t^63, t => 2), Num(factorial(big(63)) // big(2)^64))
     @test isequal(inverse_laplace(1 / s^64, s => 2), Num(big(2)^63 // factorial(big(63))))
     @test isequal(laplace(4t^20, t => s), 4factorial(big(20)) / s^21)
+    # a float outside the normal Float64 range stays wide instead of becoming NaN
+    n200 = factorial(big(200))
+    @test isequal(laplace(t^200, t => 2.0), Num(n200 / big(2.0)^201))
+    @test isequal(laplace(1.5t^200, t => s), Num(1.5 * n200) / s^201)
+    for n in (200, 250) # subnormal, and zero, as a Float64
+        @test isequal(inverse_laplace(1 / s^n, s => 2.0), Num(big(2.0)^(n - 1) / factorial(big(n - 1))))
+    end
+    # a low ambient precision does not reach this arithmetic either (s - a gave 1.0 for 0.9)
+    shifted = 3exp(0.1t) * f(t)
+    @test isequal(setprecision(() -> laplace(shifted, t => 1), BigFloat, 2), laplace(shifted, t => 1))
     # a scale or shift whose reciprocal or ratio is not a finite float
     for (ex, twosided) in [(f(nextfloat(0.0) * t), false), (f(1.0e-320 * t), true), (f(1.0e-300 * t + 1.0e300), true)]
         @test isequal(laplace(ex, t => s; twosided), LaplaceTransform(t => s; twosided)(ex))
