@@ -154,8 +154,8 @@ end
     @test isequal(laplace(f(t / 2), t => M * s), 2 * LaplaceTransform(t => 2big(M) * s)(f(t)))
     # nor does arithmetic on the narrowed results: the kernel sign, the frequency shift s - a,
     # n!/s^(n+1) at a numeric point, and a constant factor times n!
-    point = 2^62 * t
-    @test isequal(inverse_laplace(G(s - big(2)), s => point; twosided = true), exp(Num(big(2)^63) * t) * InverseLaplaceTransform(s => point; twosided = true)(G(s)))
+    point = (typemax(Int) ÷ 2 + 1) * t # doubled by the shift, it reaches -typemin(Int)
+    @test isequal(inverse_laplace(G(s - big(2)), s => point; twosided = true), exp((big(typemax(Int)) + 1) * t) * InverseLaplaceTransform(s => point; twosided = true)(G(s)))
     m = typemin(Int)
     @test isequal(laplace(exp(m * t) * f(t), t => s), LaplaceTransform(t => s - big(m))(f(t)))
     @test isequal(laplace(exp(-t) * f(t), t => M), LaplaceTransform(t => big(M) + 1)(f(t)))
