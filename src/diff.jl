@@ -295,7 +295,7 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         # check if x is shadowed by integration variable in integrand
         isequal(domain.variables, x) && return false
     end
-    op isa FourierOperator && return _transform_depends_on(expr, x)
+    op isa TransformOperator && return _transform_depends_on(expr, x)
 
     predicate = let cond = op !== getindex &&
             op !== LinearAlgebra.dot &&
@@ -681,7 +681,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
                 inner_function = arguments(arg)[1]
                 # substitution does not enter a transform term, so it cannot set the integration variable there
-                opaque = () -> SymbolicUtils.query(z -> is_fourier_term(z) && !isequal(operation(z).var, domainvars) && (_depends_on(only(arguments(z)), domainvars) || _depends_on(operation(z).point, domainvars)), inner_function)
+                opaque = () -> SymbolicUtils.query(z -> is_transform_term(z) && !isequal(operation(z).var, domainvars) && (_depends_on(only(arguments(z)), domainvars) || _depends_on(operation(z).point, domainvars)), inner_function)
                 if iscall(a) || isequal(a, D.x)
                     t2 = executediff(D, a; simplify, throw_no_derivative)
                     if !_iszero_derivative(t2)
@@ -705,7 +705,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 base, exp = args
                 prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
                 return SymbolicUtils.mul_worker(VartypeT, prod_args)
-            elseif f isa Union{NormalDerivative, FourierOperator} # not constant in D.x, so stay unevaluated rather than 0
+            elseif f isa Union{NormalDerivative, TransformOperator} # not constant in D.x, so stay unevaluated rather than 0
                 return D(arg)
             elseif (f === real || f === imag) && is_fourier_term(args[1]) # the chain rule through `real` would be wrong
                 return D(arg)
@@ -1146,7 +1146,7 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
             for (k, y) in enumerate(args)
                 r(y, literal_idx && k == 1)
             end
-            if operation(x) isa FourierOperator
+            if operation(x) isa TransformOperator
                 r(operation(x).point)
                 # conservative, for what the traversal does not see, such as integral bounds
                 for (j, v) in enumerate(u)
@@ -1325,7 +1325,7 @@ end
 # and `search_variables` do not visit.
 function _transform_terms(ex, found = SymbolicT[])
     ex isa SymbolicT && iscall(ex) || return found
-    is_fourier_term(ex) && return push!(found, ex)
+    is_transform_term(ex) && return push!(found, ex)
     op = operation(ex)
     op isa Integral && op.domain.domain isa AbstractInterval &&
         foreach(b -> _transform_terms(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
@@ -1343,7 +1343,7 @@ function _unindexed_arrays(ex, found = Set{SymbolicT}(), is_indexee::Bool = fals
     args = arguments(ex)
     literal_idx = is_scalar_indexed(ex) && all(_is_literal_index, Iterators.drop(args, 1))
     op = operation(ex)
-    op isa FourierOperator && _unindexed_arrays(op.point, found)
+    op isa TransformOperator && _unindexed_arrays(op.point, found)
     op isa Integral && op.domain.domain isa AbstractInterval &&
         foreach(b -> _unindexed_arrays(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
     for (k, a) in enumerate(args)

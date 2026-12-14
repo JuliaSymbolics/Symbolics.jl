@@ -1,0 +1,248 @@
+"""
+$(TYPEDEF)
+
+The Laplace transform with respect to `t`, evaluated at `s`, as an unevaluated operator.
+`LaplaceTransform(t => s)(f)` builds the term ``\\mathcal{L}[f](s)``, in the same way that
+[`FourierTransform`](@ref) and [`Differential`](@ref) build theirs; [`expand_transforms`](@ref)
+applies the transform rules to it, and `laplace(f, t => s)` does both in one call.
+
+  - one-sided (the default): ``F(s) = ∫_0^∞ f(t)\\, e^{-st}\\, dt``, the transform
+    `laplace(expr, f, t, F, s)` computes;
+  - two-sided (`twosided = true`): ``F(s) = ∫_{-∞}^{∞} f(t)\\, e^{-st}\\, dt``. On the
+    imaginary axis, ``s = iω``, it is the Fourier transform `FourierTransform(t => ω)`.
+
+Results are transforms in their region of convergence, stated without its conditions, as for
+`laplace`. `t` must be a real symbolic variable. The evaluation point `s` must be real, free of
+`t` and free of operator terms such as derivatives, integrals and other transforms.
+
+# Fields
+$(FIELDS)
+
+# Examples
+
+```julia
+julia> @variables t s;
+
+julia> @syms f(t);
+
+julia> LaplaceTransform(t => s)(f(t))
+LaplaceTransform(t => s)(f(t))
+
+julia> LaplaceTransform(t => s; twosided = true)(f(t))
+LaplaceTransform(t => s; twosided = true)(f(t))
+```
+"""
+struct LaplaceTransform <: Operator
+    """The integration (time) variable."""
+    var::SymbolicT
+    """The point `s` at which the transform is evaluated."""
+    point::SymbolicT
+    """Whether the integral runs over the whole real line rather than from 0."""
+    twosided::Bool
+end
+
+"""
+$(TYPEDEF)
+
+The inverse Laplace transform with respect to `s`, evaluated at `t`, as an unevaluated
+operator: `InverseLaplaceTransform(s => t)(F)`. It is the inverse of
+[`LaplaceTransform`](@ref) with the same `twosided` flag; the one-sided inverse gives ``f(t)``
+for ``t > 0``, as `inverse_laplace` does. `inverse_laplace(F, s => t)` applies and expands it.
+
+# Fields
+$(FIELDS)
+"""
+struct InverseLaplaceTransform <: Operator
+    """The integration (frequency) variable."""
+    var::SymbolicT
+    """The time at which the inverse transform is evaluated."""
+    point::SymbolicT
+    """Whether this inverts the two-sided transform."""
+    twosided::Bool
+end
+
+const LaplaceOperator = Union{LaplaceTransform, InverseLaplaceTransform}
+const TransformOperator = Union{FourierOperator, LaplaceOperator}
+is_transform_term(x) = x isa SymbolicT && iscall(x) && operation(x) isa TransformOperator
+
+function _laplace_operator(::Type{T}, (var, point)::Pair, twosided::Bool) where {T}
+    var = unwrap(var)
+    var isa SymbolicT && issym(var) && _isreal_symbolic(var) ||
+        throw(ArgumentError("The integration variable of a Laplace transform must be a real symbolic variable, got `$var`."))
+    point = unwrap(point)
+    point isa SymbolicT || (point = Const{VartypeT}(point))
+    _isreal_symbolic(point) && !_depends_on(point, var) ||
+        throw(ArgumentError("The evaluation point `$point` of a Laplace transform must be real, and free of `$var` and of operator terms."))
+    return T(var, point, twosided)
+end
+LaplaceTransform(p::Pair; twosided = false) = _laplace_operator(LaplaceTransform, p, twosided)
+InverseLaplaceTransform(p::Pair; twosided = false) = _laplace_operator(InverseLaplaceTransform, p, twosided)
+
+_transform_term(op::LaplaceOperator, x::SymbolicT) =
+    Num(Term{VartypeT}(op, SArgsT((x,)); type = Real, shape = SymbolicUtils.ShapeVecT()))
+(op::LaplaceOperator)(x::Num) = _transform_term(op, unwrap(x))
+(op::LaplaceOperator)(x::Complex{Num}) = _iszero(unwrap(imag(x))) ? op(real(x)) : op(real(x)) + im * op(imag(x))
+(op::LaplaceOperator)(x::SymbolicT) = op(_transform_input(x))
+(op::LaplaceOperator)(x::Number) = throw(ArgumentError("`$op` applies to symbolic expressions; for a constant `c`, use `$op(Num(c))`."))
+SymbolicUtils.isbinop(::LaplaceOperator) = false
+
+for T in (:LaplaceTransform, :InverseLaplaceTransform)
+    @eval function Base.show(io::IO, op::$T)
+        print(io, $(string(T)), "(", op.var, " => ", op.point)
+        op.twosided && print(io, "; twosided = true")
+        return print(io, ")")
+    end
+    @eval Base.isequal(a::$T, b::$T) = isequal(a.var, b.var) && isequal(a.point, b.point) && a.twosided === b.twosided
+    @eval Base.:(==)(a::$T, b::$T) = isequal(a, b)
+    @eval Base.hash(op::$T, h::UInt) = hash(op.twosided, hash(op.point, hash(op.var, hash($T, h))))
+end
+
+_at(op::T, point) where {T <: LaplaceOperator} = T(op.var, unwrap(point), op.twosided)
+# `exp(Num(0))` would be the float `1.0`
+_exp(x::Num) = _iszero(unwrap(x)) ? 1 : exp(x)
+
+# Whether `ex` contains an application of something other than a plain function, such as a
+# symbolic function `f(t)`, a derivative or a transform, which the rule tables do not handle.
+_has_opaque_call(ex::SymbolicT) = SU.query(z -> iscall(z) && !(operation(z) isa Function), ex)
+
+# linearity: sums, and factors free of the integration variable; `_laplace_rules` does the rest
+function _transform(op::LaplaceOperator, g::SymbolicT)::Num
+    x = op.var
+    _iszero(g) && return Num(0)
+    if isadd(g)
+        return sum(a -> _transform(op, a), arguments(g))
+    elseif ismul(g)
+        coeff = filter(a -> !_depends_on(a, x), arguments(g))
+        isempty(coeff) || return prod(Num, coeff) * _transform(op, unwrap(prod(Num, filter(a -> _depends_on(a, x), arguments(g)))))
+    elseif isdiv(g)
+        num, den = arguments(g)
+        _depends_on(den, x) || return _transform(op, num) / Num(den)
+        # split here, so that the tables only see terms without constant factors: the linearity
+        # of `inverse_laplace` keeps only the first constant factor of a term
+        isadd(num) && return sum(a -> _transform(op, unwrap(Num(a) / Num(den))), arguments(num))
+        if ismul(num)
+            coeff = filter(a -> !_depends_on(a, x), arguments(num))
+            rest = prod(Num, filter(a -> _depends_on(a, x), arguments(num)); init = Num(1))
+            isempty(coeff) || return prod(Num, coeff) * _transform(op, unwrap(rest / Num(den)))
+        end
+    end
+    return _laplace_rules(op, g)
+end
+
+function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
+    t, s = op.var, op.point
+    if !_depends_on(g, t)
+        return op.twosided ? Num(g) * _transform_term(op, Const{VartypeT}(1)) : Num(g) / Num(s)
+    end
+    # e^{at + b} g(t) ↔ e^b G(s - a)
+    numer, denom = isdiv(g) ? arguments(g) : (g, 1)
+    factors = ismul(numer) ? arguments(numer) : (numer,)
+    i = findfirst(z -> iscall(z) && operation(z) === exp && _affine_parts(only(arguments(z)), t) !== nothing, factors)
+    if i !== nothing
+        a, b = _affine_parts(only(arguments(factors[i])), t)
+        rest = prod(Num, (factors[j] for j in eachindex(factors) if j != i); init = Num(1)) / Num(denom)
+        return _exp(b) * _transform(_at(op, s - a), unwrap(rest))
+    end
+    iscall(g) && operation(g) isa SymbolicT && return _laplace_affine(op, g)
+    (op.twosided || _has_opaque_call(g)) && return _transform_term(op, g)
+    # the one-sided table of `laplace`, at a fresh variable since its rules differentiate in `s`
+    σ = variable(gensym(:s))
+    G = laplace(Num(g), _TABLE_F, Num(t), _TABLE_F, σ)
+    _has_integral(G) && return _transform_term(op, g)
+    return substitute(G, Dict(σ => Num(s)))
+end
+# never applied: the rules for the transformed function only fire on `f(t)` itself
+const _TABLE_F = SymbolicUtils.Sym{VartypeT}(:_laplace_table_f; type = SymbolicUtils.FnType{Tuple{Real}, Real, Nothing})
+
+function _laplace_rules(op::InverseLaplaceTransform, G::SymbolicT)::Num
+    s, t = op.var, op.point
+    _depends_on(G, s) || return Num(G) * _transform_term(op, Const{VartypeT}(1))
+    iscall(G) && operation(G) isa SymbolicT && return _laplace_affine(op, G)
+    (op.twosided || _has_opaque_call(G)) && return _transform_term(op, G)
+    rules = Chain(filter(r -> !occursin(_WRONG_INVERSE_RULE, string(r.expr)), inverse_transform_rules(_TABLE_F, Num(s), _TABLE_F, Num(t)).rws))
+    g = try
+        inverse_laplace(Num(G), _TABLE_F, Num(s), _TABLE_F, Num(t); rules, warns = false)
+    catch err
+        # partial fractions reject some inputs, such as symbolic coefficients, with a MethodError
+        err isa MethodError || rethrow()
+        nothing
+    end
+    return g === nothing ? _transform_term(op, G) : g
+end
+# (s sin b + a cos b)/(a + s²) is not the transform of sin(b + √a t) unless a = 1
+const _WRONG_INVERSE_RULE = "sin(~b + processed_sqrt(~a) * t)"
+
+# h(c x + d) for a symbolic function `h`, with `c` a nonzero real number and `d` real:
+# forward, e^{sd/c} H(s/c) / |c|; inverse, e^{-td/c} h(t/c) / |c|. One-sided, the forward rule
+# needs c > 0 and d = 0, and the inverse rule c > 0.
+function _laplace_affine(op::LaplaceOperator, g::SymbolicT)::Num
+    x = op.var
+    args = arguments(g)
+    i = findall(a -> _depends_on(a, x), args)
+    length(i) == 1 || return _transform_term(op, g)
+    cd = _affine_parts(args[only(i)], x)
+    cd === nothing && return _transform_term(op, g)
+    c, d = unwrap(cd[1]), unwrap(cd[2])
+    SymbolicUtils.isconst(c) && (c = unwrap_const(c)) isa Real && isfinite(c) && !iszero(c) &&
+        _isreal_symbolic(d) || return _transform_term(op, g)
+    isone(c) && _iszero(d) && return _transform_term(op, g)
+    op.twosided || c > 0 && (op isa InverseLaplaceTransform || _iszero(d)) || return _transform_term(op, g)
+    ic = c isa Integer ? 1 // c : inv(c)
+    sgn = op isa LaplaceTransform ? 1 : -1
+    newargs = collect(SymbolicT, args)
+    newargs[only(i)] = x
+    h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
+    return _exp(sgn * Num(op.point) * Num(d) * ic) * abs(ic) * _transform_term(_at(op, Num(op.point) * ic), h)
+end
+
+"""
+    laplace(ex, t => s; twosided = false)
+
+The Laplace transform of `ex` with respect to `t`, as a function of `s`:
+`expand_transforms(LaplaceTransform(t => s; twosided)(ex))`. The result is a `Num` (a
+`Complex{Num}` for a complex `ex`) in which any part no rule applies to stays an unevaluated
+[`LaplaceTransform`](@ref) term. An array is transformed elementwise.
+
+The rules are linearity; constants; the frequency shift ``e^{at} f(t) ↔ F(s - a)``; for a
+symbolic function, scaling ``f(ct) ↔ F(s/c)/c`` with `c` a positive number and, two-sided only,
+time shift and reversal, ``f(ct + d) ↔ e^{sd/c} F(s/c)/|c|``; and, one-sided, the
+elementary-function table of `laplace(expr, f, t, F, s)`. The two-sided transform has no
+table, since elementary functions such as ``1`` or ``e^{at}`` have no two-sided transform.
+
+# Examples
+
+```julia
+julia> @variables t s;
+
+julia> @syms f(t);
+
+julia> laplace(t^2 + exp(-3t), t => s)
+1 / (3 + s) + 2 / (s^3)
+
+julia> laplace(exp(-t) * f(2t), t => s)
+(1//2)*LaplaceTransform(t => (1//2)*(1 + s))(f(t))
+
+julia> laplace(f(t - 1), t => s; twosided = true)
+exp(-s)*LaplaceTransform(t => s; twosided = true)(f(t))
+```
+"""
+function laplace(ex, p::Pair; twosided = false)
+    ex isa AbstractArray && return map(x -> laplace(x, p; twosided), ex)
+    return expand_transforms(LaplaceTransform(p; twosided)(_transform_input(ex)))
+end
+
+"""
+    inverse_laplace(F, s => t; twosided = false)
+
+The inverse Laplace transform of `F` with respect to `s`, as a function of `t`:
+`expand_transforms(InverseLaplaceTransform(s => t; twosided)(F))`. One-sided, a term free of
+symbolic functions goes through `inverse_laplace(expr, F, s, f, t)` (partial fractions, which
+need `using Nemo`, and its table); a term it cannot invert stays an unevaluated
+[`InverseLaplaceTransform`](@ref) term. For a symbolic function the rule is
+``G(cs + d) ↔ e^{-td/c} g(t/c)/|c|``, with `c` a positive number one-sided and a nonzero one
+two-sided.
+"""
+function inverse_laplace(ex, p::Pair; twosided = false)
+    ex isa AbstractArray && return map(x -> inverse_laplace(x, p; twosided), ex)
+    return expand_transforms(InverseLaplaceTransform(p; twosided)(_transform_input(ex)))
+end

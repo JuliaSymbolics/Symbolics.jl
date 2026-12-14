@@ -264,6 +264,7 @@ function _expand_transforms(ex::SymbolicT)::SymbolicT
     f = operation(ex)
     args = arguments(ex)
     f isa FourierOperator && return ex
+    f isa LaplaceOperator && return unwrap(_transform(f, _expand_transforms(only(args))))
     if (f === real || f === imag) && is_fourier_term(only(args))
         z = only(args)
         return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z))))))

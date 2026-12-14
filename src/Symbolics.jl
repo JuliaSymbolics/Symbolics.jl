@@ -319,6 +319,9 @@ export SymbolicLinearODE, symbolic_solve_ode, solve_linear_ode_system, solve_sym
 include("transforms/fourier.jl")
 export FourierTransform, fourier, inverse_fourier, expand_transforms
 @public InverseFourierTransform
+include("transforms/laplace.jl")
+export LaplaceTransform
+@public InverseLaplaceTransform
 
 # Sympy Functions
 
