@@ -184,12 +184,13 @@ function _int_power(ex::SymbolicT, x::SymbolicT)
 end
 
 # Partial fractions reject some inputs, such as symbolic coefficients, with a MethodError, and
-# a rule whose result fails, such as an overflowing `factorial`, throws a RuleRewriteError.
+# a rule whose result fails, such as an overflowing `factorial`, throws SymbolicUtils'
+# RuleRewriteError, which is not public and so is matched by name.
 function _table_or_nothing(f)
     return try
         f()
     catch err
-        err isa Union{MethodError, SymbolicUtils.RuleRewriteError} || rethrow()
+        err isa MethodError || nameof(typeof(err)) === :RuleRewriteError || rethrow()
         nothing
     end
 end
