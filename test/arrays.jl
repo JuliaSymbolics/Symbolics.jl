@@ -5,7 +5,7 @@ using Base: Slice
 using SymbolicUtils: Sym, term, operation, search_variables
 import SymbolicUtils.Code: toexpr
 import LinearAlgebra
-import LinearAlgebra: dot, Adjoint, cross, Diagonal, diagm, eigmax, eigmin, opnorm
+import LinearAlgebra: dot, Adjoint, cross, Diagonal, diagm, eigmax, eigmin, normalize, opnorm
 using StaticArraysCore: SArray
 using SparseArrays: sparse
 import ..limit2
@@ -559,6 +559,20 @@ end
         @test value(substitute(o, Dict(x => A); fold = Val(true))) ≈ opnorm(A)
     end
     @test opnorm(A) ≈ maximum(LinearAlgebra.svdvals(A))
+end
+
+@testset "normalize with a norm order builds a symbolic term" begin
+    @variables x[1:3] s
+    a = [3.0, -4.0, 12.0]
+    for X in (x, collect(x), ifelse.(s > 0, x, 2x)), p in (1, 2, Inf)
+        n = unwrap(normalize(X, p))
+        @test operation(n) === normalize
+        @test size(n) == (3,)
+        vals = Dict(x => a, s => 1.0)
+        @test collect(value.(substitute(n, vals; fold = Val(true)))) ≈ normalize(a, p)
+    end
+    @test operation(unwrap(normalize(x, s))) === normalize
+    @test normalize(a, 1) ≈ a ./ 19
 end
 
 @testset "`transpose(::Arr) * Arr`" begin
