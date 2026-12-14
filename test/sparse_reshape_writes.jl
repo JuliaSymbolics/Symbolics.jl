@@ -26,6 +26,8 @@ function test_sparse_reshape_writes(generate_iip)
         @test findnz(storage) == ([1, 4], [1, 1], [[3.0, 6.0], [5.0, 10.0]])
     end
     test_matching_sparse_patterns(generate_iip, args)
+    test_skipzeros_matching_sparse_pattern(generate_iip, args)
+    test_sparse_source_roundtrip(generate_iip, args)
     return @testset "partial view generation allocations" begin
         function generation_bytes(m, rows)
             storage = sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m)
@@ -80,6 +82,61 @@ function test_matching_sparse_patterns(generate_iip, args)
 
         @invokelatest f!(different, [3.0, 5.0])
         @test findnz(different) == different_entries
+    end
+    return
+end
+
+function test_skipzeros_matching_sparse_pattern(generate_iip, args)
+    a = first(args)
+    @testset "skipzeros matching sparse pattern" begin
+        for (rhs, matching, other, other_entries) in (
+                (
+                    reshape(sparse([1, 2], [1, 2], [a, 0], 2, 2), 4),
+                    sparsevec([1, 4], [NaN, 99.0], 4),
+                    sparsevec([2, 4], [77.0, 99.0], 4),
+                    ([1, 2, 4], [3.0, 77.0, 99.0]),
+                ),
+                (
+                    transpose(sparse([1, 2], [1, 2], [a, 0], 2, 2)),
+                    sparse([1, 2], [1, 2], [NaN, 99.0], 2, 2),
+                    sparse([2, 2], [1, 2], [77.0, 99.0], 2, 2),
+                    ([1, 2, 2], [1, 1, 2], [3.0, 77.0, 99.0]),
+                ),
+            )
+            iip = generate_iip(rhs, args, true)
+            @test occursin("_matches_sparse_pattern", string(iip))
+            f! = eval(iip)
+            @invokelatest f!(matching, [3.0, 5.0])
+            @test nonzeros(matching) == [3.0, 99.0]
+            @invokelatest f!(other, [3.0, 5.0])
+            @test findnz(other) == other_entries
+        end
+    end
+    return
+end
+
+function test_sparse_source_roundtrip(generate_iip, args)
+    S = sparse([2, 1], [1, 3], args, 2, 3)
+    @testset "generated source round-trip for size $(size(rhs))" for (rhs, matching, expected, other, other_entries) in (
+            (
+                reshape(S, 6), sparsevec([2, 5], [NaN, NaN], 6),
+                [0.0, 3.0, 0.0, 0.0, 5.0, 0.0],
+                sparsevec([1, 5], [NaN, NaN], 6), ([1, 2, 5], [0.0, 3.0, 5.0]),
+            ),
+            (
+                transpose(S), sparse([1, 3], [2, 1], [NaN, NaN], 3, 2),
+                [0.0 3.0; 0.0 0.0; 5.0 0.0],
+                sparse([2, 3], [1, 1], [NaN, NaN], 3, 2),
+                ([2, 3, 1], [1, 1, 2], [0.0, 5.0, 3.0]),
+            ),
+        )
+        iip = generate_iip(rhs, args, false)
+        f! = include_string(@__MODULE__, string(iip))
+        @invokelatest f!(matching, [3.0, 5.0])
+        @test collect(matching) == expected
+        @test nonzeros(matching) == [3.0, 5.0] || nonzeros(matching) == [5.0, 3.0]
+        @invokelatest f!(other, [3.0, 5.0])
+        @test findnz(other) == other_entries
     end
     return
 end

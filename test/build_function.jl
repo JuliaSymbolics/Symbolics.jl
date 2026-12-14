@@ -455,6 +455,28 @@ end
     end
 end
 
+@testset "sparse staging does not capture scalar arguments" begin
+    @variables a ˍ₋sparse_entry1
+    rhs = reshape(sparse([1, 2], [1, 2], [a, ˍ₋sparse_entry1], 2, 2), 4)
+    _, f! = build_function(
+        rhs, a, ˍ₋sparse_entry1;
+        expression = Val{false}, iip_config = (false, true), checkbounds = true
+    )
+    out = sparsevec([1, 4], [NaN, NaN], 4)
+    f!(out, 3.0, 5.0)
+    @test nonzeros(out) == [3.0, 5.0]
+
+    @variables a2 ˍ₋sparse_zero_fill
+    rhs3 = reshape(sparse([1, 2], [1, 2], [a2, ˍ₋sparse_zero_fill], 2, 2), 2, 1, 2)
+    _, f3! = build_function(
+        rhs3, a2, ˍ₋sparse_zero_fill;
+        expression = Val{false}, iip_config = (false, true), checkbounds = true
+    )
+    out3 = fill(NaN, 2, 1, 2)
+    f3!(out3, 3.0, 5.0)
+    @test vec(out3) == [3.0, 0.0, 0.0, 5.0]
+end
+
 @testset "rank-three sparse reshape into a dense destination, cse = $cse" for cse in (false, true)
     test_rank_three_dense_writes() do rhs, args, skipzeros
         return build_function(rhs, args; checkbounds = true, skipzeros, cse)
