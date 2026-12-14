@@ -490,10 +490,8 @@ end
 end
 
 @testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
-    # a leaf below a split group returns its elements as the only leaf of a tuple of leaves
-    leaf_elems(body) = body isa Symbolics.Code.MakeTuple ? only(body.elems).elems : body.elems
     leaf_lengths(f) = f.body isa Symbolics.SpawnFetch ?
-        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(leaf_elems(f.body))]
+        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(f.body.elems)]
     @variables x
     # (length, cutoff, ncalls), including lengths that do not divide evenly
     for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))

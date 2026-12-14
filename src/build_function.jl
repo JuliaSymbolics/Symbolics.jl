@@ -521,18 +521,19 @@ function _shard_parts(s, closed_args, arr, similarto)
     return map(collect(Iterators.partition(arr, per_part))) do slice
         body = if _splits(s, slice)
             fs = _shard_parts(s, closed_args, slice, similarto)
-            SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], _cat_leaves)
+            SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], ShardParts)
         else
-            leaf = Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice)))
-            Code.MakeTuple([leaf])
+            Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice)))
         end
         Func(closed_args, [], body)
     end
 end
 
-# A shard part returns a flat tuple of leaves, each a tuple of elements.
-_cat_leaves() = ()
-_cat_leaves(leaves, rest...) = (leaves..., _cat_leaves(rest...)...)
+# A shard part returns a tuple of elements, or a `ShardParts` of the parts it was split into.
+struct ShardParts{T <: Tuple}
+    parts::T
+    ShardParts(parts...) = new{typeof(parts)}(parts)
+end
 
 # codegen for the combine step of a split group, typed like `MakeArray` types its output
 struct ShardGroup
@@ -549,33 +550,55 @@ end
 struct ShardGroupArray{A, N} end
 
 function (::ShardGroupArray{A, N})(parts...) where {A, N}
-    return _shard_group_array(A, Val(N), _cat_leaves(parts...))
+    return _shard_group_array(A, Val(N), ShardParts(parts...))
 end
 
 # same result as `create_array(A, nothing, Val(1), Val((N,)), elems...)`, which for `Array` is `[elems...]`
-function _shard_group_array(::Type{<:Array}, ::Val{N}, leaves) where {N}
-    # `promote_typeof` folds from the left, so each element's type is promoted with the result so far
-    T = Base.afoldl(_promote_leaf, Union{}, leaves...)
-    out = Vector{T}(undef, N)
-    Base.afoldl((i, leaf) -> _fill_leaf!(out, i, leaf), 0, leaves...)
+function _shard_group_array(::Type{<:Array}, ::Val{N}, parts::ShardParts) where {N}
+    out = Vector{_promote_part(Union{}, parts)}(undef, N)
+    _fill_part!(out, 0, parts)
     return out
 end
 
-function _shard_group_array(A, ::Val{N}, leaves) where {N}
-    return Code.create_array(A, nothing, Val(1), Val((N,)), _cat_leaves(leaves...)...)
+function _shard_group_array(A, ::Val{N}, parts::ShardParts) where {N}
+    return Code.create_array(A, nothing, Val(1), Val((N,)), _flatten_part(parts)...)
 end
 
-function _promote_leaf(::Type{T}, leaf) where {T}
-    return Base.afoldl(((::Type{S}, x) where {S}) -> promote_type(S, typeof(x)), T, leaf...)
+# `promote_typeof` folds from the left, so each element's type is promoted with the result so far.
+# Loops rather than splatting: a long tuple splatted into a call is not resolved at compile time.
+function _promote_part(::Type{T}, elems::Tuple) where {T}
+    S = T
+    for x in elems
+        S = promote_type(S, typeof(x))
+    end
+    return S
 end
 
-function _fill_leaf!(out, i, leaf)
-    for x in leaf
+function _promote_part(::Type{T}, p::ShardParts) where {T}
+    S = T
+    for part in p.parts
+        S = _promote_part(S, part)
+    end
+    return S
+end
+
+function _fill_part!(out, i, elems::Tuple)
+    for x in elems
         i += 1
         @inbounds out[i] = x
     end
     return i
 end
+
+function _fill_part!(out, i, p::ShardParts)
+    for part in p.parts
+        i = _fill_part!(out, i, part)
+    end
+    return i
+end
+
+_flatten_part(elems::Tuple) = elems
+_flatten_part(p::ShardParts) = reduce((xs, ys) -> (xs..., ys...), map(_flatten_part, p.parts))
 
 struct Funcall{F, T}
     f::F
