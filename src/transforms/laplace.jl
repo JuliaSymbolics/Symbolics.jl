@@ -167,10 +167,11 @@ function _affine_rule(op::TransformOperator, g::SymbolicT)
     return multiplier * scale * _transform_term(_at(op, point), h)
 end
 
-# e^{κkd/c} with `dc` = d/c, or `nothing` if d/c is not a finite float
+# e^{κkd/c} with `dc` = d/c, or `nothing` if kd/c is not a finite float. The product is formed
+# from widened values, since kd/c can overflow `Int` where k and d/c do not.
 function _shift_multiplier(op::LaplaceOperator, _, dc, narrow)
-    dc = _mapconsts(narrow, dc)
-    return _nonfinite(dc) ? nothing : _exp(_kernel_sign(op) * Num(op.point) * Num(dc))
+    kdc = _mapconsts(narrow, Num(_mapconsts(_widen, op.point)) * dc)
+    return _nonfinite(kdc) ? nothing : _exp(_kernel_sign(op) * Num(kdc))
 end
 
 function _rules(op::LaplaceOperator, g::SymbolicT)::Num

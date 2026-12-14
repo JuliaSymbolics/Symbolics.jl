@@ -143,6 +143,15 @@ end
     # a subnormal scale is finite: Laplace keeps it, Fourier leaves the term unevaluated
     @test isequal(laplace(f(1.0e308t), t => s), 1.0e-308 * LaplaceTransform(t => 1.0e-308 * s)(f(t)))
     @test isequal(fourier(f(1.0e308t), t => ω), FourierTransform(t => ω)(f(1.0e308t)))
+    # the shift exponent k d/c and the scaled point k/c do not wrap around in Int
+    M = typemax(Int)
+    T2M = LaplaceTransform(t => M * s; twosided = true)
+    for d in (2, big(2))
+        @test isequal(laplace(f(t + d), t => M * s; twosided = true), exp(2big(M) * s) * T2M(f(t)))
+    end
+    @test isequal(laplace(f(t + 2), t => M; twosided = true), exp(Num(2big(M))) * LaplaceTransform(t => M; twosided = true)(f(t)))
+    @test isequal(inverse_laplace(G(s + 3), s => M * t; twosided = true), exp(-3big(M) * t) * InverseLaplaceTransform(s => M * t; twosided = true)(G(s)))
+    @test isequal(laplace(f(t / 2), t => M * s), 2 * LaplaceTransform(t => 2big(M) * s)(f(t)))
     # a scale or shift whose reciprocal or ratio is not a finite float
     for (ex, twosided) in [(f(nextfloat(0.0) * t), false), (f(1.0e-320 * t), true), (f(1.0e-300 * t + 1.0e300), true)]
         @test isequal(laplace(ex, t => s; twosided), LaplaceTransform(t => s; twosided)(ex))
