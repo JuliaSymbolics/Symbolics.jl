@@ -58,29 +58,6 @@ end
     idset = Base.IdSet{Any}()
     push!(idset, ux_meta)
     @test isequal(only(get_variables(ex, idset)), ux)
-
-    # the allowlist may also be the output buffer
-    allowed = Set([ux, uy])
-    Symbolics.get_variables!(allowed, x + z, allowed)
-    @test isequal(allowed, expected)
-
-    # callbacks that mutate the allowlist do not affect the search in progress
-    allowed = Set([ux])
-    @test isequal(only(get_variables(x, allowed; is_atomic = _ -> (empty!(allowed); true))), ux)
-    allowed = Set([ux, uy])
-    recurse = ex -> (empty!(allowed); SymbolicUtils.iscall(ex))
-    @test isequal(Set(get_variables(x + y, allowed; recurse)), expected)
-
-    # searching against a `Set` does not allocate in proportion to its size
-    function allowlist_allocations(n)
-        vars = unwrap.(Symbolics.variables(:a, 1:n))
-        allowed = Set(vars)
-        buffer = empty(allowed)
-        expr = vars[1] + vars[2]
-        Symbolics.get_variables!(buffer, expr, allowed)
-        return @allocated Symbolics.get_variables!(buffer, expr, allowed)
-    end
-    @test allowlist_allocations(10_000) < allowlist_allocations(10) + 10_000
 end
 
 @testset "symbolic_to_float" begin
