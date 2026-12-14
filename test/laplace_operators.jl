@@ -131,6 +131,10 @@ end
     for ex in [exp(t * exp(-t)), 1 / (t + exp(-t)), sin(t * exp(-t))]
         @test isequal(laplace(ex, t => s), LaplaceTransform(t => s)(ex))
     end
+    # a product of constants is a constant, not a product with no factor in t
+    @test isequal(laplace(2a, t => s), 2a / s)
+    @test isequal(laplace(a * b, t => s; twosided = true), a * b * LaplaceTransform(t => s; twosided = true)(Num(1)))
+    @test isequal(inverse_laplace(2a, s => t), 2a * InverseLaplaceTransform(s => t)(Num(1)))
     # a scale or shift whose reciprocal or ratio is not a finite float
     for (ex, twosided) in [(f(nextfloat(0.0) * t), false), (f(1.0e-320 * t), true), (f(1.0e-300 * t + 1.0e300), true)]
         @test isequal(laplace(ex, t => s; twosided), LaplaceTransform(t => s; twosided)(ex))

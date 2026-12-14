@@ -105,11 +105,22 @@ _exp(x::Num) = _iszero(unwrap(x)) ? 1 : exp(x)
 # symbolic function `f(t)`, a derivative or a transform, which the rule tables do not handle.
 _has_opaque_call(ex::SymbolicT) = SU.query(z -> iscall(z) && !(operation(z) isa Function), ex)
 
-# linearity: sums, and factors free of the integration variable; `_laplace_rules` does the rest
-function _transform(op::LaplaceOperator, g::SymbolicT)::Num
+# Every transform here is ∝ ∫ g(x) e^{-κkx} dx, evaluated at k, with κ = ±1 for the Laplace
+# transform and its inverse. The Fourier transform is the two-sided Laplace transform at s = iω
+# (s = 2πiν for `:ordinary`), so its κ is ±i (±2πi), and `:unitary` only adds a constant
+# factor; the rules below are written once for all of them.
+_kernel_sign(op::TransformOperator) = op isa Union{FourierTransform, LaplaceTransform} ? 1 : -1
+_onesided(op::TransformOperator) = op isa LaplaceOperator && !op.twosided
+_transform_type(::LaplaceOperator) = Num
+
+# linearity: sums, and factors free of the integration variable; `_rules` does the rest
+function _transform(op::TransformOperator, g::SymbolicT)
     x = op.var
-    _iszero(g) && return Num(0)
-    if isadd(g)
+    _iszero(g) && return zero(_transform_type(op))
+    # one-sided, ∫_0^∞ e^{-st} dt = 1/s; otherwise 1 has no transform
+    if !_depends_on(g, x)
+        return op isa LaplaceTransform && _onesided(op) ? Num(g) / Num(op.point) : Num(g) * _transform_term(op, Const{VartypeT}(1))
+    elseif isadd(g)
         return sum(a -> _transform(op, a), arguments(g))
     elseif ismul(g)
         coeff = filter(a -> !_depends_on(a, x), arguments(g))
@@ -117,8 +128,51 @@ function _transform(op::LaplaceOperator, g::SymbolicT)::Num
     elseif isdiv(g)
         num, den = arguments(g)
         _depends_on(den, x) || return _transform(op, num) / Num(den)
+    end
+    return _rules(op, g)
+end
+
+# h(c x + d) ↔ e^{κkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument depending
+# on `x`, with `c` a finite nonzero real number and `d` real; `_shift_multiplier` lowers
+# e^{κkd/c}. One-sided, the forward rule needs c > 0 and d = 0, and the inverse rule c > 0.
+function _transform_affine(op::TransformOperator, g::SymbolicT)
+    x = op.var
+    args = arguments(g)
+    i = findall(a -> _depends_on(a, x), args)
+    length(i) == 1 || return _transform_term(op, g)
+    cd = _affine_parts(_mapconsts(_widen, args[only(i)]), x)
+    cd === nothing && return _transform_term(op, g)
+    c, d = unwrap(cd[1]), unwrap(cd[2])
+    SymbolicUtils.isconst(c) && (c = unwrap_const(c)) isa Real && isfinite(c) && !iszero(c) &&
+        _isreal_symbolic(d) || return _transform_term(op, g)
+    isone(c) && _iszero(d) && return _transform_term(op, g)
+    _onesided(op) && !(c > 0 && (op isa InverseLaplaceTransform || _iszero(d))) && return _transform_term(op, g)
+    ic = c isa Integer ? 1 // c : inv(c)
+    keepbig = _hasbigfloat(g) || _hasbigfloat(op.point)
+    narrow = v -> _narrow(v, keepbig)
+    point = _mapconsts(narrow, Num(_mapconsts(_widen, op.point)) * ic)
+    scale = narrow(abs(ic))
+    multiplier = _shift_multiplier(op, args[only(i)], Num(d) * ic, narrow)
+    # a float that cannot represent the point or scale would make the result wrong
+    (multiplier === nothing || _nonfinite(point) || !isfinite(scale)) && return _transform_term(op, g)
+    newargs = collect(SymbolicT, args)
+    newargs[only(i)] = x
+    h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
+    return multiplier * scale * _transform_term(_at(op, point), h)
+end
+
+# e^{κkd/c} with `dc` = d/c, or `nothing` if d/c is not a finite float
+function _shift_multiplier(op::LaplaceOperator, _, dc, narrow)
+    dc = _mapconsts(narrow, dc)
+    return _nonfinite(dc) ? nothing : _exp(_kernel_sign(op) * Num(op.point) * Num(dc))
+end
+
+function _rules(op::LaplaceOperator, g::SymbolicT)::Num
+    x = op.var
+    if isdiv(g)
         # split here, so that the tables only see terms without constant factors: the linearity
         # of `inverse_laplace` keeps only the first constant factor of a term
+        num, den = arguments(g)
         isadd(num) && return sum(a -> _transform(op, unwrap(Num(a) / Num(den))), arguments(num))
         if ismul(num)
             coeff = filter(a -> !_depends_on(a, x), arguments(num))
@@ -131,9 +185,6 @@ end
 
 function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
     t, s = op.var, op.point
-    if !_depends_on(g, t)
-        return op.twosided ? Num(g) * _transform_term(op, Const{VartypeT}(1)) : Num(g) / Num(s)
-    end
     # e^{at + b} g(t) ↔ e^b G(s - a)
     numer, denom = isdiv(g) ? arguments(g) : (g, 1)
     factors = ismul(numer) ? arguments(numer) : (numer,)
@@ -143,7 +194,7 @@ function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
         rest = prod(Num, (factors[j] for j in eachindex(factors) if j != i); init = Num(1)) / Num(denom)
         return _exp(b) * _transform(_at(op, s - a), unwrap(rest))
     end
-    iscall(g) && operation(g) isa SymbolicT && return _laplace_affine(op, g)
+    iscall(g) && operation(g) isa SymbolicT && return _transform_affine(op, g)
     (op.twosided || _has_opaque_call(g)) && return _transform_term(op, g)
     # t^n ↔ n!/s^(n+1), exact for every n: the table's `factorial(n)` overflows for n > 20
     n = _int_power(g, t)
@@ -159,8 +210,7 @@ const _TABLE_F = SymbolicUtils.Sym{VartypeT}(:_laplace_table_f; type = SymbolicU
 
 function _laplace_rules(op::InverseLaplaceTransform, G::SymbolicT)::Num
     s, t = op.var, op.point
-    _depends_on(G, s) || return Num(G) * _transform_term(op, Const{VartypeT}(1))
-    iscall(G) && operation(G) isa SymbolicT && return _laplace_affine(op, G)
+    iscall(G) && operation(G) isa SymbolicT && return _transform_affine(op, G)
     (op.twosided || _has_opaque_call(G)) && return _transform_term(op, G)
     # 1/s^n ↔ t^(n-1)/(n-1)!, exact for every n, as for t^n above
     if isdiv(G) && _isone(arguments(G)[1])
@@ -195,33 +245,6 @@ function _table_or_nothing(f)
 end
 # (s sin b + a cos b)/(a + s²) is not the transform of sin(b + √a t) unless a = 1
 const _WRONG_INVERSE_RULE = "sin(~b + processed_sqrt(~a) * t)"
-
-# h(c x + d) for a symbolic function `h`, with `c` a nonzero real number and `d` real:
-# forward, e^{sd/c} H(s/c) / |c|; inverse, e^{-td/c} h(t/c) / |c|. One-sided, the forward rule
-# needs c > 0 and d = 0, and the inverse rule c > 0.
-function _laplace_affine(op::LaplaceOperator, g::SymbolicT)::Num
-    x = op.var
-    args = arguments(g)
-    i = findall(a -> _depends_on(a, x), args)
-    length(i) == 1 || return _transform_term(op, g)
-    cd = _affine_parts(args[only(i)], x)
-    cd === nothing && return _transform_term(op, g)
-    c, d = unwrap(cd[1]), unwrap(cd[2])
-    SymbolicUtils.isconst(c) && (c = unwrap_const(c)) isa Real && isfinite(c) && !iszero(c) &&
-        _isreal_symbolic(d) || return _transform_term(op, g)
-    isone(c) && _iszero(d) && return _transform_term(op, g)
-    op.twosided || c > 0 && (op isa InverseLaplaceTransform || _iszero(d)) || return _transform_term(op, g)
-    ic = c isa Integer ? 1 // c : inv(c)
-    dic = Num(d) * ic
-    # a scale or shift too large for a float would make the result wrong
-    isfinite(ic) && !(SymbolicUtils.isconst(unwrap(dic)) && !isfinite(unwrap_const(unwrap(dic)))) ||
-        return _transform_term(op, g)
-    sgn = op isa LaplaceTransform ? 1 : -1
-    newargs = collect(SymbolicT, args)
-    newargs[only(i)] = x
-    h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
-    return _exp(sgn * Num(op.point) * dic) * abs(ic) * _transform_term(_at(op, Num(op.point) * ic), h)
-end
 
 """
     laplace(ex, t => s; twosided = false)
