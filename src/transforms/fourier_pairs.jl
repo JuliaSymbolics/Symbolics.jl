@@ -1,6 +1,6 @@
 # The table of Fourier transform pairs of decaying signals. Each entry matches `h(u)` with `u`
 # affine in the integration variable and gives the angular transform of `h(t)`; the affine
-# rule in `fourier.jl` supplies the shift and scaling of `u`.
+# rule shared with the Laplace transforms supplies the shift and scaling of `u`.
 
 # The `x` with `x > 0` stated by each fact, which must read `x > c` for a number `c >= 0`.
 function _positive_facts(assume)
@@ -142,7 +142,7 @@ function _transform_pair(op::FourierOperator, g::SymbolicT, facts)
             z = map(p -> _mapconsts(v -> _narrow(v, keepbig), p), reim(_pair_transform(op′, F)))
             return any(_nonfinite, z) ? nothing : Complex{Num}(Num(z[1]), Num(z[2]))
         end
-        transformed = _transform_affine(op, g, u, base, facts)
+        transformed = _affine_rule(op, g, u, base, _pair_multiplier, facts)
         transformed === nothing || return transformed
     end
     return _transform_term(op, g)

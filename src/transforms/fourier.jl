@@ -13,6 +13,9 @@ The `convention` keyword selects the definition:
   - `:ordinary`: ``F(ν) = ∫ f(t)\\, e^{-2πiνt}\\, dt``, with ``ν`` in cycles per unit of `t`.
   - `:unitary`: ``F(ω) = (2π)^{-1/2} ∫ f(t)\\, e^{-iωt}\\, dt``.
 
+Each is the two-sided [`LaplaceTransform`](@ref) at ``s = iω`` (``s = 2πiν`` for `:ordinary`),
+times ``(2π)^{-1/2}`` for `:unitary`, and the two share their rules.
+
 `t` must be a real symbolic variable. The evaluation point `ω` must be real, free of `t`
 and free of operator terms such as derivatives, integrals and other transforms.
 
@@ -149,94 +152,82 @@ function _affine_parts(u::SymbolicT, x::SymbolicT)
     return nothing
 end
 
-# The transform is ∝ ∫ g(x) exp(iβkx) dx, evaluated at k.
-function _kernel_beta(op::FourierOperator)
-    β = op.convention === :ordinary ? -2 * Num(π) : Num(-1)
-    return op isa FourierTransform ? β : -β
-end
+# The transform is ∝ ∫ g(x) exp(iβkx) dx, evaluated at k: the two-sided Laplace kernel
+# e^{-κkx} at κ = -iβ. This is β/π for `:ordinary`, whose phases are kept in units of π, and
+# β otherwise.
+_kernel_beta(op::FourierOperator) = -_kernel_sign(op) * (op.convention === :ordinary ? 2 : 1)
 _at(op::T, point) where {T <: FourierOperator} = T(op.var, unwrap(point), op.convention)
 
-function _transform(op::FourierOperator, g::SymbolicT, facts)::Complex{Num}
-    x = op.var
-    _iszero(g) && return zero(Complex{Num})
-    _depends_on(g, x) || return Num(g) * _transform_term(op, Const{VartypeT}(1))
-    if isadd(g)
-        return sum(a -> _transform(op, a, facts), arguments(g))
-    elseif ismul(g)
-        args = arguments(g)
-        coeff = filter(a -> !_depends_on(a, x), args)
-        isempty(coeff) && return _transform_pair(op, g, facts)
-        rest = filter(a -> _depends_on(a, x), args)
-        return prod(Num, coeff) * _transform(op, unwrap(prod(Num, rest)), facts)
-    elseif isdiv(g)
-        num, den = arguments(g)
-        _depends_on(den, x) && return _transform_pair(op, g, facts)
-        return _transform(op, num, facts) / Num(den)
-    elseif iscall(g) && operation(g) isa SymbolicT
-        args = arguments(g)
-        i = findall(a -> _depends_on(a, x), args)
-        length(i) == 1 || return _transform_term(op, g)
-        newargs = collect(SymbolicT, args)
-        newargs[only(i)] = x
-        h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
-        transformed = _transform_affine(op, g, args[only(i)], op′ -> _transform_term(op′, h), facts)
-        return something(transformed, _transform_term(op, g))
-    end
-    return _transform_pair(op, g, facts)
-end
+_transform_type(::FourierOperator) = Complex{Num}
+# Beyond linearity, a symbolic function of an affine argument has the shift and scale rules,
+# and everything else is matched against the table of pairs. The exponential shift of the
+# Laplace rules, e^{at} g(t) ↔ G(s - a), would move ω to ω + ia, off the real axis, since the
+# integrand is real.
+_rules(op::FourierOperator, g::SymbolicT, facts) =
+    iscall(g) && operation(g) isa SymbolicT ? _transform_affine(op, g, facts) : _transform_pair(op, g, facts)
 
 # Numeric constants are widened to `BigInt` and `BigFloat` while the shift rule computes, so
 # that no fixed-width arithmetic wraps around or underflows. `_narrow` converts the results
 # back: integers that fit become `Int`, and floats become `Float64` (unless the input had
-# `BigFloat`s), or `NaN` if that would overflow, underflow or round a nonzero value to zero.
+# `BigFloat`s), or `NaN` if that would overflow, round a nonzero value to zero or, unless
+# `subnormal`, underflow.
 _mapconsts(f, ex) = SymbolicUtils.Rewriters.Postwalk(z -> SymbolicUtils.isconst(z) ? Const{VartypeT}(f(unwrap_const(z))) : z)(unwrap(ex))
 _widen(v) = v isa Union{Rational, Integer, AbstractFloat} && !(v isa Bool) ? big(v) : v
-function _narrow(v, keepbig = false)
+function _narrow(v, keepbig = false, subnormal = false)
     v isa BigInt && typemin(Int) <= v <= typemax(Int) && return Int(v)
     v isa Rational{BigInt} && _narrow(numerator(v)) isa Int && _narrow(denominator(v)) isa Int && return Rational{Int}(v)
     (v isa BigFloat && !keepbig) || return v
     x = Float64(v)
-    return isfinite(x) && !issubnormal(x) && iszero(x) == iszero(v) ? x : NaN
+    return isfinite(x) && (subnormal || !issubnormal(x)) && iszero(x) == iszero(v) ? x : NaN
 end
 # `query` does not see the coefficients of sums and products, and `_mapconsts` does
 _anyconst(pred, ex) = (found = Ref(false); _mapconsts(v -> (found[] |= pred(v); v), ex); found[])
 _hasbigfloat(ex) = _anyconst(v -> v isa BigFloat, ex)
 _nonfinite(ex) = _anyconst(v -> v isa Number && !isfinite(v), ex)
-
-# h(c x + d) ↔ e^{-iβkd/c} H(k/c) / |c|, where `base(op′)` is the transform `H` of `h(x)` at
-# the point of `op′`, or `nothing` if the rule does not apply. `c` is a finite nonzero real
-# number, or a symbolic one whose sign `facts` prove, and `d` is real; `g` is `h(c x + d)`.
-function _transform_affine(op::FourierOperator, g::SymbolicT, u::SymbolicT, base, facts)
-    x = op.var
-    cd = _affine_parts(_mapconsts(_widen, u), x)
-    cd === nothing && return nothing
-    c, d = unwrap(cd[1]), unwrap(cd[2])
-    _isreal_symbolic(d) || return nothing
-    keepbig = _hasbigfloat(g) || _hasbigfloat(op.point)
-    narrow = v -> _narrow(v, keepbig)
-    if SymbolicUtils.isconst(c)
-        c = unwrap_const(c)
-        c isa Real && isfinite(c) && !iszero(c) || return nothing
-        (isone(c) && _iszero(d)) && return base(op)
-        ic = c isa Integer ? 1 // c : inv(c)
-        scale = narrow(abs(ic))
-        isfinite(scale) || return nothing
-    else
-        sgn = _positive(c, facts) ? 1 : _positive(-c, facts) ? -1 : return nothing
-        ic = 1 / Num(c)
-        scale = Num(_mapconsts(narrow, sgn * ic))
-        _nonfinite(scale) && return nothing
+# a finite float as the binary rational it represents
+_exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen(v)
+# e^{iθ} for a rational θ, or e^{iπθ} if `halfturns`, in `BigFloat`, with each component
+# accurate to far below a Float64 ulp of it. e^{iπθ} is reduced exactly to a residual of at most
+# a quarter turn about a multiple of a quarter turn. e^{iθ} cannot be reduced exactly, so it is
+# evaluated with enough bits for the size of θ and for a component near zero (by the bound
+# |θ - mπ/2| > (mq)^-8 for θ = p/q, from π's irrationality measure).
+function _cis_exact(θ, halfturns)
+    if halfturns
+        n = round(BigInt, 2θ)
+        return im^mod(n, 4) * setprecision(() -> cis(big(π) * (θ - n // 2)), BigFloat, 256)
     end
-    k = Num(_mapconsts(_widen, op.point)) * ic
-    point = _mapconsts(narrow, k)
+    bits = 256 + 8 * (ndigits(numerator(θ); base = 2) + ndigits(denominator(θ); base = 2))
+    return setprecision(() -> cis(BigFloat(θ)), BigFloat, bits)
+end
+
+# The multiplier e^{κkd/c} = e^{-iβkd/c} of the shift rule (see `_affine_rule`) for
+# `h(u)`, `u = c x + d`, or `nothing` where it cannot be lowered exactly. `c` and `d` are
+# recomputed from the exact values of the constants and must be rational, and the evaluation
+# point `k` must be a number: the phase is then evaluated by `_cis_exact`. Generated code
+# could round a symbolic phase by more than a turn, in a product such as `3k` or `τk`, or in
+# `cos(k)` itself for a rational or large integer `k`.
+function _shift_multiplier(op::FourierOperator, u, _, narrow)
+    c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
+    _iszero(d) && return 1
+    c, d = unwrap_const(c), unwrap_const(d)
+    c isa Union{Integer, Rational} && d isa Union{Integer, Rational} || return nothing
+    coeff = -_kernel_beta(op) * d // c
+    halfturns = op.convention === :ordinary
+    k = unwrap_const(_mapconsts(_exact, op.point))
+    k isa Union{Integer, Rational} || return nothing
+    z = _cis_exact(coeff * k, halfturns)
+    zr, zi = narrow(real(z)), narrow(imag(z))
+    return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
+end
+# The table's results are closed forms evaluated in floating point anyway, so their shifts also
+# apply at a symbolic frequency or shift, where the phase is left in `cos` and `sin`.
+function _pair_multiplier(op::FourierOperator, u, dc, narrow)
+    exact = _shift_multiplier(op, u, dc, narrow)
+    exact === nothing || return exact
+    β = _kernel_beta(op) * (op.convention === :ordinary ? Num(π) : 1)
     # a rounded phase constant this large would be off by more than about 1e-8 rad
-    θ = _mapconsts(v -> (r = narrow(v); v isa BigFloat && r != v && abs(r) > 2^26 ? NaN : r), -_kernel_beta(op) * k * Num(d))
-    # a float that cannot represent the phase or point would make the result wrong
-    (_nonfinite(point) || _nonfinite(θ)) && return nothing
-    transformed = base(_at(op, point))
-    transformed === nothing && return nothing
-    phase = _iszero(θ) ? 1 : Complex{Num}(cos(Num(θ)), sin(Num(θ)))
-    return phase * scale * transformed
+    θ = _mapconsts(v -> (r = narrow(v); v isa BigFloat && r != v && abs(r) > 2^26 ? NaN : r), -β * Num(_mapconsts(_widen, op.point)) * dc)
+    return _nonfinite(θ) ? nothing : Complex{Num}(cos(Num(θ)), sin(Num(θ)))
 end
 
 function _expand_transforms(ex::SymbolicT, facts)::SymbolicT
@@ -244,6 +235,7 @@ function _expand_transforms(ex::SymbolicT, facts)::SymbolicT
     f = operation(ex)
     args = arguments(ex)
     f isa FourierOperator && return ex
+    f isa LaplaceOperator && return unwrap(_transform(f, _expand_transforms(only(args), facts)))
     if (f === real || f === imag) && is_fourier_term(only(args))
         z = only(args)
         return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z)), facts), facts)))
@@ -263,9 +255,16 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
   - linearity: sums, and factors that are provably free of the integration variable;
   - shift, scaling and reversal of a symbolic function, ``f(ct + d)``, with `c` a finite
     nonzero real number, or a symbol whose sign is proven as described below, and `d` real
-    and free of `t`: ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention;
+    and free of `t`: ``e^{iωd/c} F(ω/c) / |c|`` in the angular convention. A shift
+    (``d ≠ 0``) of a symbolic function is applied only when its phase is exact: `c` and `d`
+    rational (floats count as the binary rationals they are) and the evaluation point a
+    number, so that the phase is evaluated exactly. At a symbolic frequency a shift such as
+    ``f(t - 1)`` stays unevaluated, since generated code could round its phase by more than a
+    turn (``cos(ω)`` of a rational or large integer ``ω`` already does);
   - the table of transform pairs of decaying signals listed in the manual, such as
-    `rect(t / T)` and `exp(-a * t) * heaviside(t)`, and their shifts and scalings.
+    `rect(t / T)` and `exp(-a * t) * heaviside(t)`, and their shifts and scalings. Their
+    results are closed forms evaluated in floating point, so a shift applies at a symbolic
+    frequency too.
 
 A pair is used only when its condition, such as `a > 0`, is proven: `a` is a positive
 number or `π`, or `assume` contains `a > 0` (or `a > c` for a number `c >= 0`), or `a` is a

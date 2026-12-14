@@ -66,6 +66,7 @@ makedocs(
                 "manual/sparsity_detection.md",
                 "manual/limits.md",
                 "manual/fourier.md",
+                "manual/laplace.md",
             ],
 
             "manual/misc.md",
