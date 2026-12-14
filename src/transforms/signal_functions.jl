@@ -48,6 +48,13 @@ _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 
 # `(sinpi(x), cospi(x))`, without rounding an exact `x` first.
 _exact_sincospi(x) = (sinpi(x), cospi(x))
+# `sinpi` of exact complex parts overflows, and rounding the real part can move its zeros
+function _exact_sincospi(x::Complex{<:ExactReal})
+    s, c = _exact_sincospi(real(x))
+    πb = oftype(s, π) * float(imag(x))
+    sh, ch = sinh(πb), cosh(πb)
+    return (complex(s * ch, c * sh), complex(c * ch, -s * sh))
+end
 function _exact_sincospi(x::Integer)
     unit = one(float(x))
     return (zero(unit), isodd(x) ? -unit : unit)
@@ -61,26 +68,73 @@ function _exact_sincospi(x::Rational)
     return (F(sinpi(b)), F(cospi(b)))
 end
 
-# Second derivative of `sinc`.
-function dcosc(x::Number)
+# `n`-th derivative of `sinc`.
+function dsinc(x::Number, n::Integer)
     y = float(x)
-    y isa Real && isinf(y) && return zero(y)
-    if !(abs(y) < 0.5)  # also takes NaN, on which the series would not terminate
-        s, c = _exact_sincospi(x)
-        # `-π^2 * sinc(x) - 2 * cosc(x) / x`, divided step by step so nothing overflows.
-        # `-π` alone would be a `Float64`, whatever the type of `s`
-        return (-(π * s) - 2 * (c - s / π / y) / y) / y
+    isinf(real(y)) && isfinite(imag(y)) && return zero(y)
+    # narrow floats cannot hold the intermediates
+    if real(y) isa Union{Float16, Float32}
+        return oftype(y, dsinc(convert(promote_type(typeof(y), Float64), y), n))
     end
-    # The closed form is 0/0 at the origin, so sum the Taylor series near it.
-    π² = abs2(oftype(real(y), π))
-    u² = π² * y^2
-    power, total, previous, k = -one(u²), -one(u²) / 3, zero(u²), 1
-    while total != previous
-        power *= -u² / ((2k - 1) * 2k)
+    # `-π` or `π^2` alone would be a `Float64`, whatever the type of `y`
+    πy = oftype(real(y), π)
+    # `π^n`, and `sinpi` and `cospi` of a complex argument, overflow before the result does.
+    # The branches below lose only a few bits, so `BigFloat` is needed for its range, not for
+    # its precision, which must not be changed here: `setprecision` is global on Julia 1.10.
+    if real(y) isa Float64 && (!isfinite(πy^n) || abs(imag(y)) > log(floatmax(Float64)) / 2π)
+        bits = 2 * precision(Float64)
+        precision(BigFloat) >= bits || throw(ArgumentError(
+            "dsinc(x, $n) at $x needs a BigFloat precision of at least $bits bits; raise it with setprecision"
+        ))
+        return oftype(y, dsinc(big(x), n))
+    end
+    # The closed form cancels near the origin, so sum the Taylor series there.
+    if abs(y) < 0.5  # false for NaN, on which the series would not terminate
+        u = πy * y
+        m = Int(isodd(n))  # power of `u` in the leading term
+        # its factor `y^m` is applied last, so that a tiny `y` does not underflow the sum
+        lead = isodd(n) ? y : one(y)
+        power = isodd((n + m) ÷ 2) ? -πy^m : πy^m
+        total = power / (n + m + 1)
+        while true
+            power *= -u^2 / ((m + 1) * (m + 2))
+            m += 2
+            next = total + power / (n + m + 1)
+            isequal(next, total) && return πy^n * total * lead  # also stops on NaN
+            total = next
+        end
+    end
+    s, c = _exact_sincospi(x)
+    # `sinc(y)` is the mean of `exp(±iπyσ)` over `σ` in `[0, 1]`. Up to the factor `π^n / (n + 1)`
+    # its `n`-th derivative is the mean of `(±i)^n exp(±iπy) M(1, n + 2, ∓iπy)`, whose series
+    # does not cancel while `|πy| < n + 1`, where the recurrence below is unstable.
+    if abs(πy * y) < n + 1
+        u = im * πy * y
+        a = im^n * (c + im * s) * _kummer(u, n)
+        mean = y isa Real ? real(a) : (a + (-im)^n * (c - im * s) * _kummer(-u, n)) / 2
+        return πy^n * mean / (n + 1)
+    end
+    # differentiate `π * y * sinc(y) = sinpi(y)` repeatedly, dividing as early as possible
+    value, scale = s / πy / y, one(πy)
+    for k in 1:n
+        value = (scale * (c, -s, -c, s)[mod1(k, 4)] - k * value) / y
+        scale *= πy
+    end
+    return value
+end
+
+# Kummer's `M(1, n + 2, -z) = Σ (-z)^k / ((n + 2) ⋯ (n + k + 1))`, whose terms shrink from
+# the first one on for `|z| < n + 1`.
+function _kummer(z, n::Integer)
+    term = total = one(z)
+    k = 0
+    while true
         k += 1
-        previous, total = total, total + power / (2k + 1)
+        term *= -z / (n + k + 1)
+        next = total + term
+        isequal(next, total) && return total
+        total = next
     end
-    return π² * total
 end
 
 # Derivative of `tri`. Only compares, so nothing is rounded away or wraps.
@@ -90,10 +144,22 @@ function dtri(t::Real)
     return oftype(float(t), twice / 2)
 end
 
+# Strips dual numbers, whose perturbations must not decide where an impulse sits.
+_primal(x) = x
+
+const _IMPULSE_MESSAGE = "a Dirac impulse is a distribution and has no value here"
+
 # Value of an impulse located where `r == 0`.
 function _impulse(r::Real, t::Real)
-    iszero(r) && throw(DomainError(t, "a Dirac impulse is a distribution and has no value here"))
+    iszero(_primal(r)) && throw(DomainError(t, _IMPULSE_MESSAGE))
     return isnan(r) ? float(r) : zero(float(r))
+end
+
+# `dirac(t - a, n)`. Compares `t` with `a` instead of subtracting, which can wrap or overflow
+# for exact arguments.
+function _dirac_at(t::Real, a::Real, n::Integer)
+    _primal(t) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
+    return isnan(t) ? float(t) : zero(float(t))
 end
 
 """
@@ -107,8 +173,13 @@ code never silently produces `Inf`.
 """
 dirac(t::Real) = _impulse(t, t)
 function dirac(t::Real, n::Integer)
-    n >= 0 || throw(DomainError(n, "the derivative order of dirac must be non-negative"))
+    _check_order(n)
     return dirac(t)
+end
+
+function _check_order(n::Integer)
+    n >= 0 || throw(DomainError(n, "the derivative order of dirac must be non-negative"))
+    return n
 end
 
 """
@@ -121,18 +192,23 @@ multiple of `T`. That test is exact: a floating-point `t` within rounding error 
 multiple of `T` can evaluate to `0`.
 """
 function diraccomb(t::Real, T::Real)
-    T > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
-    return _impulse(_comb_remainder(t, T), t)
+    _primal(T) > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
+    # an exact remainder needs the plain values, not duals
+    value = _impulse(_comb_remainder(_primal(t), _primal(T)), t)
+    return convert(float(promote_type(typeof(t), typeof(T))), value)
 end
 
 # Zero exactly when `t` is a multiple of `T`.
 function _comb_remainder(t::Real, T::Real)
-    # `rem` of integers or rationals can overflow, and rounds them when mixed with floats
-    stored = Union{ExactReal, AbstractFloat}
-    if (t isa ExactReal || T isa ExactReal) && t isa stored && T isa stored &&
-            isfinite(t) && isfinite(T)
-        F = float(promote_type(typeof(t), typeof(T)))
-        return iszero(rem(Rational{BigInt}(t), Rational{BigInt}(T))) ? zero(F) : one(F)
+    # Integers, rationals and floats are all rationals, so decide exactly. `rem` of `Float64`s is
+    # exact; other types could overflow, or round at a lower precision.
+    rational = Union{ExactReal, AbstractFloat}
+    if t isa rational && isfinite(t)
+        T isa AbstractIrrational && return float(t)  # only `0` is a multiple of an irrational
+        if T isa rational && isfinite(T)
+            Float64(t) == t && Float64(T) == T && return rem(Float64(t), Float64(T))
+            return iszero(rem(Rational{BigInt}(t), Rational{BigInt}(T))) ? 0.0 : 1.0
+        end
     end
     return rem(float(t), float(T))
 end
@@ -141,26 +217,45 @@ end
 @register_symbolic rect(t)
 @register_symbolic tri(t)
 @register_symbolic dirac(t)
-# The derivative order is a literal integer, so only `t` may be symbolic.
-@register_symbolic dirac(t, n::Integer) false true begin
-    signatures = [(Num, Integer), (SymbolicT, Integer)]
+# The derivative order is a literal integer, so only `t` may be symbolic. Written out because
+# `@register_symbolic` would build the term without checking the order.
+function dirac(t::SymbolicT, n::Integer)
+    args = SymbolicUtils.ArgsT{VartypeT}((t, Const{VartypeT}(_check_order(n))))
+    return Term{VartypeT}(dirac, args; type = Real, shape = SymbolicUtils.ShapeVecT())
 end
+dirac(t::Num, n::Integer) = Num(dirac(unwrap(t), n))
 @register_symbolic diraccomb(t, T)
 # `sinc` of a `Num` would otherwise be traced into `sinpi(t) / (π * t)`, which is `NaN` at 0.
 @register_symbolic Base.sinc(x)
 @register_symbolic Base.cosc(x)
-@register_symbolic dcosc(x)
+@register_symbolic dsinc(x, n::Integer) false true begin
+    signatures = [(Num, Integer), (SymbolicT, Integer)]
+end
 @register_symbolic dtri(t)
+@register_symbolic _dirac_at(t, a, n::Integer)
 
 @register_derivative heaviside(t) 1 dirac(t)
-@register_derivative rect(t) 1 dirac(t + 1 // 2) - dirac(t - 1 // 2)
+@register_derivative rect(t) 1 _dirac_at(t, -1 // 2, 0) - _dirac_at(t, 1 // 2, 0)
 @register_derivative tri(t) 1 dtri(t)
-@register_derivative dtri(t) 1 dirac(t + 1) - 2 * dirac(t) + dirac(t - 1)
+@register_derivative dtri(t) 1 _dirac_at(t, -1, 0) - 2 * dirac(t) + _dirac_at(t, 1, 0)
 @register_derivative dirac(t) 1 dirac(t, 1)
 @register_derivative dirac(t, n) 1 dirac(t, Base.Checked.checked_add(unwrap_const(n), 1))
-# The derivative of `sinc` is `cosc`, which comes from DiffRules.
-# `dcosc` has no derivative rule: higher derivatives stay unevaluated.
-@register_derivative Base.cosc(x) 1 dcosc(x)
+@register_derivative _dirac_at(t, a, n) 1 _dirac_at(t, a, Base.Checked.checked_add(unwrap_const(n), 1))
+# Not Base's `cosc`, the DiffRules derivative: it overflows for large imaginary parts.
+@register_derivative Base.sinc(x) 1 dsinc(x, 1)
+@register_derivative Base.cosc(x) 1 dsinc(x, 2)
+@register_derivative dsinc(x, n) 1 dsinc(x, Base.Checked.checked_add(unwrap_const(n), 1))
+
+# Registered so that generated code dispatches on the runtime type: tracing them would inline
+# the generic arithmetic, which overflows for exact arguments.
+@register_symbolic _rect_root(t)
+@register_symbolic _tri_root(t)
+@register_symbolic _tri_left(t)
+@register_symbolic _tri_right(t)
+@register_derivative _rect_root(t) 1 sign(t)
+@register_derivative _tri_root(t) 1 3 * t^2 - 1
+@register_derivative _tri_left(t) 1 ifelse(t < 0, 0, -1)
+@register_derivative _tri_right(t) 1 ifelse(t <= 0, 1, 0)
 
 # `dirac` and `diraccomb` are deliberately not registered: they are zero on both sides of an
 # impulse, so rewriting them as piecewise functions would silently replace them by zero.

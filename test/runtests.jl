@@ -91,8 +91,10 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "ODE solver test" begin include("diffeqs.jl") end
         @safetestset "Laplace transform test" begin include("laplace.jl") end
         @safetestset "Fourier transform test" begin include("fourier.jl") end
+        @safetestset "Fourier pairs test" begin include("fourier_pairs.jl") end
         @safetestset "Convolution test" begin include("convolution.jl") end
         @safetestset "Signal functions Test" begin include("signal_functions.jl") end
+        @safetestset "Laplace transform operator test" begin include("laplace_operators.jl") end
         @safetestset "Partial Fraction Decomposition Test" begin include("partialfractions.jl") end
     end
 end

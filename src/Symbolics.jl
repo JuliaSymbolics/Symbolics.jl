@@ -210,6 +210,7 @@ include("linearity.jl")
 
 export Differential, NormalDerivative, expand_derivatives, is_derivative, @register_derivative, @derivative_rule
 export Grad, Divergence, Curl, Laplacian
+@public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
 
@@ -319,6 +320,9 @@ export SymbolicLinearODE, symbolic_solve_ode, solve_linear_ode_system, solve_sym
 include("transforms/fourier.jl")
 export FourierTransform, fourier, inverse_fourier, expand_transforms
 @public InverseFourierTransform
+include("transforms/laplace.jl")
+export LaplaceTransform
+@public InverseLaplaceTransform
 
 # Sympy Functions
 
@@ -646,6 +650,7 @@ export rootfunction, left_continuous_function, right_continuous_function, @regis
     majorization_function, minorization_function, approximation_function
 include("discontinuities.jl")
 include("transforms/signal_functions.jl")
+include("transforms/fourier_pairs.jl")
 include("transforms/convolution.jl")
 export convolve
 @public Convolution
@@ -658,11 +663,11 @@ include("despecialize.jl")
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op
 @public value
-@public CodegenFunctionOptions, codegen_function
+@public CodegenFunctionOptions, codegen_function, FunctionUnimplementedError
 @public diff2term, map_subscripts
 @public fixpoint_sub
 @public symbolic_zero, is_zeroable, SymbolicZero
-@public SymbolicCallable
+@public SymbolicCallable, leq, geq
 
 @setup_workload begin
     fold1 = Val{false}()
@@ -738,6 +743,7 @@ include("despecialize.jl")
         # substitute(ex, rules1)
         substitute(ex, rules1; fold = fold1)
         linear_expansion(ex, y)
+        build_function(ex, [x, y]; expression = Val{false})
         # substitute(ex, rules2; fold = fold1)
         # substitute(ex, rules2)
         # substitute(ex, rules1; fold = fold2)
