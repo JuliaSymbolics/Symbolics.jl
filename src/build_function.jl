@@ -530,9 +530,10 @@ function _shard_parts(s, closed_args, arr, similarto)
 end
 
 # A shard part returns a tuple of elements, or a `ShardParts` of the parts it was split into.
-struct ShardParts{T <: Tuple}
-    parts::T
-    ShardParts(parts...) = new{typeof(parts)}(parts)
+# The parts are not stored inline, which would copy all their elements at every level.
+struct ShardParts
+    parts::Vector{Any}
+    ShardParts(parts...) = new(Any[parts...])
 end
 
 # codegen for the combine step of a split group, typed like `MakeArray` types its output
