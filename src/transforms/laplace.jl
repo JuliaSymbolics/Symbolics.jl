@@ -113,6 +113,17 @@ _kernel_sign(op::TransformOperator) = op isa Union{FourierTransform, LaplaceTran
 _onesided(op::TransformOperator) = op isa LaplaceOperator && !op.twosided
 _transform_type(::LaplaceOperator) = Num
 
+# `f(xs...)` with integers and rationals widened, then narrowed, since arithmetic on narrowed
+# constants such as a table's `n!` or a shifted evaluation point can wrap around in `Int`
+function _exactly(f, xs...)
+    keepbig = any(_hasbigfloat, xs)
+    y = f(map(x -> Num(_mapconsts(v -> v isa AbstractFloat ? v : _widen(v), x)), xs)...)
+    return Num(_mapconsts(v -> _narrow(v, keepbig, true), y))
+end
+# a constant factor times a transform
+_times(::LaplaceOperator, c, F) = _exactly(*, c, F)
+_times(::FourierOperator, c, F) = c * F
+
 # linearity: sums, and factors free of the integration variable; `_rules` does the rest
 function _transform(op::TransformOperator, g::SymbolicT)
     x = op.var
@@ -124,7 +135,7 @@ function _transform(op::TransformOperator, g::SymbolicT)
         return sum(a -> _transform(op, a), arguments(g))
     elseif ismul(g)
         coeff = filter(a -> !_depends_on(a, x), arguments(g))
-        isempty(coeff) || return prod(Num, coeff) * _transform(op, unwrap(prod(Num, filter(a -> _depends_on(a, x), arguments(g)))))
+        isempty(coeff) || return _times(op, prod(Num, coeff), _transform(op, unwrap(prod(Num, filter(a -> _depends_on(a, x), arguments(g))))))
     elseif isdiv(g)
         num, den = arguments(g)
         _depends_on(den, x) || return _transform(op, num) / Num(den)
@@ -170,8 +181,8 @@ end
 # e^{κkd/c} with `dc` = d/c, or `nothing` if kd/c is not a finite float. The product is formed
 # from widened values, since kd/c can overflow `Int` where k and d/c do not.
 function _shift_multiplier(op::LaplaceOperator, _, dc, narrow)
-    kdc = _mapconsts(narrow, Num(_mapconsts(_widen, op.point)) * dc)
-    return _nonfinite(kdc) ? nothing : _exp(_kernel_sign(op) * Num(kdc))
+    kdc = _mapconsts(narrow, _kernel_sign(op) * Num(_mapconsts(_widen, op.point)) * dc)
+    return _nonfinite(kdc) ? nothing : _exp(Num(kdc))
 end
 
 function _rules(op::LaplaceOperator, g::SymbolicT)::Num
@@ -184,7 +195,7 @@ function _rules(op::LaplaceOperator, g::SymbolicT)::Num
         if ismul(num)
             coeff = filter(a -> !_depends_on(a, x), arguments(num))
             rest = prod(Num, filter(a -> _depends_on(a, x), arguments(num)); init = Num(1))
-            isempty(coeff) || return prod(Num, coeff) * _transform(op, unwrap(rest / Num(den)))
+            isempty(coeff) || return _times(op, prod(Num, coeff), _transform(op, unwrap(rest / Num(den))))
         end
     end
     return _laplace_rules(op, g)
@@ -199,13 +210,13 @@ function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
     if i !== nothing
         a, b = _affine_parts(only(arguments(factors[i])), t)
         rest = prod(Num, (factors[j] for j in eachindex(factors) if j != i); init = Num(1)) / Num(denom)
-        return _exp(b) * _transform(_at(op, s - a), unwrap(rest))
+        return _exp(b) * _transform(_at(op, _exactly(-, s, a)), unwrap(rest))
     end
     iscall(g) && operation(g) isa SymbolicT && return _transform_affine(op, g)
     (op.twosided || _has_opaque_call(g)) && return _transform_term(op, g)
     # t^n ↔ n!/s^(n+1), exact for every n: the table's `factorial(n)` overflows for n > 20
     n = _int_power(g, t)
-    n !== nothing && n >= 0 && return _narrow(factorial(big(n))) / Num(s)^(n + 1)
+    n !== nothing && n >= 0 && return _exactly(p -> _narrow(factorial(big(n))) / p^(n + 1), s)
     # the one-sided table of `laplace`, at a fresh variable since its rules differentiate in `s`
     σ = variable(gensym(:s))
     G = _table_or_nothing(() -> laplace(Num(g), _TABLE_F, Num(t), _TABLE_F, σ))
@@ -222,7 +233,7 @@ function _laplace_rules(op::InverseLaplaceTransform, G::SymbolicT)::Num
     # 1/s^n ↔ t^(n-1)/(n-1)!, exact for every n, as for t^n above
     if isdiv(G) && _isone(arguments(G)[1])
         n = _int_power(arguments(G)[2], s)
-        n !== nothing && n >= 1 && return Num(t)^(n - 1) / _narrow(factorial(big(n - 1)))
+        n !== nothing && n >= 1 && return _exactly(p -> p^(n - 1) / _narrow(factorial(big(n - 1))), t)
     end
     rules = Chain(filter(r -> !occursin(_WRONG_INVERSE_RULE, string(r.expr)), inverse_transform_rules(_TABLE_F, Num(s), _TABLE_F, Num(t)).rws))
     g = _table_or_nothing(() -> inverse_laplace(Num(G), _TABLE_F, Num(s), _TABLE_F, Num(t); rules, warns = false))

@@ -152,6 +152,16 @@ end
     @test isequal(laplace(f(t + 2), t => M; twosided = true), exp(Num(2big(M))) * LaplaceTransform(t => M; twosided = true)(f(t)))
     @test isequal(inverse_laplace(G(s + 3), s => M * t; twosided = true), exp(-3big(M) * t) * InverseLaplaceTransform(s => M * t; twosided = true)(G(s)))
     @test isequal(laplace(f(t / 2), t => M * s), 2 * LaplaceTransform(t => 2big(M) * s)(f(t)))
+    # nor does arithmetic on the narrowed results: the kernel sign, the frequency shift s - a,
+    # n!/s^(n+1) at a numeric point, and a constant factor times n!
+    point = 2^62 * t
+    @test isequal(inverse_laplace(G(s - big(2)), s => point; twosided = true), exp(Num(big(2)^63) * t) * InverseLaplaceTransform(s => point; twosided = true)(G(s)))
+    m = typemin(Int)
+    @test isequal(laplace(exp(m * t) * f(t), t => s), LaplaceTransform(t => s - big(m))(f(t)))
+    @test isequal(laplace(exp(-t) * f(t), t => M), LaplaceTransform(t => big(M) + 1)(f(t)))
+    @test isequal(laplace(t^63, t => 2), Num(factorial(big(63)) // big(2)^64))
+    @test isequal(inverse_laplace(1 / s^64, s => 2), Num(big(2)^63 // factorial(big(63))))
+    @test isequal(laplace(4t^20, t => s), 4factorial(big(20)) / s^21)
     # a scale or shift whose reciprocal or ratio is not a finite float
     for (ex, twosided) in [(f(nextfloat(0.0) * t), false), (f(1.0e-320 * t), true), (f(1.0e-300 * t + 1.0e300), true)]
         @test isequal(laplace(ex, t => s; twosided), LaplaceTransform(t => s; twosided)(ex))
