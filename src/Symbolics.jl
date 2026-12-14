@@ -62,6 +62,8 @@ import SymbolicUtils
 using SymbolicUtils: @acrule, @syms, IRStructure, SafeReal, SymReal, TreeReal, expand,
     flatten_fractions, getmetadata, hasmetadata, setmetadata, simplify,
     simplify_fractions, term, vartype
+
+import MatchMaker
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 import SciMLPublic: @public

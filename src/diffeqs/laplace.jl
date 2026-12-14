@@ -44,6 +44,7 @@ _coef_of_t(expr, var) = simplify(unwrap(expr) / unwrap(var))
 
 # from https://tutorial.math.lamar.edu/Classes/DE/Laplace_Table.aspx
 function transform_rules(f, t, F, s; trig_reduce=false)
+    f, t, F, s = value(f), value(t), value(F), value(s)
     # parameter slots (~a, ~b, ~c) must be free of t, otherwise the associative-commutative
     # matcher can bind them to t-containing factors (e.g. sin(cos(t)*t)), leaking t into s.
     is_c = Base.Fix2(_is_free_of, t)
@@ -52,56 +53,98 @@ function transform_rules(f, t, F, s; trig_reduce=false)
     # `coef` is that multiple. A t-leak like cos(t)*t is rejected since (cos(t)*t)/t = cos(t).
     lin_t = x -> (!is_c(x) && is_c(_coef_of_t(x, t)))
     coef = x -> _coef_of_t(x, t)
-    all_c = xs -> all(is_c, xs)
-    return Symbolics.Chain([
-    @rule 1 => 1/s
-    @rule t => 1/s^2
-    @rule t^(~n::_is_nonneg_int) => factorial(~n)/s^(~n + 1)
-    @rule sqrt(t) => term(sqrt, pi)/(2 * s^(3/2))
-    @rule t^(~n::_is_frac_power) => term(gamma, ~n + 1)/s^(~n + 1)
-    @rule exp(~x::lin_t) => (c = coef(~x); 1/(-c + s))
-    @rule (exp(~u))^(~n::_is_nonneg_int) => laplace(exp(~n * ~u), f, t, F, s; trig_reduce=trig_reduce) # exp(u)^n = exp(n*u)
-    @rule sin(~x::lin_t) => (c = coef(~x); c/(c^2 + s^2))
-    @rule cos(~x::lin_t) => (c = coef(~x); s/(c^2 + s^2))
-    @rule sinh(~x::lin_t) => (c = coef(~x); c/(-c^2 + s^2))
-    @rule cosh(~x::lin_t) => (c = coef(~x); s/(-c^2 + s^2))
-    @rule t*sin(t) => 2s/(1 + s^2)^2
-    @rule t*sin(~x::lin_t) => (c = coef(~x); 2*c*s / (c^2 + s^2)^2)
-    @rule t*cos(t) => (s^2 - 1) / (1 + s^2)^2
-    @rule t*cos(~x::lin_t) => (c = coef(~x); (-c^2 + s^2) / (c^2 + s^2)^2)
-    @rule sin(t) - t*cos(t) => 2 / (1 + s^2)^2
-    @rule sin((~a::is_c)*t) - (~a::is_c)*t*cos((~a::is_c)*t) => 2*(~a)^3 / ((~a)^2 + s^2)^2
-    @rule sin(t) + t*cos(t) => 2s^2 / (1 + s^2)^2
-    @rule sin((~a::is_c)*t) + (~a::is_c)*t*cos((~a::is_c)*t) => 2*~a*s^2 / ((~a)^2 + s^2)^2
-    @rule cos((~a::is_c)*t) - (~a::is_c)*t*sin((~a::is_c)*t) => s*(-(~a)^2 + s^2) / ((~a)^2 + s^2)^2
-    @rule cos((~a::is_c)*t) + (~a::is_c)*t*sin((~a::is_c)*t) => s*(s^2 + 3*(~a)^2) / ((~a)^2 + s^2)^2
-    @rule sin((~b::is_c) + (~a::is_c)*t) => (s*sin(~b) + ~a*cos(~b)) / ((~a)^2 + s^2)
-    @rule cos((~b::is_c) + (~a::is_c)*t) => (s*cos(~b) - ~a*sin(~b)) / ((~a)^2 + s^2)
-    @rule exp((~a::is_c)*t) * sin((~b::is_c) * t) => ~b / ((~b)^2 + (-~a+s)^2)
-    @rule exp((~a::is_c)*t) * cos((~b::is_c) * t) => (-~a+s) / ((~b)^2 + (-~a+s)^2)
-    @rule exp((~a::is_c)*t) * sinh((~b::is_c) * t) => ~b / (-(~b)^2 + (-~a+s)^2)
-    @rule exp((~a::is_c)*t) * cosh((~b::is_c) * t) => (-~a+s) / (-(~b)^2 + (-~a+s)^2)
-    @rule t^(~n::_is_nonneg_int) * exp((~a::is_c) * t) => factorial(~n) / (-~a + s)^(~n + 1)
-    @rule t*exp((~a::is_c) * t) => 1 / (-~a + s)^(2)
-    @rule t^(~n::_is_nonneg_int) * exp(t) => factorial(~n) / (s - 1)^(~n + 1)
-    @rule t*exp(t) => 1 / (s - 1)^(2)
-    @rule exp((~~c::all_c)*t) * ~g => laplace(~g, f, t, F, s - prod(~~c); trig_reduce=trig_reduce) # s-shift rule (coefficient has >= 1 factor)
-    @rule exp(t) * ~g => laplace(~g, f, t, F, s - 1; trig_reduce=trig_reduce) # s-shift rule, coefficient-free exp(t)
-    @rule exp((~~c::all_c)*t) / ~g => laplace(1/~g, f, t, F, s - prod(~~c); trig_reduce=trig_reduce) # s-shift rule, negative powers are stored as quotients
-    @rule exp(t) / ~g => laplace(1/~g, f, t, F, s - 1; trig_reduce=trig_reduce) # s-shift rule, coefficient-free exp(t)
+
+    # pattern variables: `a`/`b` are t-free parameter slots, `c` is a segment capturing the
+    # (>= 1) t-free coefficient factors inside `exp`, `g` is the cofactor slot transformed
+    # recursively by the s-shift and frequency-differentiation rules, and `n`/`u`/`x` are
+    # plain slots. `v[x]` etc. read bound values inside callable right-hand sides.
+    MatchMaker.@slots a b g n m u x
+    MatchMaker.@segments c
+    const_t = MatchMaker.slotspec(is_c)
+    rules = MatchMaker.RuleSet(MatchMaker.CompiledRule[
+    MatchMaker.mmrule(SConst(1) => 1/s),
+    MatchMaker.mmrule(t => 1/s^2),
+    MatchMaker.mmrule(t^n => (v -> factorial(unwrap_const(v[n])) / s^(v[n] + 1));
+                      vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
+    # `sqrt` appears as both `Term(sqrt, t)` and `t^(1//2)` in subjects; MatchMaker
+    # matches literally where `@rule` unified the two, so both forms are listed
+    MatchMaker.mmrule(t^(1//2) => term(sqrt, pi)/(2 * s^(3/2))),
+    MatchMaker.mmrule(sqrt(t) => term(sqrt, pi)/(2 * s^(3/2))),
+    MatchMaker.mmrule(t^n => (v -> term(gamma, v[n] + 1) / s^(v[n] + 1));
+                      vars = Dict(n => MatchMaker.slotspec(_is_frac_power))),
+    # `t^(-m)` is stored as the quotient `1/t^m`; MatchMaker matches literally where
+    # `@rule` unified the two, so the fraction-power rule needs this second form
+    MatchMaker.mmrule(1/t^m => (v -> term(gamma, 1 - v[m]) / s^(1 - v[m]));
+                      vars = Dict(m => MatchMaker.slotspec(x -> _is_frac_power(-unwrap_const(x))))),
+    MatchMaker.mmrule(exp(x) => (v -> (k = coef(v[x]); 1/(-k + s)));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(exp(u)^n => (v -> unwrap(laplace(exp(v[n] * v[u]), f, t, F, s; trig_reduce=trig_reduce))); # exp(u)^n = exp(n*u)
+                      vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
+    MatchMaker.mmrule(sin(x) => (v -> (k = coef(v[x]); k/(k^2 + s^2)));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(cos(x) => (v -> (k = coef(v[x]); s/(k^2 + s^2)));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(sinh(x) => (v -> (k = coef(v[x]); k/(-k^2 + s^2)));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(cosh(x) => (v -> (k = coef(v[x]); s/(-k^2 + s^2)));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(t*sin(t) => 2s/(1 + s^2)^2),
+    MatchMaker.mmrule(t*sin(x) => (v -> (k = coef(v[x]); 2*k*s / (k^2 + s^2)^2));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(t*cos(t) => (s^2 - 1) / (1 + s^2)^2),
+    MatchMaker.mmrule(t*cos(x) => (v -> (k = coef(v[x]); (-k^2 + s^2) / (k^2 + s^2)^2));
+                      vars = Dict(x => MatchMaker.slotspec(lin_t))),
+    MatchMaker.mmrule(sin(t) - t*cos(t) => 2 / (1 + s^2)^2),
+    MatchMaker.mmrule(sin(a*t) - a*t*cos(a*t) => 2*a^3 / (a^2 + s^2)^2;
+                      vars = Dict(a => const_t)),
+    MatchMaker.mmrule(sin(t) + t*cos(t) => 2s^2 / (1 + s^2)^2),
+    MatchMaker.mmrule(sin(a*t) + a*t*cos(a*t) => 2*a*s^2 / (a^2 + s^2)^2;
+                      vars = Dict(a => const_t)),
+    MatchMaker.mmrule(cos(a*t) - a*t*sin(a*t) => s*(-a^2 + s^2) / (a^2 + s^2)^2;
+                      vars = Dict(a => const_t)),
+    MatchMaker.mmrule(cos(a*t) + a*t*sin(a*t) => s*(s^2 + 3*a^2) / (a^2 + s^2)^2;
+                      vars = Dict(a => const_t)),
+    MatchMaker.mmrule(sin(b + a*t) => (s*sin(b) + a*cos(b)) / (a^2 + s^2);
+                      vars = Dict(a => const_t, b => const_t)),
+    MatchMaker.mmrule(cos(b + a*t) => (s*cos(b) - a*sin(b)) / (a^2 + s^2);
+                      vars = Dict(a => const_t, b => const_t)),
+    MatchMaker.mmrule(exp(a*t) * sin(b*t) => b / (b^2 + (-a+s)^2);
+                      vars = Dict(a => const_t, b => const_t)),
+    MatchMaker.mmrule(exp(a*t) * cos(b*t) => (-a+s) / (b^2 + (-a+s)^2);
+                      vars = Dict(a => const_t, b => const_t)),
+    MatchMaker.mmrule(exp(a*t) * sinh(b*t) => b / (-b^2 + (-a+s)^2);
+                      vars = Dict(a => const_t, b => const_t)),
+    MatchMaker.mmrule(exp(a*t) * cosh(b*t) => (-a+s) / (-b^2 + (-a+s)^2);
+                      vars = Dict(a => const_t, b => const_t)),
+    MatchMaker.mmrule(t^n * exp(a*t) => (v -> factorial(unwrap_const(v[n])) / (-v[a] + s)^(v[n] + 1));
+                      vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int), a => const_t)),
+    MatchMaker.mmrule(t*exp(a*t) => 1 / (-a + s)^(2);
+                      vars = Dict(a => const_t)),
+    MatchMaker.mmrule(t^n * exp(t) => (v -> factorial(unwrap_const(v[n])) / (s - 1)^(v[n] + 1));
+                      vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
+    MatchMaker.mmrule(t*exp(t) => 1 / (s - 1)^(2)),
+    MatchMaker.mmrule(exp(c*t) * g => (v -> unwrap(laplace(v[g], f, t, F, s - v[c]; trig_reduce=trig_reduce))); # s-shift rule (coefficient has >= 1 factor)
+                      vars = Dict(c => MatchMaker.segmentspec(is_c; min = 1))),
+    MatchMaker.mmrule(exp(t) * g => (v -> unwrap(laplace(v[g], f, t, F, s - 1; trig_reduce=trig_reduce)))), # s-shift rule, coefficient-free exp(t)
+    MatchMaker.mmrule(exp(c*t) / g => (v -> unwrap(laplace(1/v[g], f, t, F, s - v[c]; trig_reduce=trig_reduce))); # s-shift rule, negative powers are stored as quotients
+                      vars = Dict(c => MatchMaker.segmentspec(is_c; min = 1))),
+    MatchMaker.mmrule(exp(t) / g => (v -> unwrap(laplace(1/v[g], f, t, F, s - 1; trig_reduce=trig_reduce)))), # s-shift rule, coefficient-free exp(t)
     # general frequency-differentiation combinator: L{t^n * g(t)} = (-1)^n d^n/ds^n L{g(t)}.
     # Fires only when g transforms to a closed form, which also stops it looping on untransformable g.
-    @rule (t^(~n::_is_pos_int)) * ~g => begin
-        G = laplace(~g, f, t, F, s; trig_reduce=trig_reduce)
-        _has_integral(G) ? nothing : expand_derivatives((-1)^(~n) * (Differential(s)^(~n))(G))
-    end
-    @rule t * ~g => begin
-        G = laplace(~g, f, t, F, s; trig_reduce=trig_reduce)
-        _has_integral(G) ? nothing : expand_derivatives(-(Differential(s))(G))
-    end
-    @rule f((~a::is_c) + t) => exp(~a*s)*F(s) # t-shift rule
-    @rule f(t) => F(s)
+    MatchMaker.mmrule(t^n * g => (v -> (
+        G = laplace(v[g], f, t, F, s; trig_reduce=trig_reduce);
+        nn = unwrap_const(v[n]);
+        _has_integral(G) ? nothing : unwrap(expand_derivatives((-1)^nn * (Differential(s)^nn)(G)))
+    )); vars = Dict(n => MatchMaker.slotspec(_is_pos_int))),
+    MatchMaker.mmrule(t * g => (v -> (
+        G = laplace(v[g], f, t, F, s; trig_reduce=trig_reduce);
+        _has_integral(G) ? nothing : unwrap(expand_derivatives(-(Differential(s))(G)))
+    ))),
+    MatchMaker.mmrule(f(a + t) => exp(a*s)*F(s); # t-shift rule
+                      vars = Dict(a => const_t)),
+    MatchMaker.mmrule(f(t) => F(s)),
 ])
+    return MatchMaker.RuleWorkspace(rules)
 end
 
 """
@@ -166,11 +209,14 @@ function laplace(expr, f, t, F, s; rules=nothing, trig_reduce=false)
         rules = transform_rules(f, t, F, s; trig_reduce=trig_reduce)
     end
 
-    transformed = rules(expr)
+    # `rules` is a MatchMaker.RuleWorkspace: `nothing` means no rule fired, and
+    # non-symbolic subjects (e.g. plain numbers) need Const-wrapping to match
+    ex = value(expr)
+    transformed = rules(ex isa SymbolicT ? ex : SConst(ex))
 
     # Check if transformation was successful
-    if !isequal(transformed, expr)
-        return transformed
+    if transformed !== nothing && !isequal(transformed, ex)
+        return wrap(transformed)
     end
 
     # t-derivative rule ((Dt^n)(f(t)) -> s^n*F(s) - s^(n-1)*f(0) - s^(n-2)*f'(0) - ... - f^(n-1)(0))
