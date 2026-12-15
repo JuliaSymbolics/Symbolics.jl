@@ -238,6 +238,76 @@ end
 
 occursin_info(x::BasicSymbolic{VartypeT}, expr, fail::Bool = true) = false
 
+# `SymbolicUtils.scalarize` cannot expand reductions over arrays of unknown size.
+has_unknown_shape(ex::SymbolicT) = SU.query(a -> shape(a) isa Unknown, ex)
+has_unknown_shape(ex) = false
+
+# The reducers used by sum and prod are implementation details of Base.
+const SUM_REDUCERS, PROD_REDUCERS = let x = SSym(:x; type = Vector{Real})
+    (+, operation(sum(x)).reduce), (*, operation(prod(x)).reduce)
+end
+
+"""
+    empty_reduction_value(ex)
+
+Return the value of `ex` if it is a scalar reduction over an array known to be empty: its
+`init`, or the identity of `sum` or `prod`. Return `nothing` for every other expression.
+"""
+function empty_reduction_value(ex)
+    ex isa SymbolicT && SU.isarrayop(ex) && isempty(shape(ex)) || return nothing
+    op = operation(ex)
+    op isa SU.Mapreducer || return nothing
+    any(arguments(ex)) do a
+        sh = shape(a)
+        !(sh isa Unknown) && any(isempty, sh)
+    end || return nothing
+    op.init === nothing || return SConst(unwrap(op.init))
+    any(r -> r === op.reduce, SUM_REDUCERS) && return COMMON_ZERO
+    any(r -> r === op.reduce, PROD_REDUCERS) && return COMMON_ONE
+    return nothing
+end
+
+"""
+    scalarize_known_shapes(ex, deps = nothing)
+
+Scalarize the scalar expression `ex`, leaving lazy reductions over arrays of unknown size
+and, when `deps` is provided, reductions proven independent of `deps`. Reductions over
+empty arrays are replaced by their value.
+"""
+function scalarize_known_shapes(ex, deps::Union{Nothing, AbstractSet{SymbolicT}} = nothing)
+    ex isa SymbolicT || return ex
+    sh = shape(ex)
+    (sh isa Unknown || !isempty(sh)) && return ex
+    val = empty_reduction_value(ex)
+    val === nothing || return scalarize_known_shapes(val, deps)
+    iscall(ex) || return ex
+    if SU.isarrayop(ex)
+        has_unknown_shape(ex) && return ex
+        SU.query(a -> empty_reduction_value(a) !== nothing, ex) && return ex
+        if deps !== nothing && !_reduction_may_depend_on(a -> a isa SymbolicT && a in deps, ex)
+            return ex
+        end
+        return SymbolicUtils.scalarize(ex)::SymbolicT
+    end
+    args = arguments(ex)
+    if any(a -> a isa SymbolicT && (shape(a) isa Unknown || !isempty(shape(a))), args)
+        if is_scalar_indexed(ex) &&
+                (issym(args[1]) || is_dependent_variable(args[1])) &&
+                all(_is_literal_index, @view(args[2:end]))
+            return ex
+        end
+        has_unknown_shape(ex) && return ex
+        SU.query(a -> empty_reduction_value(a) !== nothing, ex) && return ex
+        if deps !== nothing && !_reduction_may_depend_on(a -> a isa SymbolicT && a in deps, ex)
+            return ex
+        end
+        return SymbolicUtils.scalarize(ex)::SymbolicT
+    end
+    newargs = map(a -> scalarize_known_shapes(a, deps), args)
+    all(Base.splat(===), zip(args, newargs)) && return ex
+    return maketerm(typeof(ex), operation(ex), newargs, metadata(ex))
+end
+
 # Allow scalarized expressions
 @inline function is_scalar_indexed(ex::BasicSymbolic{VartypeT})
     # any `BSImpl.Term(; f = getindex)` is scalar - slicing is an arrayop
@@ -253,6 +323,145 @@ end
 @inline _is_literal_index(idx::BasicSymbolic{VartypeT}) =
     SymbolicUtils.isconst(idx) && _is_literal_index(unwrap_const(idx))
 @inline _is_literal_index(idx) = false
+
+# Functions from these modules cannot refer to symbolic variables other than their arguments.
+const BUILTIN_FUNCTION_MODULES = (Base, Core, LinearAlgebra, SpecialFunctions, NaNMath)
+
+"""
+    is_builtin_callable(f)
+
+Whether `f` is a function from [`BUILTIN_FUNCTION_MODULES`](@ref) that captures nothing
+except numbers and other such functions, so calling it introduces no symbolic variables.
+"""
+function is_builtin_callable(f)
+    f isa Function || return false
+    Base.moduleroot(parentmodule(typeof(f))) in BUILTIN_FUNCTION_MODULES || return false
+    return all(1:nfields(f)) do i
+        captured = getfield(f, i)
+        captured isa Union{AbstractFloat, Integer, Rational} || is_builtin_callable(captured)
+    end
+end
+
+# `v(t)`, as opposed to `v(x[1])`, which scalarization can expose.
+is_dependent_variable(ex) =
+    iscall(ex) && operation(ex) isa SymbolicT && all(issym, arguments(ex))
+
+function _reduction_may_depend_on(matches, reduction)
+    # Arbitrary callables can introduce dependencies during scalarization.
+    function depends_on(ex)
+        matches(ex) && return true
+        ex isa SymbolicT ||
+            return !(ex isa Union{Number, AbstractArray} || is_builtin_callable(ex))
+        return @match ex begin
+            BSImpl.ArrayOp(; expr, reduce, term) => begin
+                !is_builtin_callable(reduce) && return true
+                if term !== nothing
+                    op = operation(term)
+                    if op isa SU.Mapreducer
+                        !is_builtin_callable(op.f) && return true
+                        if op.init !== nothing &&
+                                SU.query(depends_on, unwrap(op.init); recurse = !SU.isarrayop)
+                            return true
+                        end
+                    end
+                end
+                SU.query(depends_on, expr; recurse = !SU.isarrayop)
+            end
+            BSImpl.Term(; f) => !(f isa SymbolicT || is_builtin_callable(f))
+            BSImpl.Const(; val) => !(val isa Union{Number, AbstractArray} || is_builtin_callable(val))
+            _ => false
+        end
+    end
+    return SU.query(depends_on, reduction; recurse = !SU.isarrayop)
+end
+
+function reduction_may_depend_on(x, reduction)
+    dependency = is_scalar_indexed(x) ? arguments(x)[1] : x
+    issym(dependency) || is_dependent_variable(dependency) || return true
+    return _reduction_may_depend_on(ex -> isequal(ex, x) || isequal(ex, dependency), reduction)
+end
+
+function coordinate_dependencies(coords)
+    deps = Set{SymbolicT}()
+    _recurse(a) = !SU.isarrayop(a) && !is_dependent_variable(a)
+    for v in coords
+        v isa SymbolicT || return nothing
+        push!(deps, v)
+        if issym(v) || is_dependent_variable(v)
+            continue
+        elseif is_scalar_indexed(v)
+            arr = arguments(v)[1]
+            if issym(arr) || is_dependent_variable(arr)
+                push!(deps, arr)
+                continue
+            end
+        end
+        found = false
+        bound = Set{SymbolicT}()
+        function collect_atom(a)
+            a isa SymbolicT || return false
+            a in bound && return false
+            if issym(a) || is_dependent_variable(a)
+                push!(deps, a)
+                found = true
+                return false
+            end
+            return @match a begin
+                BSImpl.ArrayOp(; expr, term, ranges) => begin
+                    if term !== nothing
+                        op = operation(term)
+                        if op isa SU.Mapreducer && op.init !== nothing
+                            SU.query(collect_atom, unwrap(op.init); recurse = _recurse)
+                        end
+                        SU.query(collect_atom, term; recurse = _recurse)
+                    else
+                        prev = copy(bound)
+                        union!(bound, keys(ranges))
+                        SU.query(collect_atom, expr; recurse = _recurse)
+                        copy!(bound, prev)
+                    end
+                    false
+                end
+                BSImpl.Term(; f) => begin
+                    if f isa SymbolicT
+                        push!(deps, f)
+                        found = true
+                    end
+                    false
+                end
+                _ => false
+            end
+        end
+        SU.query(collect_atom, v; recurse = _recurse)
+        found || return nothing
+    end
+    return deps
+end
+
+_is_symbolic_operand(v) =
+    v isa SymbolicT || unwrap(v) isa SymbolicT || (v isa Type && v <: Union{SymbolicT, Num})
+
+# Calls to functions without a `promote_shape` method stay opaque after scalarization.
+function occursin_scalarized(x, ex, fail)
+    has_unknown_shape(ex) || return occursin_info(x, ex, fail)
+    return SU.query(ex) do a
+        isequal(a, x) && return true
+        iscall(a) && shape(a) isa Unknown || return false
+        f = operation(a)
+        f isa Function && !is_builtin_callable(f) || return false
+        any(arg -> occursin_info(x, arg, fail), arguments(a)) && return true
+        evaluated = try
+            f(map(unwrap_const, arguments(a))...)
+        catch err
+            if (err isa TypeError && _is_symbolic_operand(err.got)) ||
+                    (err isa MethodError && any(_is_symbolic_operand, err.args))
+                return false
+            end
+            rethrow()
+        end
+        return SU.query(isequal(x), unwrap(evaluated))
+    end
+end
 
 function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)
     shexpr = shape(expr)
@@ -277,13 +486,22 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
     isequal(x, expr) && return true
 
     @match expr begin
-        BSImpl.ArrayOp(; expr, term) && if term === nothing end => begin
-            aop_pred = let x = x, isix = isix
-                function _aop_pred(ex::SymbolicT)
-                    isequal(ex, x) || isix && iscall(ex) && operation(ex) === getindex && isequal(arguments(ex)[1], arguments(x)[1])
+        BSImpl.ArrayOp(; output_idx, expr = body, term) && if isempty(output_idx) end => begin
+            # Scalar reductions must expose element dependencies before the chain rule.
+            empty_value = empty_reduction_value(expr)
+            if empty_value !== nothing
+                return occursin_info(x, empty_value, fail)
+            elseif !has_unknown_shape(expr)
+                reduction_may_depend_on(x, expr) || return false
+                return occursin_scalarized(x, SymbolicUtils.scalarize(expr)::SymbolicT, fail)
+            elseif term === nothing
+                aop_pred = let x = x, isix = isix
+                    function _aop_pred(ex::SymbolicT)
+                        isequal(ex, x) || isix && iscall(ex) && operation(ex) === getindex && isequal(arguments(ex)[1], arguments(x)[1])
+                    end
                 end
+                return SU.query(aop_pred, body)
             end
-            return SU.query(aop_pred, expr)
         end
         _ => nothing
     end
@@ -589,6 +807,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
         end
         BSImpl.ArrayOp(; output_idx) && if isempty(output_idx) end => begin
             # Some sort of `mapreduce`
+            empty_value = empty_reduction_value(arg)
+            empty_value === nothing || return executediff(D, empty_value; simplify, throw_no_derivative)
             arg = SymbolicUtils.scalarize(arg)::SymbolicT
         end
         BSImpl.Term(; f, args, type, shape) && if f === SU.array_literal end => begin
@@ -1363,6 +1583,35 @@ const linearity_rules_affine = (
 const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
 const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
 
+function scalarize_linearity_expression(expr, vars::AbstractVector)
+    coordinates = Dict(value(v) => i for (i, v) in enumerate(vars))
+    aliases = Dict{SymbolicT, SymbolicT}()
+    for v in keys(coordinates)
+        v isa SymbolicT && iscall(v) || continue
+        op = operation(v)
+        (op isa SymbolicT || op isa Operator) && continue
+        sh = shape(v)
+        (sh isa Unknown || !isempty(sh)) && continue
+        if is_scalar_indexed(v)
+            args = arguments(v)
+            issym(args[1]) && all(_is_literal_index, @view(args[2:end])) && continue
+        end
+        aliases[v] = Sym{VartypeT}(gensym(); type = symtype(v))
+    end
+
+    # Mask exact matches before scalarization and keep coordinates it exposes.
+    expr = value(expr)
+    if !isempty(aliases)
+        expr = substitute(expr, aliases; filterer = Returns(true))
+        for (v, alias) in aliases
+            coordinates[alias] = coordinates[v]
+        end
+    end
+    deps = coordinate_dependencies(keys(coordinates))
+    expr = scalarize_known_shapes(expr, deps)
+    return expr, coordinates
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1389,19 +1638,21 @@ julia> Symbolics.hessian_sparsity(expr, vars)
 """
 function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity_propagator = linearity_propagator)
     @assert !(expr isa AbstractArray)
-    expr = value(expr)
-    u = map(value, vars)
+    expr, coordinates = scalarize_linearity_expression(expr, vars)
+    S = _hessian_sparsity(expr, coordinates, length(vars), linearity_propagator)
+    return full ? S : tril(S)
+end
+
+function _hessian_sparsity(expr, coordinates, nvars, propagator)
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern
-    for ui in u
+    for ui in keys(coordinates)
         ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
     end
-    dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
-    lp = unwrap_const(linearity_propagator(f))
-    S = _sparse(lp, length(u))
-    S = full ? S : tril(S)
+    dict = Dict(ui => TermCombination(Set([Dict(i => 1)])) for (ui, i) in coordinates)
+    f = Rewriters.Prewalk(x -> get(dict, x, x); maketerm = basic_mkterm)(expr)
+    return _sparse(unwrap_const(propagator(f)), nvars)
 end
 
 """
@@ -1448,7 +1699,10 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
+    @assert !(value(ex) isa AbstractArray)
+    ex, coordinates = scalarize_linearity_expression(ex, u)
+    isempty(_hessian_sparsity(ex, coordinates, length(u), affine_linearity_propagator).nzval) || return false
+    return iszero(Num(substitute(ex, Dict(v => 0 for v in keys(coordinates)))))
 end
 
 """
