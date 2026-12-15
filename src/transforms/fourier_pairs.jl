@@ -124,6 +124,10 @@ function _match_onesided(op, args, x, facts)
     # a Laplace region of convergence s > -a exists for every real `a`
     (op isa FourierOperator ? _positive(a, facts) : _isreal_symbolic(unwrap(a))) || return nothing
     K0 = q - p * c * d
+    # for a shifted step, e^{K0} is emitted apart from the shift's e^{sd/c} and could overflow
+    # although their product does not; Laplace had no such limit, so it does not take it on
+    k0 = unwrap(K0)
+    op isa LaplaceOperator && !_iszero(unwrap(d)) && !(SymbolicUtils.isconst(k0) && abs(unwrap_const(k0)) <= 700) && return nothing
     K = unwrap_const(unwrap(c))^n * factorial(big(n))
     return u, function (w, _)
         F = _pole(op, K, a, w, n + 1)

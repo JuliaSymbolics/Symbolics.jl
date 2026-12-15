@@ -105,6 +105,9 @@ end
     for ex in [rect(t), tri(t), exp(-t^2), rect(t - 1), sinc(t), 1 / (1 + t^2), exp(t) * heaviside(-t)]
         @test has_transform(laplace(ex, t => s))
     end
+    # e^{710} apart from e^{710s} would give Inf for a representable value
+    @test has_transform(laplace(exp(-t) * heaviside(t + 710), t => s; twosided = true))
+    @test !has_transform(laplace(exp(-a * (t - t0)) * heaviside(t - t0), t => s; twosided = true))
     # |T t| = -T t for T < 0, which the one-sided rule does not scale
     @test has_transform(laplace(exp(-abs(T * t)), t => s; assume = [-T > 0]))
     @test has_transform(laplace(exp(-abs(T * t)), t => s))
