@@ -97,7 +97,7 @@ end
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/d3002093beb88ff0b98ed178377961dfd55c1247/src/dual.jl#L599
 # and
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/d3002093beb88ff0b98ed178377961dfd55c1247/src/dual.jl#L683
-for f ∈ (hypot, muladd)
+for f ∈ (hypot, muladd, fma)
     fun = eval(:(ξ ->($f)(ξ, 2.0, 3.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, 5.0)
@@ -106,7 +106,73 @@ for f ∈ (hypot, muladd)
     @test Num(fd) ≈ substitute(sym, Dict(x => 5.0); fold = Val(true)) atol=1e-15
 end
 
-# fma is not defined for Symbolics.Num
+@testset "fma and muladd on Num" begin
+    @variables a b c
+    vars = (a, b, c)
+    for f in (fma, muladd), T in (Int, Float32, Float64, BigFloat)
+
+        values = T.((2, 3, 4))
+        for mask in 1:7
+            args = ntuple(i -> iszero(mask & (1 << (i - 1))) ? values[i] : vars[i], 3)
+            result = f(args...)
+            @test result isa Num
+            @test isequal(substitute(result, Dict(vars .=> values); fold = Val(true)), f(values...))
+
+            wrapped = ntuple(
+                i -> iszero(mask & (1 << (i - 1))) ? values[i] :
+                     Num(values[i]), 3)
+            numeric = f(wrapped...)
+            @test numeric isa Num
+            @test isequal(unwrap_const(unwrap(numeric)), f(values...))
+        end
+        @test isequal(Symbolics.derivative(f(a, b, c), a), b)
+        @test isequal(Symbolics.derivative(f(a, b, c), b), a)
+        @test isequal(Symbolics.derivative(f(a, b, c), c), 1)
+    end
+    args = (1.0 + eps(), 1.0 - eps(), -1.0)
+    @test !iszero(fma(args...))
+    @test isequal(unwrap_const(unwrap(fma(Num.(args)...))), fma(args...))
+end
+
+@testset "fma substitution" begin
+    @variables a b c
+    expr = fma(a, b, c)
+    values = Dict(a => 5.0, b => 2.0, c => 3.0)
+    for kwargs in ((;), (; fold = Val(false)), (; fold = Val(true)))
+        partial = substitute(expr, Dict(a => 5.0); kwargs...)
+        full = substitute(expr, values; kwargs...)
+        for result in (partial, full)
+            @test result isa Num
+            @test Symbolics.symtype(unwrap(result)) <: Real
+            @test isempty(Symbolics.shape(unwrap(result)))
+            @test isequal(substitute(result, values; fold = Val(true)), 13.0)
+        end
+    end
+end
+
+@testset "fma with active and symbolic operands" begin
+    @variables a b c
+    vars = (a, b, c)
+    values = Dict(a => 5.0, b => 2.0, c => 3.0)
+    for i in 1:3
+        f(t) = fma(ntuple(j -> j == i ? t : vars[j], 3)...)
+        expected = (b, a, 1)[i]
+        @test isequal(ForwardDiff.derivative(f, 5.0), expected)
+        @test isequal(only(ForwardDiff.gradient(v -> f(only(v)), [5.0])), expected)
+        for k in 1:3
+            k == i && continue
+            g(t) = fma(ntuple(j -> j == i ? t : j == k ? vars[j] : 3.0, 3)...)
+            derivative = ForwardDiff.derivative(g, 5.0)
+            @test isequal(derivative, Symbolics.derivative(g(vars[i]), vars[i]))
+        end
+    end
+    two_active(t) = fma(t, t, c)
+    @test isequal(ForwardDiff.derivative(two_active, a), 2a)
+    gradient = ForwardDiff.gradient(v -> fma(v[1], v[2], c), [a, b])
+    @test isequal(gradient, [b, a])
+    @test isequal(substitute(sum(gradient), values; fold = Val(true)), 7.0)
+    @test isequal(substitute(ForwardDiff.derivative(two_active, a), values; fold = Val(true)), 10.0)
+end
 
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/1246
 @testset "isequal type ambiguity" begin
