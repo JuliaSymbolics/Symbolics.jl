@@ -294,6 +294,33 @@ end
     @test !any(Symbolics.hessian_sparsity(IN, [A[1]]))
 end
 
+@testset "array elements as shifts and frequencies" begin
+    @variables A[1:2]
+    # the constants of an index are not widened along with the arithmetic ones
+    @test fourier(f(t + A[1]), t => w) isa Union{Num, Complex{Num}}
+    @test fourier(f(2t), t => A[1]) isa Union{Num, Complex{Num}}
+    @test isequal(expand_transforms(fourier(f(2t), t => A[1])), expand_transforms(fourier(f(2t), t => A[1])))
+    @test !isequal(fourier(f(2t), t => A[1]), fourier(f(2t), t => A[2]))
+end
+
+@testset "expanding and dependence checks visit a shared subexpression once" begin
+    function shared(n) # a tree walk would visit 2^n nodes
+        y = w
+        for _ in 1:n
+            y = sin(y) + cos(y)
+        end
+        return y
+    end
+    function run(y)
+        T = FourierTransform(t => y)(f(t))
+        expand_transforms(real(T) + imag(T))
+        fourier(f(2t + 1) * y, t => w)
+    end
+    run(shared(2)) # compile
+    elapsed = @elapsed run(shared(26))
+    @test elapsed < 10
+end
+
 @testset "finding transform terms visits a shared subexpression once" begin
     @variables x
     y = x

@@ -119,10 +119,16 @@ is_fourier_term(x) = x isa SymbolicT && iscall(x) && operation(x) isa FourierOpe
 # not tracked here.
 function _depends_on(ex::SymbolicT, x::SymbolicT)
     isequal(ex, x) && return true
-    iscall(ex) || return false
+    return iscall(ex) && _depends_on(ex, x, Base.IdSet{SymbolicT}())
+end
+# `seen` holds the nodes already searched: one that depended on `x` would have ended the search
+function _depends_on(ex::SymbolicT, x::SymbolicT, seen)
+    isequal(ex, x) && return true
+    iscall(ex) && !(ex in seen) || return false
+    push!(seen, ex)
     f = operation(ex)
     f isa Function || f isa SymbolicT || return true
-    return any(a -> _depends_on(a, x), arguments(ex))
+    return any(a -> _depends_on(a, x, seen), arguments(ex))
 end
 
 # `(c, d)` with `u = c*x + d` and `c`, `d` free of `x`, or `nothing`. Only sums, products and
@@ -170,7 +176,20 @@ _rules(op::FourierOperator, g::SymbolicT) =
 # back: integers that fit become `Int`, and floats become `Float64` (unless the input had
 # `BigFloat`s), or `NaN` if that would overflow, round a nonzero value to zero or, unless
 # `subnormal`, underflow.
-_mapconsts(f, ex) = SymbolicUtils.Rewriters.Postwalk(z -> SymbolicUtils.isconst(z) ? Const{VartypeT}(f(unwrap_const(z))) : z)(unwrap(ex))
+# The indices of an element `arr[i]` are not arithmetic constants and keep their type. Each
+# shared subexpression is mapped once.
+function _mapconsts(f, ex, cache = IdDict{SymbolicT, SymbolicT}())
+    walk(z::SymbolicT) = get!(cache, z) do
+        SymbolicUtils.isconst(z) && return Const{VartypeT}(f(unwrap_const(z)))
+        iscall(z) || return z
+        args = arguments(z)
+        keep = operation(z) === getindex ? 2 : lastindex(args) + 1
+        newargs = SymbolicT[i < keep ? walk(a) : a for (i, a) in enumerate(args)]
+        all(i -> newargs[i] === args[i], eachindex(args)) && return z
+        return maketerm(SymbolicT, operation(z), newargs, metadata(z))
+    end
+    return walk(unwrap(ex))
+end
 _widen(v) = v isa Union{Rational, Integer, AbstractFloat} && !(v isa Bool) ? big(v) : v
 function _narrow(v, keepbig = false, subnormal = false)
     v isa BigInt && typemin(Int) <= v <= typemax(Int) && return Int(v)
@@ -219,17 +238,21 @@ function _shift_multiplier(op::FourierOperator, u, _, narrow)
     return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
 end
 
-function _expand_transforms(ex::SymbolicT)::SymbolicT
+function _expand_transforms(ex::SymbolicT, cache = IdDict{SymbolicT, SymbolicT}())::SymbolicT
     iscall(ex) || return ex
+    return get!(() -> _expand_transforms_call(ex, cache), cache, ex)
+end
+
+function _expand_transforms_call(ex::SymbolicT, cache)::SymbolicT
     f = operation(ex)
     args = arguments(ex)
     f isa FourierOperator && return ex
-    f isa LaplaceOperator && return unwrap(_transform(f, _expand_transforms(only(args))))
+    f isa LaplaceOperator && return unwrap(_transform(f, _expand_transforms(only(args), cache)))
     if (f === real || f === imag) && is_fourier_term(only(args))
         z = only(args)
-        return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z))))))
+        return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z)), cache))))
     end
-    newargs = map(_expand_transforms, args)
+    newargs = map(a -> _expand_transforms(a, cache), args)
     all(i -> newargs[i] === args[i], eachindex(args)) && return ex
     return maketerm(SymbolicT, f, newargs, metadata(ex))
 end
