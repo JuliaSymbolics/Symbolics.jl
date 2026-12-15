@@ -108,7 +108,10 @@ function get_variables!(buffer, e; kw...)
 end
 
 function _get_is_atomic(varlist, prev_atomic)
-    let vars = Set(varlist), prev_atomic = prev_atomic
+    # A `Set` is used as is: copying it on every call is quadratic for callers that search
+    # many expressions against the same large set. Other collections are converted, since
+    # their `in` may differ from a `Set`'s (e.g. `Base.IdSet`).
+    return let vars = varlist isa Set ? varlist : Set(varlist), prev_atomic = prev_atomic
         function _is_atomic(ex)
             prev_atomic(ex) && ex in vars
         end
@@ -697,7 +700,8 @@ factors(x) = arguments(x, *)
 
 Evaluate the equation `eq` or inequality `ineq`. `subs` is a dictionary of variable to numerical value substitutions. 
 If both sides of the equation or inequality are numeric, then the result is a boolean.
-
+An array-valued inequality is `true` if it holds for every element.
+                    
 Both inequalities include equality and use `isless` and `isequal` for ordered values.
 Positive and negative zero compare equal for Julia's built-in floating-point types.
 Either inequality returns false when comparable operands include an unordered value such as `NaN`.
@@ -743,6 +747,9 @@ function _evaluate_leq(a, b)
 end
 
 function evaluate(ineq::Inequality, subs)
+    if is_array_operand(ineq.lhs) || is_array_operand(ineq.rhs)
+        return all(i -> evaluate(i, subs), scalarize(ineq))
+    end
     lhs = substitute(ineq.lhs, subs)
     rhs = substitute(ineq.rhs, subs)
     if (ineq.relational_op == geq)
