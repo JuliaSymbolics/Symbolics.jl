@@ -44,7 +44,7 @@ _coef_of_t(expr, var) = simplify(unwrap(expr) / unwrap(var))
 
 # from https://tutorial.math.lamar.edu/Classes/DE/Laplace_Table.aspx
 #
-# The rule set is compiled once at module load time with every problem-specific
+# The rule set is compiled once in `__init__` with every problem-specific
 # value — `t`, `s`, `f`, `F` — as a `param` marker resolved from the workspace's
 # live params table at match time, instead of being baked into the patterns at
 # every `laplace` call. Slot predicates that depend on `t` cannot see the params
@@ -198,13 +198,22 @@ function _build_ruleset(trig_reduce::Bool)
     MatchMaker.mmrule(f(a + t) => exp(a*s)*F(s); # t-shift rule
                       constraints = cons_a),
     MatchMaker.mmrule(f(t) => F(s)),
-])
+], MatchMaker.DiscrimNet)
 end
 
-# the rule sets are compiled once at module load — `trig_reduce` is the only
-# compile-time input, so there are exactly two
-const _LAPLACE_RULESET_NOREDUCE = _build_ruleset(false)
-const _LAPLACE_RULESET_REDUCE = _build_ruleset(true)
+# The rule sets are typed globals populated in `__init__` rather than
+# module-load-time consts: a `RuleSet` embeds symbolic expressions, and
+# hashconsed symbolics baked into the precompilation image don't survive
+# serialization. `trig_reduce` is the only compile-time input, so there
+# are exactly two.
+global _LAPLACE_RULESET_NOREDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
+global _LAPLACE_RULESET_REDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
+
+function _init_laplace_rulesets()
+    global _LAPLACE_RULESET_NOREDUCE = _build_ruleset(false)
+    global _LAPLACE_RULESET_REDUCE = _build_ruleset(true)
+    return nothing
+end
 
 function transform_rules(f, t, F, s; trig_reduce=false)
     f, t, F, s = value(f), value(t), value(F), value(s)
