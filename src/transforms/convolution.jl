@@ -57,7 +57,7 @@ function _split_coefficient(ex::SymbolicT, t::SymbolicT)
         args = arguments(ex)
         free = filter(a -> !_depends_on(a, t), args)
         isempty(free) && return Num(1), ex
-        return prod(_widen_coefficient, free), unwrap(prod(Num, filter(a -> _depends_on(a, t), args)))
+        return prod(_widen_coefficient, free), unwrap(prod(Num, filter(a -> _depends_on(a, t), args); init = Num(1)))
     elseif isdiv(ex) && !_depends_on(arguments(ex)[2], t)
         c, h = _split_coefficient(arguments(ex)[1], t)
         return c / _widen_coefficient(arguments(ex)[2]), h
@@ -89,7 +89,8 @@ function _convolution_pair(t::SymbolicT, f::SymbolicT, g::SymbolicT)
         (cd === nothing || !_isone(unwrap(cd[1]))) && return nothing
         d = _mapconsts(v -> _narrow(v, _hasbigfloat(u)), cd[2])
         _isreal_symbolic(d) && !_nonfinite(d) &&
-            return Num(substitute(g, Dict(t => t + d); filterer = Returns(true)))
+            # substituting adds `d` to the offsets in `g`, which must not wrap
+            return _exactly((h, s) -> Num(substitute(h, Dict(t => t + s); filterer = Returns(true))), Num(g), d)
     end
     qa, qb = _gaussian_rate(f, t), _gaussian_rate(g, t)
     (qa === nothing || qb === nothing) && return nothing
@@ -119,7 +120,7 @@ function _convolve(op::Convolution, f::SymbolicT, g::SymbolicT)::SymbolicT
     isadd(g) && return unwrap(sum(b -> Num(_convolve(op, f, b)), arguments(g)))
     (cf, f1), (cg, g1) = _split_coefficient(f, t), _split_coefficient(g, t)
     c = cf * cg
-    _nonfinite(c) && return unwrap(op(f, g))  # a float coefficient overflowed
+    (_nonfinite(c) || _iszero(c)) && return unwrap(op(f, g))  # a float coefficient over- or underflowed
     (isadd(f1) || isadd(g1)) && return unwrap(c * Num(_convolve(op, f1, g1)))
     pair = _convolution_pair(t, f1, g1)
     pair === nothing && (pair = _convolution_pair(t, g1, f1))

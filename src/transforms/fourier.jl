@@ -164,8 +164,11 @@ _transform_type(::FourierOperator) = Complex{Num}
 # shift of the Laplace rules, e^{at} g(t) ↔ G(s - a), would move ω to ω + ia, off the real
 # axis, since the integrand is real.
 function _rules(op::FourierOperator, g::SymbolicT, facts)
-    is_convolution_term(g) && isequal(operation(g).var, op.var) &&
-        return _convolution_factor(op) * prod(a -> _transform(op, a, facts), arguments(g))
+    if is_convolution_term(g) && isequal(operation(g).var, op.var)
+        F, G = map(a -> _transform(op, a, facts), arguments(g))
+        FG = _times(op, real(F), G) + im * _times(op, imag(F), G)
+        return _times(op, _convolution_factor(op), FG)
+    end
     iscall(g) && operation(g) isa SymbolicT && return _transform_affine(op, g, facts)
     return _transform_pair(op, g, facts)
 end

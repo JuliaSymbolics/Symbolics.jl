@@ -113,6 +113,20 @@ evalnum(z::Complex{Num}, vals) = evalnum(real(z), vals) + im * evalnum(imag(z), 
     @test isequal(fourier(Convolution(s)(f(t), s), t => w), FourierTransform(t => w)(Convolution(s)(f(t), s)))
 end
 
+@testset "extreme coefficients and shifts" begin
+    @variables b
+    @test isequal(convolve(a * b, dirac(t), t), a * b)
+    # the impulse shift stays exact through the substitution
+    m = typemax(Int)
+    @test isequal(convolve(dirac(t + m), f(t + 1), t), f(t + (big(m) + 1)))
+    # the scale factors of the two transforms multiply to 1 // m^2
+    F = fourier(C(f(m * t), f(m * t)), t => w)
+    @test Symbolics._anyconst(v -> v isa Rational && abs(v) == 1 // big(m)^2, real(F))
+    # a coefficient that underflows to zero leaves the term unevaluated
+    g = 1.0e-180 * exp(-1.0e-200 * t^2)
+    @test isequal(convolve(g, g, t), C(g, g))
+end
+
 @testset "operator construction" begin
     @test isequal(Convolution(t), Convolution(t))
     @test hash(Convolution(t)) == hash(Convolution(t))
