@@ -294,6 +294,19 @@ end
     @test !any(Symbolics.hessian_sparsity(IN, [A[1]]))
 end
 
+@testset "finding transform terms visits a shared subexpression once" begin
+    @variables x
+    y = x
+    for _ in 1:26 # a tree walk would visit 2^26 nodes
+        y = sin(y) + cos(y)
+    end
+    elapsed = @elapsed found = Symbolics._transform_terms(unwrap(y))
+    @test isempty(found)
+    @test elapsed < 1
+    u = real(FourierTransform(t => w)(f(t)))
+    @test length(Symbolics._transform_terms(unwrap(u * u + u))) == 1
+end
+
 @testset "transform terms in integral bounds" begin
     @variables x y
     u = real(FourierTransform(t => w)(f(t)))
