@@ -44,13 +44,21 @@ _coef_of_t(expr, var) = simplify(unwrap(expr) / unwrap(var))
 
 # from https://tutorial.math.lamar.edu/Classes/DE/Laplace_Table.aspx
 
-# t-freeness of a candidate as a constraint over the live `:𝓉` param —
+# params-table keys for the runtime `param` markers — one definition shared by
+# the rule patterns, the callable right-hand sides and the per-call table
+const LAP_T = :𝓉
+const LAP_S = :𝓈
+const LAP_F = :ℱ
+const LAP_FUN = :𝓕
+const LAP_FNTYPE = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
+
+# t-freeness of a candidate as a constraint over the live `LAP_T` param —
 # `(vals) -> Bool` with `vals[1]` the bound slot value and `vals[2]` the t value.
 _lp_free_of_t(vals) = _is_free_of(vals[1], vals[2])
 
 # coefficient of t in a homogeneous-linear multiple of t, with t read from the
 # live params table of the match view.
-_lp_coef(x, v) = _coef_of_t(x, MatchMaker.getparam(v, :𝓉))
+_lp_coef(x, v) = _coef_of_t(x, MatchMaker.getparam(v, LAP_T))
 
 # `lin_t` as a constraint: the argument is a nonzero linear multiple of t
 # (arg/t free of t), so sin/cos/exp handle a product (2a*t), a sum (a*t + b*t),
@@ -65,21 +73,20 @@ end
 # over the same cached rule set, so it never recompiles. `s_shift` is the shift
 # applied to the frequency variable for the s-shift rules (`nothing` = unshifted).
 function _lp_recurse(v, ex, s_shift, trig_reduce)
-    t = MatchMaker.getparam(v, :𝓉)
-    s = MatchMaker.getparam(v, :𝓈)
-    F = MatchMaker.getparam(v, :ℱ)
-    f = MatchMaker.getparam(v, :𝓕)
+    t = MatchMaker.getparam(v, LAP_T)
+    s = MatchMaker.getparam(v, LAP_S)
+    F = MatchMaker.getparam(v, LAP_F)
+    f = MatchMaker.getparam(v, LAP_FUN)
     s = s_shift === nothing ? s : s - s_shift
     return unwrap(laplace(wrap(ex), wrap(f), wrap(t), wrap(F), wrap(s);
                           trig_reduce=trig_reduce))
 end
 
-function _build_ruleset(trig_reduce::Bool)
-    lp_fntype = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
-    t = MatchMaker.param(@syms 𝓉::Number)
-    s = MatchMaker.param(@syms 𝓈::Number)
-    F = MatchMaker.param(@syms ℱ::lp_fntype)
-    f = MatchMaker.param(@syms 𝓕::lp_fntype)
+function _build_laplace_ruleset(trig_reduce::Bool)
+    t = MatchMaker.param(LAP_T; type = Number, shape = SU.ShapeVecT())
+    s = MatchMaker.param(LAP_S; type = Number, shape = SU.ShapeVecT())
+    F = MatchMaker.param(LAP_F; type = LAP_FNTYPE, shape = SU.ShapeVecT())
+    f = MatchMaker.param(LAP_FUN; type = LAP_FNTYPE, shape = SU.ShapeVecT())
 
     # pattern variables: `a`/`b` are t-free parameter slots, `c` is a segment capturing the
     # (>= 1) t-free coefficient factors inside `exp`, `g` is the cofactor slot transformed
@@ -101,35 +108,35 @@ function _build_ruleset(trig_reduce::Bool)
     return MatchMaker.RuleSet(MatchMaker.CompiledRule[
     MatchMaker.mmrule(SConst(1) => 1/s),
     MatchMaker.mmrule(t => 1/s^2),
-    MatchMaker.mmrule(t^n => (v -> factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, :𝓈)^(v[n] + 1));
+    MatchMaker.mmrule(t^n => (v -> factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
     # `sqrt` appears as both `Term(sqrt, t)` and `t^(1//2)` in subjects; MatchMaker
     # matches literally where `@rule` unified the two, so both forms are listed
     MatchMaker.mmrule(t^(1//2) => term(sqrt, pi)/(2 * s^(3/2))),
     MatchMaker.mmrule(sqrt(t) => term(sqrt, pi)/(2 * s^(3/2))),
-    MatchMaker.mmrule(t^n => (v -> term(gamma, v[n] + 1) / MatchMaker.getparam(v, :𝓈)^(v[n] + 1));
+    MatchMaker.mmrule(t^n => (v -> term(gamma, v[n] + 1) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_frac_power))),
     # `t^(-m)` is stored as the quotient `1/t^m`; MatchMaker matches literally where
     # `@rule` unified the two, so the fraction-power rule needs this second form
-    MatchMaker.mmrule(1/t^m => (v -> term(gamma, 1 - v[m]) / MatchMaker.getparam(v, :𝓈)^(1 - v[m]));
+    MatchMaker.mmrule(1/t^m => (v -> term(gamma, 1 - v[m]) / MatchMaker.getparam(v, LAP_S)^(1 - v[m]));
                       vars = Dict(m => MatchMaker.slotspec(x -> _is_frac_power(-unwrap_const(x))))),
-    MatchMaker.mmrule(exp(x) => (v -> (k = _lp_coef(v[x], v); 1/(-k + MatchMaker.getparam(v, :𝓈)))),
+    MatchMaker.mmrule(exp(x) => (v -> (k = _lp_coef(v[x], v); 1/(-k + MatchMaker.getparam(v, LAP_S)))),
                       constraints = cons_x),
     MatchMaker.mmrule(exp(u)^n => (v -> _lp_recurse(v, exp(v[n] * v[u]), nothing, trig_reduce)); # exp(u)^n = exp(n*u)
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
-    MatchMaker.mmrule(sin(x) => (v -> (k = _lp_coef(v[x], v); k/(k^2 + MatchMaker.getparam(v, :𝓈)^2))),
+    MatchMaker.mmrule(sin(x) => (v -> (k = _lp_coef(v[x], v); k/(k^2 + MatchMaker.getparam(v, LAP_S)^2))),
                       constraints = cons_x),
-    MatchMaker.mmrule(cos(x) => (v -> (k = _lp_coef(v[x], v); MatchMaker.getparam(v, :𝓈)/(k^2 + MatchMaker.getparam(v, :𝓈)^2))),
+    MatchMaker.mmrule(cos(x) => (v -> (k = _lp_coef(v[x], v); MatchMaker.getparam(v, LAP_S)/(k^2 + MatchMaker.getparam(v, LAP_S)^2))),
                       constraints = cons_x),
-    MatchMaker.mmrule(sinh(x) => (v -> (k = _lp_coef(v[x], v); k/(-k^2 + MatchMaker.getparam(v, :𝓈)^2))),
+    MatchMaker.mmrule(sinh(x) => (v -> (k = _lp_coef(v[x], v); k/(-k^2 + MatchMaker.getparam(v, LAP_S)^2))),
                       constraints = cons_x),
-    MatchMaker.mmrule(cosh(x) => (v -> (k = _lp_coef(v[x], v); MatchMaker.getparam(v, :𝓈)/(-k^2 + MatchMaker.getparam(v, :𝓈)^2))),
+    MatchMaker.mmrule(cosh(x) => (v -> (k = _lp_coef(v[x], v); MatchMaker.getparam(v, LAP_S)/(-k^2 + MatchMaker.getparam(v, LAP_S)^2))),
                       constraints = cons_x),
     MatchMaker.mmrule(t*sin(t) => 2s/(1 + s^2)^2),
-    MatchMaker.mmrule(t*sin(x) => (v -> (k = _lp_coef(v[x], v); 2*k*MatchMaker.getparam(v, :𝓈) / (k^2 + MatchMaker.getparam(v, :𝓈)^2)^2)),
+    MatchMaker.mmrule(t*sin(x) => (v -> (k = _lp_coef(v[x], v); 2*k*MatchMaker.getparam(v, LAP_S) / (k^2 + MatchMaker.getparam(v, LAP_S)^2)^2)),
                       constraints = cons_x),
     MatchMaker.mmrule(t*cos(t) => (s^2 - 1) / (1 + s^2)^2),
-    MatchMaker.mmrule(t*cos(x) => (v -> (k = _lp_coef(v[x], v); (-k^2 + MatchMaker.getparam(v, :𝓈)^2) / (k^2 + MatchMaker.getparam(v, :𝓈)^2)^2)),
+    MatchMaker.mmrule(t*cos(x) => (v -> (k = _lp_coef(v[x], v); (-k^2 + MatchMaker.getparam(v, LAP_S)^2) / (k^2 + MatchMaker.getparam(v, LAP_S)^2)^2)),
                       constraints = cons_x),
     MatchMaker.mmrule(sin(t) - t*cos(t) => 2 / (1 + s^2)^2),
     MatchMaker.mmrule(sin(a*t) - a*t*cos(a*t) => 2*a^3 / (a^2 + s^2)^2,
@@ -153,12 +160,12 @@ function _build_ruleset(trig_reduce::Bool)
                       constraints = cons_ab),
     MatchMaker.mmrule(exp(a*t) * cosh(b*t) => (-a+s) / (-b^2 + (-a+s)^2),
                       constraints = cons_ab),
-    MatchMaker.mmrule(t^n * exp(a*t) => (v -> factorial(unwrap_const(v[n])) / (-v[a] + MatchMaker.getparam(v, :𝓈))^(v[n] + 1));
+    MatchMaker.mmrule(t^n * exp(a*t) => (v -> factorial(unwrap_const(v[n])) / (-v[a] + MatchMaker.getparam(v, LAP_S))^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int)),
                       constraints = cons_a),
     MatchMaker.mmrule(t*exp(a*t) => 1 / (-a + s)^(2),
                       constraints = cons_a),
-    MatchMaker.mmrule(t^n * exp(t) => (v -> factorial(unwrap_const(v[n])) / (MatchMaker.getparam(v, :𝓈) - 1)^(v[n] + 1));
+    MatchMaker.mmrule(t^n * exp(t) => (v -> factorial(unwrap_const(v[n])) / (MatchMaker.getparam(v, LAP_S) - 1)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
     MatchMaker.mmrule(t*exp(t) => 1 / (s - 1)^(2)),
     MatchMaker.mmrule(exp(c*t) * g => (v -> _lp_recurse(v, v[g], v[c], trig_reduce)); # s-shift rule (coefficient has >= 1 factor)
@@ -174,12 +181,12 @@ function _build_ruleset(trig_reduce::Bool)
     MatchMaker.mmrule(t^n * g => (v -> (
         G = _lp_recurse(v, v[g], nothing, trig_reduce);
         nn = unwrap_const(v[n]);
-        sv = MatchMaker.getparam(v, :𝓈);
+        sv = MatchMaker.getparam(v, LAP_S);
         _has_integral(G) ? nothing : unwrap(expand_derivatives((-1)^nn * (Differential(sv)^nn)(G)))
     )); vars = Dict(n => MatchMaker.slotspec(_is_pos_int))),
     MatchMaker.mmrule(t * g => (v -> (
         G = _lp_recurse(v, v[g], nothing, trig_reduce);
-        sv = MatchMaker.getparam(v, :𝓈);
+        sv = MatchMaker.getparam(v, LAP_S);
         _has_integral(G) ? nothing : unwrap(expand_derivatives(-(Differential(sv))(G)))
     ))),
     MatchMaker.mmrule(f(a + t) => exp(a*s)*F(s); # t-shift rule
@@ -194,15 +201,15 @@ global _LAPLACE_RULESET_NOREDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
 global _LAPLACE_RULESET_REDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
 
 function _init_laplace_rulesets()
-    global _LAPLACE_RULESET_NOREDUCE = _build_ruleset(false)
-    global _LAPLACE_RULESET_REDUCE = _build_ruleset(true)
+    global _LAPLACE_RULESET_NOREDUCE = _build_laplace_ruleset(false)
+    global _LAPLACE_RULESET_REDUCE = _build_laplace_ruleset(true)
     return nothing
 end
 
 function transform_rules(f, t, F, s; trig_reduce=false)
     f, t, F, s = value(f), value(t), value(F), value(s)
     params = Dict{Symbol, SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}(
-        :𝓉 => t, :𝓈 => s, :ℱ => F, :𝓕 => f,
+        LAP_T => t, LAP_S => s, LAP_F => F, LAP_FUN => f,
     )
     ruleset = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
     return MatchMaker.RuleWorkspace(ruleset; params)
