@@ -759,6 +759,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 inner = executediff(D, inner_function; simplify, throw_no_derivative)
                 push!(summed_args, f(inner))
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
+            elseif f isa Integral
+                throw(ArgumentError("Cannot differentiate an `Integral` over the non-interval domain `$(f.domain.domain)`; only integrals over intervals have a Leibniz rule."))
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
                 prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
