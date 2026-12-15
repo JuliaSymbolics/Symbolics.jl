@@ -1041,16 +1041,33 @@ end
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]
+    nested = Set{SymbolicT}() # every subexpression of array variable arguments
+    expanded = nothing # array variables whose arguments are already in `nested`
     for s in vs
         SymbolicUtils.iscall(s) || continue
-        for arg in SymbolicUtils.arguments(s)
-            push!(extra, arg)
+        args = SymbolicUtils.arguments(s)
+        # A literal element `arr[1]` of a variable is not an occurrence of the whole of
+        # `arr`; only what `arr` depends on is, such as `t` in `arr(t + 1)[1]`.
+        if is_scalar_indexed(s) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(args, 1))
+            arr = args[1]
+            SymbolicUtils.issym(arr) && continue
+            if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
+                expanded === nothing && (expanded = Set{SymbolicT}())
+                arr in expanded && continue
+                push!(expanded, arr)
+                for arg in SymbolicUtils.arguments(arr)
+                    arg in nested && continue
+                    # Record every subexpression. One recorded earlier is reported as atomic,
+                    # to walk it only once; `arg` itself may be asked about more than once.
+                    record = x -> x !== arg && x in nested || (push!(nested, x); false)
+                    SymbolicUtils.search_variables!(nested, arg; is_atomic = record)
+                end
+                continue
+            end
         end
+        append!(extra, args)
     end
-    for e in extra
-        push!(vs, e)
-    end
-    return vs
+    return union!(vs, extra, nested)
 end
 
 function jacobian(ops, vars; simplify=false, kwargs...)
@@ -1409,6 +1426,17 @@ function _unindexed_arrays(ex, found = Set{SymbolicT}(), is_indexee::Bool = fals
     return found
 end
 
+# For an indexed `x`, `occursin_info(x, ex)` can only throw if it reaches an array
+# expression or the limits of an `Integral`.
+_is_array_or_integral(ex) = SymbolicUtils.is_array_shape(shape(ex)) || iscall(ex) && operation(ex) isa Integral
+
+# `arr[i]` or `arr(t)[i]`, which `occursin_info` never looks inside
+function _is_array_element(ex)
+    is_scalar_indexed(ex) || return false
+    arr = arguments(ex)[1]
+    return issym(arr) || iscall(arr) && issym(operation(arr))
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1438,12 +1466,12 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     expr = value(expr)
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
-    # analysis; throw for those rather than return a silently wrong pattern
-    if any(ui -> ui isa SymbolicT && is_scalar_indexed(ui), u)
-        arrays = _unindexed_arrays(expr)
+    # analysis; `occursin_info` throws for those rather than returning a
+    # silently wrong pattern. Each call walks all of `expr`, so first check once
+    # whether any of them could throw.
+    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
         for ui in u
-            ui isa SymbolicT && is_scalar_indexed(ui) && arguments(ui)[1] in arrays &&
-                error("Differentiation of `$ui` inside lazy array expressions is not supported; scalarize the expression with `Symbolics.scalarize` first")
+            ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
         end
     end
     dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
@@ -1453,6 +1481,13 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
     # transform terms are opaque to the linearity analysis: a variable in one may pair with any other
     transforms = _transform_terms(expr)
     if !isempty(transforms)
+        # `occursin_info` does not look inside a transform term, so reject elements of its arrays here
+        arrays = Set{SymbolicT}()
+        foreach(z -> _unindexed_arrays(z, arrays), transforms)
+        for ui in u
+            ui isa SymbolicT && is_scalar_indexed(ui) && arguments(ui)[1] in arrays &&
+                error("Differentiation of `$ui` inside lazy array expressions is not supported; scalarize the expression with `Symbolics.scalarize` first")
+        end
         fourier_vars = findall(ui -> any(z -> _transform_depends_on(z, ui), transforms), u)
         occurring = union(findall(jacobian_sparsity([expr], u)[1, :]), fourier_vars)
         I, J = vec([i for i in fourier_vars, j in occurring]), vec([j for i in fourier_vars, j in occurring])
