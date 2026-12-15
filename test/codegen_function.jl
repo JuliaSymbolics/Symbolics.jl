@@ -651,7 +651,8 @@ end
     end
 
     @testset "fallback for other arrays and element types" begin
-        a, b = [1.0 2.0; 3.0 4.0] ./ 3, [5.0 6.0; 7.0 8.0] ./ 7
+        # exact in binary: `x * y` can round differently here and in the generated function
+        a, b = [1.0 2.0; 3.0 4.0] ./ 4, [5.0 6.0; 7.0 8.0] ./ 8
         for f! in matmul_functions((2, 2), (2, 2))
             for (out, x, y) in (
                     (zeros(BigFloat, 2, 2), big.(a), big.(b)),
