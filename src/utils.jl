@@ -108,7 +108,10 @@ function get_variables!(buffer, e; kw...)
 end
 
 function _get_is_atomic(varlist, prev_atomic)
-    let vars = Set(varlist), prev_atomic = prev_atomic
+    # A `Set` is used as is: copying it on every call is quadratic for callers that search
+    # many expressions against the same large set. Other collections are converted, since
+    # their `in` may differ from a `Set`'s (e.g. `Base.IdSet`).
+    return let vars = varlist isa Set ? varlist : Set(varlist), prev_atomic = prev_atomic
         function _is_atomic(ex)
             prev_atomic(ex) && ex in vars
         end
