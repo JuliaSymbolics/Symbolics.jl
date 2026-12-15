@@ -290,6 +290,8 @@ end
     IN = Integral(t in Symbolics.DomainSets.ℕ)(a * t)
     @test Matrix(Symbolics.jacobian_sparsity([IN], [a])) == Bool[1;;]
     @test Matrix(Symbolics.hessian_sparsity(IN + A[1]^2, [A[1]])) == Bool[1;;]
+    # on its own, so that the check reaches the integral whatever order a sum is walked in
+    @test !any(Symbolics.hessian_sparsity(IN, [A[1]]))
 end
 
 @testset "transform terms in integral bounds" begin
