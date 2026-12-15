@@ -110,10 +110,13 @@ end
 
 @testset "constants are exact" begin
     # integer coefficients that would wrap in Int arithmetic
-    m = big(2)^62
-    F = fourier(exp(-(2^62) * t^2), t => w)
+    m = big(typemax(Int))
+    F = fourier(exp(-typemax(Int) * t^2), t => w)
     Fn = numeric(F, w, Dict())
     @test Fn(1.0) ≈ sqrt(π / Float64(m)) * exp(-1 / (4 * Float64(m)))
+    # a constant times a table's n! must not wrap either
+    F = fourier(4 * t^20 * exp(-t) * heaviside(t), t => w)
+    @test numeric(F, w, Dict())(0.0) ≈ 4 * factorial(big(20))
     @test isequal(fourier(rect(t), t => w), Complex{Num}(sinc(w / (2 * Num(π)))))
     @test isequal(fourier(rect(t), t => w; convention = :ordinary), Complex{Num}(sinc(w)))
 end
