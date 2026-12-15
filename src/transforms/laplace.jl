@@ -131,7 +131,7 @@ function _exactly(f, xs...)
 end
 # a constant factor times a transform
 _times(::LaplaceOperator, c, F) = _exactly(*, c, F)
-_times(::FourierOperator, c, F) = c * F
+_times(::FourierOperator, c, F) = Complex{Num}(_exactly(*, c, real(F)), _exactly(*, c, imag(F)))
 
 # linearity: sums, and factors free of the integration variable; `_rules` does the rest.
 # `facts` are the expressions assumed positive, which only the Fourier rules use.
