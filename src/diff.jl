@@ -1399,13 +1399,15 @@ end
 
 # The transform terms in `ex`, including those in the bounds of an integral, which `query`
 # and `search_variables` do not visit.
-function _transform_terms(ex, found = SymbolicT[])
+function _transform_terms(ex, found = SymbolicT[], seen = Base.IdSet{SymbolicT}())
     ex isa SymbolicT && iscall(ex) || return found
+    ex in seen && return found
+    push!(seen, ex)
     is_transform_term(ex) && return push!(found, ex)
     op = operation(ex)
     op isa Integral && op.domain.domain isa AbstractInterval &&
-        foreach(b -> _transform_terms(unwrap(b), found), IntervalSets.endpoints(op.domain.domain))
-    foreach(a -> _transform_terms(a, found), arguments(ex))
+        foreach(b -> _transform_terms(unwrap(b), found, seen), IntervalSets.endpoints(op.domain.domain))
+    foreach(a -> _transform_terms(a, found, seen), arguments(ex))
     return found
 end
 
