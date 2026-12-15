@@ -170,3 +170,34 @@ for n in (4, 8, 16, 32)
     eqs      = _random_ifelse_linear_system(Xoshiro(42), _le_coeffs, unknowns, 2)
     SUITE_LE["ifelse/matrix/n=$n"] = @benchmarkable linear_expansion($eqs, $unknowns)
 end
+
+# ── laplace transform ─────────────────────────────────────────────────────────
+# Exercises the MatchMaker rule machinery: repeated `laplace` calls reuse one
+# globally compiled rule set, so per-call cost is workspace construction plus
+# rule matching/rewriting. Covers direct table hits, the recursive s-shift and
+# frequency-differentiation rules, and linearity over multi-term sums.
+
+using Symbolics: laplace
+
+@variables lt ls
+@syms lf(lt)::Real lF(ls)::Real
+
+const SUITE_LAPLACE = SUITE["laplace"] = BenchmarkGroup()
+
+# direct rule hits — trig/exp/power table entries
+SUITE_LAPLACE["table/exp"]  = @benchmarkable laplace(exp(4lt) + 5, lf, lt, lF, ls)
+SUITE_LAPLACE["table/trig"] = @benchmarkable laplace(cos(2lt) + 7sin(2lt), lf, lt, lF, ls)
+SUITE_LAPLACE["table/power"] = @benchmarkable laplace(10 + 5lt + lt^2 - 4lt^3, lf, lt, lF, ls)
+SUITE_LAPLACE["table/t_times_trig"] = @benchmarkable laplace(lt*sin(lt), lf, lt, lF, ls)
+
+# recursive rules: the s-shift rule re-enters laplace with a shifted frequency
+# variable, and the frequency-differentiation rule transforms the cofactor and
+# differentiates the result — both stress repeated workspace/rule reuse
+SUITE_LAPLACE["recursion/s_shift"] = @benchmarkable laplace(exp(-2lt)*cos(3lt) + 5exp(-2lt)*sin(3lt), lf, lt, lF, ls)
+SUITE_LAPLACE["recursion/freq_diff"] = @benchmarkable laplace(lt^2 * lf(lt), lf, lt, lF, ls)
+SUITE_LAPLACE["recursion/nested"] = @benchmarkable laplace(exp(3lt)*(lt^2 + 4lt + 2), lf, lt, lF, ls)
+
+# linearity over a large sum: the transform is applied term by term, so the
+# per-term rule dispatch dominates
+laplace_sum = sum(rand(Xoshiro(42), [sin, cos, exp])(k*lt) for k in 1:10)
+SUITE_LAPLACE["linearity/sum10"] = @benchmarkable laplace($laplace_sum, lf, lt, lF, ls)
