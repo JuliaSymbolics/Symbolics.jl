@@ -44,31 +44,18 @@ _coef_of_t(expr, var) = simplify(unwrap(expr) / unwrap(var))
 
 # from https://tutorial.math.lamar.edu/Classes/DE/Laplace_Table.aspx
 #
-# The rule set is compiled once globally (per `trig_reduce` flag) with every
-# problem-specific value — `t`, `s`, `f`, `F` — as a `param` marker resolved
-# from the workspace's live params table at match time, instead of being baked
-# into the patterns at every `laplace` call. Slot predicates that depend on
-# `t` cannot see the params table (predicates are `f(e) -> Bool`), so the
-# t-freeness checks are expressed as `Constraint`s, which do receive live
-# param values, and the callable right-hand sides read `t`/`s`/`f`/`F` through
-# `getparam`.
+# The rule set is compiled once at module load time with every problem-specific
+# value — `t`, `s`, `f`, `F` — as a `param` marker resolved from the workspace's
+# live params table at match time, instead of being baked into the patterns at
+# every `laplace` call. Slot predicates that depend on `t` cannot see the params
+# table (predicates are `f(e) -> Bool`), so the t-freeness checks are expressed
+# as `Constraint`s, which do receive live param values, and the callable
+# right-hand sides read `t`/`s`/`f`/`F` through `getparam`.
 #
-# Param syms: the names are the params-table keys; the values are supplied
-# per workspace, so the syms themselves never appear in subjects.
-const _LP_T = SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓉; type = Number)
-const _LP_S = SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓈; type = Number)
-const _LP_FnType = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
-const _LP_F = SymbolicUtils.Sym{SymbolicUtils.SymReal}(:ℱ; type = _LP_FnType)
-const _LP_Fun = SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓕; type = _LP_FnType)
-const _lp_t = MatchMaker.param(_LP_T)
-const _lp_s = MatchMaker.param(_LP_S)
-const _lp_F = MatchMaker.param(_LP_F)
-const _lp_f = MatchMaker.param(_LP_Fun)
-
-# slots/segments are module-level so the compiled rule set can be built once;
-# they are pattern variables, not subject symbols.
-MatchMaker.@slots _lp_a _lp_b _lp_g _lp_n _lp_m _lp_u _lp_x
-MatchMaker.@segments _lp_c
+# Param syms: the names (`:𝓉`/`:𝓈`/`:ℱ`/`:𝓕`) are the params-table keys; the
+# values are supplied per workspace, so the syms themselves never appear in
+# subjects. The param terms and slots/segments are declared inside
+# `_build_ruleset` since nothing outside it references them.
 
 # t-freeness of a candidate as a constraint over the live `:𝓉` param —
 # `(vals) -> Bool` with `vals[1]` the bound slot value and `vals[2]` the t value.
@@ -100,10 +87,19 @@ function _lp_recurse(v, ex, s_shift, trig_reduce)
                           trig_reduce=trig_reduce))
 end
 
-function _laplace_ruleset(trig_reduce::Bool)
-    a, b, g, n, m, u, x = _lp_a, _lp_b, _lp_g, _lp_n, _lp_m, _lp_u, _lp_x
-    c = _lp_c
-    t, s, F, f = _lp_t, _lp_s, _lp_F, _lp_f
+function _build_ruleset(trig_reduce::Bool)
+    lp_fntype = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
+    t = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓉; type = Number))
+    s = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓈; type = Number))
+    F = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:ℱ; type = lp_fntype))
+    f = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓕; type = lp_fntype))
+
+    # pattern variables: `a`/`b` are t-free parameter slots, `c` is a segment capturing the
+    # (>= 1) t-free coefficient factors inside `exp`, `g` is the cofactor slot transformed
+    # recursively by the s-shift and frequency-differentiation rules, and `n`/`u`/`x` are
+    # plain slots. `v[x]` etc. read bound values inside callable right-hand sides.
+    MatchMaker.@slots a b g n m u x
+    MatchMaker.@segments c
 
     # constraints pairing a slot with the live `param(t)` value
     free_t_a = MatchMaker.Constraint(_lp_free_of_t, [a, t])
@@ -205,22 +201,18 @@ function _laplace_ruleset(trig_reduce::Bool)
 ])
 end
 
-# rule sets keyed by the `trig_reduce` flag — the only compile-time input
-const _LAPLACE_RULESETS = Dict{Bool, MatchMaker.RuleSet}()
-const _LAPLACE_RULESETS_LOCK = ReentrantLock()
-
-function _laplace_ruleset_cached(trig_reduce::Bool)
-    return lock(_LAPLACE_RULESETS_LOCK) do
-        get!(() -> _laplace_ruleset(trig_reduce), _LAPLACE_RULESETS, trig_reduce)
-    end
-end
+# the rule sets are compiled once at module load — `trig_reduce` is the only
+# compile-time input, so there are exactly two
+const _LAPLACE_RULESET_NOREDUCE = _build_ruleset(false)
+const _LAPLACE_RULESET_REDUCE = _build_ruleset(true)
 
 function transform_rules(f, t, F, s; trig_reduce=false)
     f, t, F, s = value(f), value(t), value(F), value(s)
     params = Dict{Symbol, SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}(
         :𝓉 => t, :𝓈 => s, :ℱ => F, :𝓕 => f,
     )
-    return MatchMaker.RuleWorkspace(_laplace_ruleset_cached(trig_reduce); params)
+    ruleset = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+    return MatchMaker.RuleWorkspace(ruleset; params)
 end
 
 """
