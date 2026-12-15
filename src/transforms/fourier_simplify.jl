@@ -52,10 +52,11 @@ function _sinc_of(ex, t, facts)
     (_nonzero(px[1], facts) && _nonzero(pd[1], facts)) || return nothing
     k = px[1] / pd[1]
     _iszero(unwrap(px[2] - k * pd[2])) || return nothing
-    k = Num(_mapconsts(v -> _narrow(v, _hasbigfloat(ex)), k))
-    _nonfinite(k) && return nothing
     c = prod(Num, (factors[j] for j in eachindex(factors) if j != only(i)); init = Num(1))
-    return c * k * sinc(Num(x) / Num(π))
+    # the product is formed from widened constants, so that it cannot wrap or overflow
+    ck = Num(_mapconsts(v -> _narrow(v, _hasbigfloat(ex)), Num(_mapconsts(_widen, c)) * k))
+    _nonfinite(ck) && return nothing
+    return ck * sinc(Num(x) / Num(π))
 end
 
 function _recognise(ex, t, facts)
@@ -92,7 +93,8 @@ function _fourier_simplify(ex::SymbolicT, t, facts)::SymbolicT
         _has_convolution(closed) || return closed
     end
     all(i -> newargs[i] === args[i], eachindex(args)) || (ex = maketerm(SymbolicT, f, newargs, metadata(ex)))
-    f isa Convolution && return ex
+    # rebuilding can collapse to a constant, as when two equal signals cancel
+    (f isa Convolution || !iscall(ex)) && return ex
     return something(unwrap(_recognise(ex, t, facts)), ex)
 end
 

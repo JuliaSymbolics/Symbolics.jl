@@ -74,6 +74,15 @@ end
     @test fourier_simplify(1, t) === 1
 end
 
+@testset "cancelling terms and large coefficients" begin
+    @test isequal(fourier_simplify(max(1 - abs(t), 0) - tri(t), t), Num(0))
+    # the coefficient of sinc is exact, or the quotient is left alone
+    m = typemax(Int)
+    @test isequal(fourier_simplify(m * sin(2t) / t, t), 2big(m) * sinc(2t / Num(π)))
+    ex = 1.0e200 * sin(1.0e200 * t) / t
+    @test fourier_simplify(ex, t) === ex
+end
+
 @testset "convolution terms" begin
     @test isequal(fourier_simplify(C((1 + sign(t)) / 2, heaviside(t)), t), t * heaviside(t))
     @test isequal(fourier_simplify(C(rect(t), rect(t)) + C(dirac(t - 1), f(t)), t), tri(t) + f(t - 1))
