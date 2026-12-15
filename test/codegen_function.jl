@@ -687,6 +687,17 @@ end
         end
     end
 
+    # `mul!` has no `zero` for these, where the copy works
+    @testset "union element type" begin
+        T = Union{Float64, ComplexF32}
+        for sizeB in ((4,), (4, 4)), f! in matmul_functions((4, 4), sizeB)
+            a, b = fill!(Matrix{T}(undef, 4, 4), 1.0), fill!(Array{T}(undef, sizeB), 1.0)
+            out = similar(b)
+            f!(out, a, b)
+            @test out == fill(4.0, sizeB)
+        end
+    end
+
     @testset "differently shaped output" begin
         f!, g! = matmul_functions((2, 2), (2, 2))
         a, b = rand(2, 2), rand(2, 2)
@@ -785,5 +796,25 @@ end
         product = Expr(:(=), :t, Expr(:call, *, :a, :b))
         reused = Expr(:block, product, Expr(:call, copy!, :out, :t), :t)
         @test Symbolics.use_mul_into!(copy(reused), copy!) == reused
+    end
+
+    # a splat is one `Expr` argument but any number of factors
+    @testset "splatted operand" begin
+        @variables A[1:2, 1:2] B[1:2, 1:2] Bs
+        states = SymbolicUtils.Code.LazyState()
+        states.rewrites[unwrap(B)] = Expr(:..., :Bs)
+        f! = build_function(A * B, A, Bs; states, expression = Val(false))[2]
+        a, b = [1.0 2.0; 3.0 4.0] ./ 4, [5.0 6.0; 7.0 8.0] ./ 8
+        out = zeros(2, 2)
+        f!(out, a, (b, a))
+        @test out == a * b * a
+
+        product = Expr(:call, *, :a, Expr(:..., :bs))
+        for code in (
+                Expr(:call, copy!, :out, product),
+                Expr(:block, Expr(:(=), :t, product), Expr(:call, copy!, :out, :t), :out),
+            )
+            @test Symbolics.use_mul_into!(copy(code), copy!) == code
+        end
     end
 end

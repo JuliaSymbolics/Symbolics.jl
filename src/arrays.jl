@@ -296,7 +296,8 @@ computed directly into `out` with `mul!`.
 function mul_into!(
         copyfn::F, out::DenseOrView{T, N}, A::DenseOrView{T, 2}, B::DenseOrView{T, N}
     ) where {F, T <: BlasEltype, N}
-    if size(A, 2) == size(B, 1) && size(out) == (size(A, 1), Base.tail(size(B))...) &&
+    if isconcretetype(T) && # `T` can be a union of the BLAS types
+            size(A, 2) == size(B, 1) && size(out) == (size(A, 1), Base.tail(size(B))...) &&
             !Base.has_offset_axes(out, A, B) &&
             _is_column_major(out) && _is_column_major(A) && _is_column_major(B) &&
             !_shares_memory(out, A) && !_shares_memory(out, B)
@@ -306,7 +307,9 @@ function mul_into!(
 end
 mul_into!(copyfn::F, out, A, B) where {F} = copyfn(out, A * B)
 
-_is_binary_call(ex, f) = Meta.isexpr(ex, :call, 3) && ex.args[1] === f
+# a splatted argument stands for any number of operands
+_is_binary_call(ex, f) = Meta.isexpr(ex, :call, 3) && ex.args[1] === f &&
+    !any(arg -> Meta.isexpr(arg, :...), ex.args)
 
 # `name = value`, with or without `local`
 function _assignment(ex)
