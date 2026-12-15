@@ -312,8 +312,10 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
     if op isa Integral
         # check if x occurs in limits
         domain = op.domain
-        lower, upper = unwrap.(IntervalSets.endpoints(domain.domain))
-        (occursin_info(x, lower) || occursin_info(x, upper)) && return true
+        if domain.domain isa AbstractInterval
+            lower, upper = unwrap.(IntervalSets.endpoints(domain.domain))
+            (occursin_info(x, lower) || occursin_info(x, upper)) && return true
+        end
 
         # check if x is shadowed by integration variable in integrand
         isequal(domain.variables, x) && return false
