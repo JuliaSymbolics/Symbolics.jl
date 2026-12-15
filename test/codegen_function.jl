@@ -630,6 +630,26 @@ end
         end
     end
 
+    # `mul!` rejects `out === a` even when empty, on Julia 1.10 and 1.11
+    @testset "empty output that is also an input" begin
+        for f! in matmul_functions((4, 4), (4, 4))
+            a = zeros(0, 4)
+            @test f!(a, a, ones(4, 4)) === a
+            b = zeros(4, 0)
+            @test f!(b, ones(4, 4), b) === b
+        end
+    end
+
+    # `build_function` uses `copy!`, which needs matching axes
+    @testset "offset-indexed output view" begin
+        _, g! = matmul_functions((4, 4), (4, 4))
+        a = rand(4, 4)
+        offset = Base.IdentityUnitRange(2:5)
+        buffer = zeros(5, 5)
+        g!(view(buffer, offset, offset), a, a)
+        @test buffer[2:5, 2:5] == a * a
+    end
+
     @testset "fallback for other arrays and element types" begin
         a, b = [1.0 2.0; 3.0 4.0] ./ 3, [5.0 6.0; 7.0 8.0] ./ 7
         for f! in matmul_functions((2, 2), (2, 2))

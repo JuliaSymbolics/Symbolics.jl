@@ -282,6 +282,7 @@ end
 # Compares the parents' whole address ranges: `Base.mightalias` misses distinct arrays
 # made by `unsafe_wrap` over the same memory.
 function _shares_memory(x, y)
+    x === y && return true  # `mul!` rejects this even when empty, with no addresses to overlap
     px, py = parent(x), parent(y)
     return pointer(px) < pointer(py) + sizeof(py) && pointer(py) < pointer(px) + sizeof(px)
 end
@@ -296,6 +297,7 @@ function mul_into!(
         copyfn::F, out::DenseOrView{T, N}, A::DenseOrView{T, 2}, B::DenseOrView{T, N}
     ) where {F, T <: BlasEltype, N}
     if size(A, 2) == size(B, 1) && size(out) == (size(A, 1), Base.tail(size(B))...) &&
+            !Base.has_offset_axes(out, A, B) &&
             _is_column_major(out) && _is_column_major(A) && _is_column_major(B) &&
             !_shares_memory(out, A) && !_shares_memory(out, B)
         return mul!(out, A, B)
