@@ -134,7 +134,8 @@ _times(::LaplaceOperator, c, F) = _exactly(*, c, F)
 _times(::FourierOperator, c, F) = Complex{Num}(_exactly(*, c, real(F)), _exactly(*, c, imag(F)))
 
 # linearity: sums, and factors free of the integration variable; `_rules` does the rest.
-# `facts` are the expressions assumed positive, which only the Fourier rules use.
+# `facts` are the expressions assumed positive, which only the table of pairs and the Fourier
+# rules use.
 function _transform(op::TransformOperator, g::SymbolicT, facts = ())
     x = op.var
     _iszero(g) && return zero(_transform_type(op))
@@ -155,8 +156,9 @@ end
 
 # h(c x + d) ↔ e^{κkd/c} H(k/c) / |c|, for a symbolic function `h` of one argument depending
 # on `x`, with `c` a finite nonzero real number, or for the Fourier transform a symbol whose
-# sign `facts` prove, and `d` real; `_shift_multiplier` lowers e^{κkd/c}. One-sided, the
-# forward rule needs c > 0 and d = 0, and the inverse rule c > 0.
+# sign `facts` prove (also for a Laplace entry of the table of pairs), and `d` real; `lower`
+# gives e^{κkd/c}. One-sided, the forward rule needs c > 0 and d = 0, and the inverse rule
+# c > 0.
 function _transform_affine(op::TransformOperator, g::SymbolicT, facts = ())
     args = arguments(g)
     i = findall(a -> _depends_on(a, op.var), args)
@@ -190,8 +192,9 @@ function _scaled_shift(op::TransformOperator, g::SymbolicT, u::SymbolicT, base, 
         scale = narrow(abs(ic))
         isfinite(scale) || return nothing
     else
-        op isa FourierOperator || return nothing
+        (op isa FourierOperator || lower === _pair_multiplier) || return nothing
         sgn = _positive(c, facts) ? 1 : _positive(-c, facts) ? -1 : return nothing
+        _onesided(op) && !(sgn > 0 && _iszero(d)) && return nothing
         ic = 1 / Num(c)
         scale = Num(_mapconsts(narrow, sgn * ic))
         _nonfinite(scale) && return nothing
@@ -211,25 +214,29 @@ function _shift_multiplier(op::LaplaceOperator, _, dc, narrow)
     kdc = _mapconsts(narrow, _kernel_sign(op) * Num(_mapconsts(_widen, op.point)) * dc)
     return _nonfinite(kdc) ? nothing : _exp(Num(kdc))
 end
+# the table's Laplace entries take the same multiplier
+_pair_multiplier(op::LaplaceOperator, u, dc, narrow) = _shift_multiplier(op, u, dc, narrow)
 
-function _rules(op::LaplaceOperator, g::SymbolicT, _)::Num
+function _rules(op::LaplaceOperator, g::SymbolicT, facts)::Num
     x = op.var
     if isdiv(g)
         # split here, so that the tables only see terms without constant factors: the linearity
         # of `inverse_laplace` keeps only the first constant factor of a term
         num, den = arguments(g)
-        isadd(num) && return sum(a -> _transform(op, unwrap(Num(a) / Num(den))), arguments(num))
+        isadd(num) && return sum(a -> _transform(op, unwrap(Num(a) / Num(den)), facts), arguments(num))
         if ismul(num)
             coeff = filter(a -> !_depends_on(a, x), arguments(num))
             rest = prod(Num, filter(a -> _depends_on(a, x), arguments(num)); init = Num(1))
-            isempty(coeff) || return _times(op, prod(Num, coeff), _transform(op, unwrap(rest / Num(den))))
+            isempty(coeff) || return _times(op, prod(Num, coeff), _transform(op, unwrap(rest / Num(den)), facts))
         end
     end
-    return _laplace_rules(op, g)
+    return _laplace_rules(op, g, facts)
 end
 
-function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
+function _laplace_rules(op::LaplaceTransform, g::SymbolicT, facts)::Num
     t, s = op.var, op.point
+    pair = _transform_pair(op, g, facts)
+    pair === nothing || return pair
     # e^{at + b} g(t) ↔ e^b G(s - a)
     numer, denom = isdiv(g) ? arguments(g) : (g, 1)
     factors = ismul(numer) ? arguments(numer) : (numer,)
@@ -237,7 +244,7 @@ function _laplace_rules(op::LaplaceTransform, g::SymbolicT)::Num
     if i !== nothing
         a, b = _affine_parts(only(arguments(factors[i])), t)
         rest = prod(Num, (factors[j] for j in eachindex(factors) if j != i); init = Num(1)) / Num(denom)
-        return _exp(b) * _transform(_at(op, _exactly(-, s, a)), unwrap(rest))
+        return _exp(b) * _transform(_at(op, _exactly(-, s, a)), unwrap(rest), facts)
     end
     iscall(g) && operation(g) isa SymbolicT && return _transform_affine(op, g)
     (op.twosided || _has_opaque_call(g)) && return _transform_term(op, g)
@@ -253,7 +260,7 @@ end
 # never applied: the rules for the transformed function only fire on `f(t)` itself
 const _TABLE_F = SymbolicUtils.Sym{VartypeT}(:_laplace_table_f; type = SymbolicUtils.FnType{Tuple{Real}, Real, Nothing})
 
-function _laplace_rules(op::InverseLaplaceTransform, G::SymbolicT)::Num
+function _laplace_rules(op::InverseLaplaceTransform, G::SymbolicT, _)::Num
     s, t = op.var, op.point
     iscall(G) && operation(G) isa SymbolicT && return _transform_affine(op, G)
     (op.twosided || _has_opaque_call(G)) && return _transform_term(op, G)
@@ -293,18 +300,23 @@ end
 const _WRONG_INVERSE_RULE = "sin(~b + processed_sqrt(~a) * t)"
 
 """
-    laplace(ex, t => s; twosided = false)
+    laplace(ex, t => s; twosided = false, assume = [])
 
 The Laplace transform of `ex` with respect to `t`, as a function of `s`:
-`expand_transforms(LaplaceTransform(t => s; twosided)(ex))`. The result is a `Num` (a
+`expand_transforms(LaplaceTransform(t => s; twosided)(ex); assume)`. The result is a `Num` (a
 `Complex{Num}` for a complex `ex`) in which any part no rule applies to stays an unevaluated
 [`LaplaceTransform`](@ref) term. An array is transformed elementwise.
 
 The rules are linearity; constants; the frequency shift ``e^{at} f(t) ↔ F(s - a)``; for a
 symbolic function, scaling ``f(ct) ↔ F(s/c)/c`` with `c` a positive number and, two-sided only,
 time shift and reversal, ``f(ct + d) ↔ e^{sd/c} F(s/c)/|c|``; and, one-sided, the
-elementary-function table of `laplace(expr, f, t, F, s)`. The two-sided transform has no
-table, since elementary functions such as ``1`` or ``e^{at}`` have no two-sided transform.
+elementary-function table of `laplace(expr, f, t, F, s)`.
+
+Both also use the table of pairs shared with [`fourier`](@ref), listed in the manual, with
+`assume` as for [`expand_transforms`](@ref). Two-sided these are `rect`, `tri`, the Gaussian,
+`exp(-a * abs(t))` and `t^n * exp(-a * t) * heaviside(t)`; one-sided the last two. As for the
+other rules, a symbolic result holds in its region of convergence; at a number outside it, a
+term of the table stays unevaluated.
 
 # Examples
 
@@ -323,9 +335,9 @@ julia> laplace(f(t - 1), t => s; twosided = true)
 exp(-s)*LaplaceTransform(t => s; twosided = true)(f(t))
 ```
 """
-function laplace(ex, p::Pair; twosided = false)
-    ex isa AbstractArray && return map(x -> laplace(x, p; twosided), ex)
-    return expand_transforms(LaplaceTransform(p; twosided)(_transform_input(ex)))
+function laplace(ex, p::Pair; twosided = false, assume = [])
+    ex isa AbstractArray && return map(x -> laplace(x, p; twosided, assume), ex)
+    return expand_transforms(LaplaceTransform(p; twosided)(_transform_input(ex)); assume)
 end
 
 """

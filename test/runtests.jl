@@ -96,6 +96,7 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Fourier simplification test" begin include("fourier_simplify.jl") end
         @safetestset "Signal functions Test" begin include("signal_functions.jl") end
         @safetestset "Laplace transform operator test" begin include("laplace_operators.jl") end
+        @safetestset "Laplace pairs test" begin include("laplace_pairs.jl") end
         @safetestset "Partial Fraction Decomposition Test" begin include("partialfractions.jl") end
     end
 end

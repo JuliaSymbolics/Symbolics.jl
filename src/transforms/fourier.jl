@@ -170,7 +170,7 @@ function _rules(op::FourierOperator, g::SymbolicT, facts)
         return _times(op, _convolution_factor(op), FG)
     end
     iscall(g) && operation(g) isa SymbolicT && return _transform_affine(op, g, facts)
-    return _transform_pair(op, g, facts)
+    return something(_transform_pair(op, g, facts), _transform_term(op, g))
 end
 
 # Numeric constants are widened to `BigInt` and `BigFloat` while the shift rule computes, so
@@ -242,7 +242,7 @@ function _expand_transforms(ex::SymbolicT, facts)::SymbolicT
     f = operation(ex)
     args = arguments(ex)
     f isa FourierOperator && return ex
-    f isa LaplaceOperator && return unwrap(_transform(f, _expand_transforms(only(args), facts)))
+    f isa LaplaceOperator && return unwrap(_transform(f, _expand_transforms(only(args), facts), facts))
     if (f === real || f === imag) && is_fourier_term(only(args))
         z = only(args)
         return unwrap(f(_transform(operation(z), _expand_transforms(only(arguments(z)), facts), facts)))
@@ -275,6 +275,9 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
     frequency too;
   - the convolution theorem, for a [`Symbolics.Convolution`](@ref) term in the integration
     variable, whose own closed forms (see [`convolve`](@ref)) are applied first.
+
+`LaplaceTransform` and `InverseLaplaceTransform` terms follow the rules described under
+[`laplace`](@ref) and [`inverse_laplace`](@ref).
 
 A pair is used only when its condition, such as `a > 0`, is proven: `a` is a positive
 number or `π`, or `assume` contains `a > 0` (or `a > c` for a number `c >= 0`), or `a` is a

@@ -25,6 +25,29 @@ computes; `twosided = true` selects ``∫_{-∞}^{∞} f(t) e^{-st} dt``, which 
 Fourier transform. The one-sided rules include the elementary-function tables of `laplace` and
 `inverse_laplace`; the inverse uses partial fractions, which need `using Nemo`.
 
+## Laplace transform pairs
+
+The forward transforms share the [table of Fourier pairs](@ref "Transform pairs"), written in
+``s``; the Fourier transform is ``s = iω``. Shifts and scalings apply as they do there.
+
+| ``f(t)`` | ``F(s)`` | Region of convergence | Condition | One-sided |
+|:---------|:---------|:----------------------|:----------|:----------|
+| `rect(t / T)` | ``\sinh(sT/2) / (s/2)`` | all ``s`` | ``T > 0`` | no |
+| `tri(t / T)` | ``T (\sinh(sT/2) / (sT/2))^2`` | all ``s`` | ``T > 0`` | no |
+| `exp(-a * t^2)` | ``\sqrt{π / a}\, e^{s^2 / 4a}`` | all ``s`` | ``a > 0`` | no |
+| `exp(-a * abs(t))` | ``1 / (a + s) + 1 / (a - s)`` | ``-a < s < a`` | ``a > 0`` | ``1 / (a + s)``, any real ``a`` |
+| `t^n * exp(-a * t) * heaviside(t)` | ``n! / (s + a)^{n+1}`` | ``s > -a`` | real ``a`` | the same |
+
+`sinc`, `sinc^2` and `1 / (a^2 + t^2)` have Fourier pairs only, since their two-sided Laplace
+integrals converge nowhere off the imaginary axis. The inverse transform does not use the table.
+
+```julia
+using Symbolics: heaviside
+@variables t s a
+laplace(exp(-a * abs(t)), t => s; twosided = true, assume = [a > 0])  # 1/(a + s) + 1/(a - s)
+laplace(exp(-a * abs(t)), t => s; twosided = true)                    # stays unevaluated
+```
+
 ```@docs
 LaplaceTransform
 Symbolics.InverseLaplaceTransform
