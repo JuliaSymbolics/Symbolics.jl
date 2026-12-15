@@ -43,19 +43,6 @@ end
 _coef_of_t(expr, var) = simplify(unwrap(expr) / unwrap(var))
 
 # from https://tutorial.math.lamar.edu/Classes/DE/Laplace_Table.aspx
-#
-# The rule set is compiled once in `__init__` with every problem-specific
-# value — `t`, `s`, `f`, `F` — as a `param` marker resolved from the workspace's
-# live params table at match time, instead of being baked into the patterns at
-# every `laplace` call. Slot predicates that depend on `t` cannot see the params
-# table (predicates are `f(e) -> Bool`), so the t-freeness checks are expressed
-# as `Constraint`s, which do receive live param values, and the callable
-# right-hand sides read `t`/`s`/`f`/`F` through `getparam`.
-#
-# Param syms: the names (`:𝓉`/`:𝓈`/`:ℱ`/`:𝓕`) are the params-table keys; the
-# values are supplied per workspace, so the syms themselves never appear in
-# subjects. The param terms and slots/segments are declared inside
-# `_build_ruleset` since nothing outside it references them.
 
 # t-freeness of a candidate as a constraint over the live `:𝓉` param —
 # `(vals) -> Bool` with `vals[1]` the bound slot value and `vals[2]` the t value.
@@ -89,10 +76,10 @@ end
 
 function _build_ruleset(trig_reduce::Bool)
     lp_fntype = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
-    t = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓉; type = Number))
-    s = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓈; type = Number))
-    F = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:ℱ; type = lp_fntype))
-    f = MatchMaker.param(SymbolicUtils.Sym{SymbolicUtils.SymReal}(:𝓕; type = lp_fntype))
+    t = MatchMaker.param(@syms 𝓉::Number)
+    s = MatchMaker.param(@syms 𝓈::Number)
+    F = MatchMaker.param(@syms ℱ::lp_fntype)
+    f = MatchMaker.param(@syms 𝓕::lp_fntype)
 
     # pattern variables: `a`/`b` are t-free parameter slots, `c` is a segment capturing the
     # (>= 1) t-free coefficient factors inside `exp`, `g` is the cofactor slot transformed
@@ -201,11 +188,8 @@ function _build_ruleset(trig_reduce::Bool)
 ], MatchMaker.DiscrimNet)
 end
 
-# The rule sets are typed globals populated in `__init__` rather than
-# module-load-time consts: a `RuleSet` embeds symbolic expressions, and
-# hashconsed symbolics baked into the precompilation image don't survive
-# serialization. `trig_reduce` is the only compile-time input, so there
-# are exactly two.
+# The rule sets are typed globals populated in `__init__` since hashconsing
+# doesn't survive deserialization from a precompiled image.
 global _LAPLACE_RULESET_NOREDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
 global _LAPLACE_RULESET_REDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
 
