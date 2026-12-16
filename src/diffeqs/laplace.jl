@@ -51,8 +51,8 @@ const LAP_F = :ℱ
 const LAP_FUN = :𝓕
 const LAP_FNTYPE = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
 
-# constraint-shaped `(vals) -> Bool` wrapper pairing a bound slot with the live `LAP_T` value
-_lp_free_of_t(vals) = _is_free_of(vals[1], vals[2])
+# constraint-shaped `(vals) -> Bool` wrapper pairing a bound slot with a live param
+_lp_free_of(vals) = _is_free_of(vals[1], vals[2])
 
 # `_coef_of_t` with t read from the live params table of the match view
 _lp_coef(x, v) = _coef_of_t(x, MatchMaker.getparam(v, LAP_T))
@@ -87,10 +87,10 @@ function _build_laplace_ruleset(trig_reduce::Bool)
     MatchMaker.@slots a b g n m u x
     MatchMaker.@segments c
 
-    free_t_a = MatchMaker.Constraint(_lp_free_of_t, [a, t])
-    free_t_b = MatchMaker.Constraint(_lp_free_of_t, [b, t])
+    free_t_a = MatchMaker.Constraint(_lp_free_of, [a, t])
+    free_t_b = MatchMaker.Constraint(_lp_free_of, [b, t])
     lin_t_x = MatchMaker.Constraint(_lp_lin_t, [x, t])
-    free_seg_c = MatchMaker.Constraint(_lp_free_of_t, [c, t])
+    free_seg_c = MatchMaker.Constraint(_lp_free_of, [c, t])
     cons_a = MatchMaker.Constraint[free_t_a]
     cons_ab = MatchMaker.Constraint[free_t_a, free_t_b]
     cons_x = MatchMaker.Constraint[lin_t_x]
@@ -330,145 +330,148 @@ function processed_sqrt(x)
     return postprocess_root(term(sqrt, x))
 end
 
-# Inverse-transform rule table. Numeric constants never store as squares (`9`,
-# not `3^2`) and signs collapse into literals (`s^2 - 9` stores as `-9 + s^2`),
-# so frequency forms come in two versions each: `a^2`/`b^2` patterns for
-# symbolic frequencies, and `s^2 + a` patterns with a sign predicate on `a`
-# for numeric ones, where `a` binds the squared frequency directly. Expanded
-# unfactored quadratics match neither — `_inverse_quadratic` completes the
-# square for those.
+# Extract `(is_hyperbolic, ω)` from the s-free constant term `a` of `(s + c)^2 + a`.
+# Negative numeric literals and symbolic `-u^2` select hyperbolic forms;
+# symbolic `u^2` unwraps to `u` directly, and everything else uses `processed_sqrt`.
+function _lp_quad_freq(@nospecialize(a))
+    ua = unwrap_const(a)
+    if ua isa Real
+        return ua < 0 ? (true, processed_sqrt(-a)) : (false, processed_sqrt(a))
+    end
+    if iscall(a) && operation(a) === (*)
+        args = arguments(a)
+        if length(args) == 2 && isequal(unwrap_const(args[1]), -1)
+            inner = args[2]
+            if iscall(inner) && operation(inner) === (^) && isequal(unwrap_const(arguments(inner)[2]), 2)
+                return (true, arguments(inner)[1])
+            end
+        end
+    end
+    if iscall(a) && operation(a) === (^) && isequal(unwrap_const(arguments(a)[2]), 2)
+        return (false, arguments(a)[1])
+    end
+    return (false, processed_sqrt(a))
+end
 
-_lp_poslit(x) = (ux = unwrap_const(x); ux isa Real && ux > 0)
-_lp_neglit(x) = (ux = unwrap_const(x); ux isa Real && ux < 0)
+_lp_exp_shift(c, t) = SU._iszero(c) ? 1 : exp(-c * t)
 
 function _build_inverse_laplace_ruleset()
     t = MatchMaker.param(LAP_T; type = Number, shape = SU.ShapeVecT())
     s = MatchMaker.param(LAP_S; type = Number, shape = SU.ShapeVecT())
     slot = MatchMaker.slot
     optional = MatchMaker.optional
+    segment = MatchMaker.segment
 
-    @syms a b c n
+    @syms a b c n w
 
     # frequency/shift/phase slots must not bind expressions containing s, or s
     # leaks into the t-domain result
-    free_s(vals) = _is_free_of(vals[1], vals[2])
-    cons_a = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(a), s])]
-    cons_ab = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(a), s]), MatchMaker.Constraint(free_s, [slot(b), s])]
-    cons_b = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(b), s])]
-    cons_bc = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(b), s]), MatchMaker.Constraint(free_s, [slot(c), s])]
-    cons_c = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(c), s])]
+    free_a = MatchMaker.Constraint(_lp_free_of, [slot(a), s])
+    free_b = MatchMaker.Constraint(_lp_free_of, [slot(b), s])
+    free_c = MatchMaker.Constraint(_lp_free_of, [slot(c), s])
+    free_w = MatchMaker.Constraint(_lp_free_of, [segment(w), s])
+    cons_a = MatchMaker.Constraint[free_a]
+    cons_ac = MatchMaker.Constraint[free_a, free_c]
 
     neg_ab(vals) = SU._iszero(vals[1] + vals[2])
-    triple_ab(vals) = SU._iszero(vals[1] - 3vals[2])
-    cons_neg_ab = MatchMaker.Constraint[MatchMaker.Constraint(neg_ab, [slot(b), slot(a)])]
-    cons_3a_ab = MatchMaker.Constraint[MatchMaker.Constraint(triple_ab, [slot(b), slot(a)])]
+    triple_ab(vals) = SU._iszero(vals[1] - 3 * vals[2])
+    sq_wa(vals) = SU._iszero(vals[1]^2 - vals[2])
+    cons_neg_ab = MatchMaker.Constraint[free_a, MatchMaker.Constraint(neg_ab, [slot(b), slot(a)])]
+    cons_3a_ab = MatchMaker.Constraint[free_a, MatchMaker.Constraint(triple_ab, [slot(b), slot(a)])]
+    cons_phase = MatchMaker.Constraint[free_a, free_b, free_w, MatchMaker.Constraint(sq_wa, [segment(w), slot(a)])]
 
     freeshift = MatchMaker.slotspec(nothing; default = 0)
-    possq = MatchMaker.slotspec(_lp_poslit)
-    negsq = MatchMaker.slotspec(_lp_neglit)
     intspec = MatchMaker.slotspec(_is_pos_int)
     fracspec = MatchMaker.slotspec(_is_pos_frac)
+    wseg = MatchMaker.segmentspec(nothing; min = 0)
+    vs_shift_a = Dict(a => freeshift)
+    vs_shift_c = Dict(c => freeshift)
     vs_power = Dict(a => freeshift, n => intspec)
     vs_power_frac = Dict(a => freeshift, n => fracspec)
-    vs_poslit = Dict(a => possq)
-    vs_neglit = Dict(a => negsq)
-    vs_shift_poslit = Dict(a => possq)
-    vs_shift_neglit = Dict(a => negsq)
-    vs_ab_num = Dict(a => possq)
+    vs_phase = Dict(w => wseg)
 
     return MatchMaker.RuleSet(MatchMaker.CompiledRule[
-        MatchMaker.mmrule(1/(s + optional(a)) => (v ->
-            SU._iszero(v[a]) ? 1 : exp(-v[a] * MatchMaker.getparam(v, LAP_T)));
-                          vars = Dict(a => freeshift), constraints = cons_a),
+        MatchMaker.mmrule(1 / (s + optional(a)) => (v ->
+            _lp_exp_shift(v[a], MatchMaker.getparam(v, LAP_T)));
+                          vars = vs_shift_a, constraints = cons_a),
 
-        MatchMaker.mmrule(1/(s + optional(a))^slot(n) => (v -> let
+        MatchMaker.mmrule(1 / (s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
             nn = unwrap_const(v[n])
-            ex = SU._iszero(v[a]) ? 1 : exp(-v[a] * tv)
-            tv^(nn - 1) * ex / factorial(nn - 1)
+            tv^(nn - 1) * _lp_exp_shift(v[a], tv) / factorial(nn - 1)
         end); vars = vs_power, constraints = cons_a),
-        MatchMaker.mmrule(1/(s + optional(a))^slot(n) => (v -> let
+        MatchMaker.mmrule(1 / (s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
-            ex = SU._iszero(v[a]) ? 1 : exp(-v[a] * tv)
-            tv^(v[n] - 1) * ex / term(gamma, v[n])
+            tv^(v[n] - 1) * _lp_exp_shift(v[a], tv) / term(gamma, v[n])
         end); vars = vs_power_frac, constraints = cons_a),
-        MatchMaker.mmrule(1/(2 * s^(3/2)) => processed_sqrt(t)/term(sqrt, pi)),
+        MatchMaker.mmrule(1 / (2 * s^(3 / 2)) => processed_sqrt(t) / term(sqrt, pi)),
 
-        MatchMaker.mmrule(1/(slot(a)^2 + s^2) => sin(slot(a)*t)/slot(a); constraints = cons_a),
-        MatchMaker.mmrule(s/(slot(a)^2 + s^2) => cos(slot(a)*t); constraints = cons_a),
-        MatchMaker.mmrule(s/(slot(a)^2 + s^2)^2 => t*sin(slot(a)*t)/(2slot(a)); constraints = cons_a),
-        MatchMaker.mmrule((-slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => t*cos(slot(a)*t); constraints = cons_a),
-        MatchMaker.mmrule(1/(slot(a)^2 + s^2)^2 => (sin(slot(a)*t) - slot(a)*t*cos(slot(a)*t))/(2*slot(a)^3); constraints = cons_a),
-        MatchMaker.mmrule(s^2/(slot(a)^2 + s^2)^2 => (sin(slot(a)*t) + slot(a)*t*cos(slot(a)*t))/(2slot(a)); constraints = cons_a),
-        MatchMaker.mmrule(s*(-slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => cos(slot(a)*t) - slot(a)*t*sin(slot(a)*t); constraints = cons_a),
-        MatchMaker.mmrule(s*(3*slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => cos(slot(a)*t) + slot(a)*t*sin(slot(a)*t); constraints = cons_a),
-
-        MatchMaker.mmrule((s*sin(slot(b)) + slot(a)*cos(slot(b)))/(slot(a)^2 + s^2) => sin(slot(b) + slot(a)*t); constraints = cons_ab),
-        MatchMaker.mmrule((s*cos(slot(b)) - slot(a)*sin(slot(b)))/(slot(a)^2 + s^2) => cos(slot(b) + slot(a)*t); constraints = cons_ab),
-
-        MatchMaker.mmrule(1/(s^2 - slot(b)^2) => sinh(slot(b)*t)/slot(b); constraints = cons_b),
-        MatchMaker.mmrule(s/(s^2 - slot(b)^2) => cosh(slot(b)*t); constraints = cons_b),
-
-        MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(b)^2) => exp(-slot(c)*t)*sin(slot(b)*t)/slot(b); constraints = cons_bc),
-        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(b)^2) => exp(-slot(c)*t)*cos(slot(b)*t); constraints = cons_bc),
-        MatchMaker.mmrule(1/((slot(c) + s)^2 - slot(b)^2) => exp(-slot(c)*t)*sinh(slot(b)*t)/slot(b); constraints = cons_bc),
-        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 - slot(b)^2) => exp(-slot(c)*t)*cosh(slot(b)*t); constraints = cons_bc),
-
-        # numeric-frequency rules: callable right-hand sides because
-        # `processed_sqrt` must run after `a` is bound
-        MatchMaker.mmrule(1/(s^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
-            sin(w * MatchMaker.getparam(v, LAP_T)) / w
-        end); vars = vs_poslit),
-        MatchMaker.mmrule(s/(s^2 + slot(a)) => (v -> cos(processed_sqrt(v[a]) * MatchMaker.getparam(v, LAP_T)));
-                          vars = vs_poslit),
-        MatchMaker.mmrule(s/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
-            MatchMaker.getparam(v, LAP_T) * sin(w * MatchMaker.getparam(v, LAP_T)) / (2w)
-        end); vars = vs_poslit),
-        MatchMaker.mmrule(1/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+        # quadratic denominators (s + c)^2 ± ω^2: optional(c) unifies unshifted
+        # and damped forms; _lp_quad_freq unifies symbolic/numeric and trig/hyperbolic
+        MatchMaker.mmrule(1 / ((optional(c) + s)^2 + slot(a)) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
-            (sin(w * tv) - w * tv * cos(w * tv)) / (2 * w^3)
-        end); vars = vs_poslit),
-        MatchMaker.mmrule(s^2/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+            is_hyp, ω = _lp_quad_freq(v[a])
+            ex = _lp_exp_shift(v[c], tv)
+            ex * (is_hyp ? sinh(ω * tv) : sin(ω * tv)) / ω
+        end); vars = vs_shift_c, constraints = cons_ac),
+        MatchMaker.mmrule((optional(c) + s) / ((optional(c) + s)^2 + slot(a)) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
-            (sin(w * tv) + w * tv * cos(w * tv)) / (2w)
-        end); vars = vs_poslit),
+            is_hyp, ω = _lp_quad_freq(v[a])
+            ex = _lp_exp_shift(v[c], tv)
+            ex * (is_hyp ? cosh(ω * tv) : cos(ω * tv))
+        end); vars = vs_shift_c, constraints = cons_ac),
+
+        # squared oscillatory quadratic denominators (s^2 + ω^2)^2
+        MatchMaker.mmrule(s / (s^2 + slot(a))^2 => (v -> let
+            is_hyp, ω = _lp_quad_freq(v[a])
+            is_hyp && return nothing
+            tv = MatchMaker.getparam(v, LAP_T)
+            tv * sin(ω * tv) / (2 * ω)
+        end); constraints = cons_a),
+        MatchMaker.mmrule(1 / (s^2 + slot(a))^2 => (v -> let
+            is_hyp, ω = _lp_quad_freq(v[a])
+            is_hyp && return nothing
+            tv = MatchMaker.getparam(v, LAP_T)
+            (sin(ω * tv) - ω * tv * cos(ω * tv)) / (2 * ω^3)
+        end); constraints = cons_a),
+        MatchMaker.mmrule(s^2 / (s^2 + slot(a))^2 => (v -> let
+            is_hyp, ω = _lp_quad_freq(v[a])
+            is_hyp && return nothing
+            tv = MatchMaker.getparam(v, LAP_T)
+            (sin(ω * tv) + ω * tv * cos(ω * tv)) / (2 * ω)
+        end); constraints = cons_a),
         # `-a`/`3a` can't be pattern terms for numeric frequencies (signs and
         # coefficients collapse into literals), so the numerator constant is its
         # own slot constraint-paired to the denominator frequency
-        MatchMaker.mmrule((slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
-            MatchMaker.getparam(v, LAP_T) * cos(w * MatchMaker.getparam(v, LAP_T))
-        end); vars = vs_ab_num, constraints = cons_neg_ab),
-        MatchMaker.mmrule(s*(slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+        MatchMaker.mmrule((slot(b) + s^2) / (s^2 + slot(a))^2 => (v -> let
+            is_hyp, ω = _lp_quad_freq(v[a])
+            is_hyp && return nothing
             tv = MatchMaker.getparam(v, LAP_T)
-            cos(w * tv) - w * tv * sin(w * tv)
-        end); vars = vs_ab_num, constraints = cons_neg_ab),
-        MatchMaker.mmrule(s*(slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+            tv * cos(ω * tv)
+        end); constraints = cons_neg_ab),
+        MatchMaker.mmrule(s * (slot(b) + s^2) / (s^2 + slot(a))^2 => (v -> let
+            is_hyp, ω = _lp_quad_freq(v[a])
+            is_hyp && return nothing
             tv = MatchMaker.getparam(v, LAP_T)
-            cos(w * tv) + w * tv * sin(w * tv)
-        end); vars = vs_ab_num, constraints = cons_3a_ab),
+            cos(ω * tv) - ω * tv * sin(ω * tv)
+        end); constraints = cons_neg_ab),
+        MatchMaker.mmrule(s * (slot(b) + s^2) / (s^2 + slot(a))^2 => (v -> let
+            is_hyp, ω = _lp_quad_freq(v[a])
+            is_hyp && return nothing
+            tv = MatchMaker.getparam(v, LAP_T)
+            cos(ω * tv) + ω * tv * sin(ω * tv)
+        end); constraints = cons_3a_ab),
 
-        MatchMaker.mmrule(1/(s^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
-            sinh(w * MatchMaker.getparam(v, LAP_T)) / w
-        end); vars = vs_neglit),
-        MatchMaker.mmrule(s/(s^2 + slot(a)) => (v -> cosh(processed_sqrt(-v[a]) * MatchMaker.getparam(v, LAP_T)));
-                          vars = vs_neglit),
-
-        MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
+        # phase-shifted forms: segment(w) captures signed/multi-factor coefficients
+        # (including `-1 * a`, `-3`, and `1`), with w^2 == a matching symbolic and numeric squares
+        MatchMaker.mmrule((s * sin(slot(b)) + segment(w) * cos(slot(b))) / (s^2 + slot(a)) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
-            exp(-v[c] * tv) * sin(w * tv) / w
-        end); vars = vs_shift_poslit, constraints = cons_c),
-        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
+            sin(v[b] + v[w] * tv)
+        end); vars = vs_phase, constraints = cons_phase),
+        MatchMaker.mmrule((s * cos(slot(b)) + segment(w) * sin(slot(b))) / (s^2 + slot(a)) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
-            exp(-v[c] * tv) * cos(w * tv)
-        end); vars = vs_shift_poslit, constraints = cons_c),
-        MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
-            tv = MatchMaker.getparam(v, LAP_T)
-            exp(-v[c] * tv) * sinh(w * tv) / w
-        end); vars = vs_shift_neglit, constraints = cons_c),
-        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
-            tv = MatchMaker.getparam(v, LAP_T)
-            exp(-v[c] * tv) * cosh(w * tv)
-        end); vars = vs_shift_neglit, constraints = cons_c),
+            cos(v[b] - v[w] * tv)
+        end); vars = vs_phase, constraints = cons_phase),
     ], MatchMaker.DiscrimNet)
 end
 
