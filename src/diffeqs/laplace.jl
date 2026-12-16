@@ -94,6 +94,7 @@ function _build_laplace_ruleset(trig_reduce::Bool)
     free_t_c = MatchMaker.Constraint(_lp_free_of, [segment(c), t])
     lin_t_x = MatchMaker.Constraint(_lp_lin_t, [slot(x), t])
     cons_a = MatchMaker.Constraint[free_t_a]
+    cons_c = MatchMaker.Constraint[free_t_c]
     cons_bc = MatchMaker.Constraint[free_t_b, free_t_c]
     cons_x = MatchMaker.Constraint[lin_t_x]
     vs_shift_a = Dict(a => MatchMaker.slotspec(nothing; default = 0))
@@ -128,16 +129,14 @@ function _build_laplace_ruleset(trig_reduce::Bool)
                       constraints = cons_x),
     MatchMaker.mmrule(t*cos(slot(x)) => (v -> (k = _lp_coef(v[x], v); (-k^2 + MatchMaker.getparam(v, LAP_S)^2) / (k^2 + MatchMaker.getparam(v, LAP_S)^2)^2)),
                       constraints = cons_x),
-    MatchMaker.mmrule(sin(t) - t*cos(t) => 2 / (1 + s^2)^2),
-    MatchMaker.mmrule(sin(slot(a)*t) - slot(a)*t*cos(slot(a)*t) => 2*slot(a)^3 / (slot(a)^2 + s^2)^2,
-                      constraints = cons_a),
-    MatchMaker.mmrule(sin(t) + t*cos(t) => 2s^2 / (1 + s^2)^2),
-    MatchMaker.mmrule(sin(slot(a)*t) + slot(a)*t*cos(slot(a)*t) => 2*slot(a)*s^2 / (slot(a)^2 + s^2)^2,
-                      constraints = cons_a),
-    MatchMaker.mmrule(cos(slot(a)*t) - slot(a)*t*sin(slot(a)*t) => s*(-slot(a)^2 + s^2) / (slot(a)^2 + s^2)^2,
-                      constraints = cons_a),
-    MatchMaker.mmrule(cos(slot(a)*t) + slot(a)*t*sin(slot(a)*t) => s*(s^2 + 3*slot(a)^2) / (slot(a)^2 + s^2)^2,
-                      constraints = cons_a),
+    MatchMaker.mmrule(sin(segment(c)*t) - segment(c)*t*cos(segment(c)*t) => 2*segment(c)^3 / (segment(c)^2 + s^2)^2;
+                      vars = vs_seg_c, constraints = cons_c),
+    MatchMaker.mmrule(sin(segment(c)*t) + segment(c)*t*cos(segment(c)*t) => 2*segment(c)*s^2 / (segment(c)^2 + s^2)^2;
+                      vars = vs_seg_c, constraints = cons_c),
+    MatchMaker.mmrule(cos(segment(c)*t) - segment(c)*t*sin(segment(c)*t) => s*(-segment(c)^2 + s^2) / (segment(c)^2 + s^2)^2;
+                      vars = vs_seg_c, constraints = cons_c),
+    MatchMaker.mmrule(cos(segment(c)*t) + segment(c)*t*sin(segment(c)*t) => s*(s^2 + 3*segment(c)^2) / (segment(c)^2 + s^2)^2;
+                      vars = vs_seg_c, constraints = cons_c),
     MatchMaker.mmrule(sin(slot(b) + segment(c)*t) => (s*sin(slot(b)) + segment(c)*cos(slot(b))) / (segment(c)^2 + s^2);
                       vars = vs_seg_c, constraints = cons_bc),
     MatchMaker.mmrule(cos(slot(b) + segment(c)*t) => (s*cos(slot(b)) - segment(c)*sin(slot(b))) / (segment(c)^2 + s^2);
