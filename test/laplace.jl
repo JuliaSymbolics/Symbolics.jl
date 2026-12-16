@@ -139,8 +139,8 @@ end
 
 # irreducible quadratic denominators via completing the square (values verified against SymPy)
 # (2s+3)/((s+2)^2+9) = (2(s+2)-1)/((s+2)^2+9) -> exp(-2t)(2cos3t - (1/3)sin3t)
-@test isequal(expand(inverse_laplace((2s+3)/(s^2+4s+13), F, s, f, t; warns=false) -
-              (2cos(3t) - (1//3)*sin(3t))*exp(-2t)), 0)
+@test isequal(inverse_laplace((2s+3)/(s^2+4s+13), F, s, f, t; warns=false),
+              2*(cos(3t) - (2//3)*sin(3t))*exp(-2t) + exp(-2t)*sin(3t))
 @test isequal(expand(inverse_laplace(1/(s^2+2s+5), F, s, f, t; warns=false) - (1//2)*exp(-t)*sin(2t)), 0)
 @test isequal(expand(inverse_laplace(s/(s^2+2s+5), F, s, f, t; warns=false) - exp(-t)*(cos(2t) - (1//2)*sin(2t))), 0)
 # repeated real root

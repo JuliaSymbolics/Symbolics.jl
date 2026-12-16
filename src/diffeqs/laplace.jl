@@ -344,274 +344,181 @@ function processed_sqrt(x)
     return postprocess_root(term(sqrt, x))
 end
 
-# Inverse-transform rule machinery. Inverse subjects are rational functions
-# of `s` whose stored form collapses signs and squares into plain literals
-# (`s^2 - 9` is stored as `-9 + s^2`, and `9` is never stored as `3^2`), and
-# MatchMaker never binds the additive identity to a bare slot — so the
-# `~`-slot style of the forward table cannot express these patterns. The
-# rules therefore match only the broad shape (quotient or power) and
-# validate/extract coefficients inside callable right-hand sides with
-# substitution-based polynomial algebra. A callable RHS returning `nothing`
-# rejects the match and the workspace moves on to the next candidate rule.
+# Inverse-transform rule machinery. Most rules are declarative in the same
+# style as the forward table, with two MatchMaker-specific shapes:
+#
+# - `optional` slots with `default` stand in for the additive identity, so
+#   e.g. `1/(s + optional(a))` covers both `1/s` (a = 0) and `1/(s + a)`.
+#   Identity coercion of a bare-leaf denominator requires the `BucketIndex` —
+#   the `DiscrimNet` has no transition for a leaf where the pattern expects
+#   a call.
+# - numeric frequencies can't bind through `b^2` (`9` is never stored as
+#   `3^2`), so each frequency form needs a literal-frequency companion rule
+#   matching `s^2 + a` with a sign predicate on `a` — positive for the
+#   oscillatory forms, negative for the hyperbolic ones. Those need callable
+#   right-hand sides since `processed_sqrt` must run after `a` is bound.
+#
+# Symbolic frequencies go through the `a^2`/`b^2` patterns directly; expanded
+# unfactored quadratics are not matched at all — `_inverse_quadratic` handles
+# them by completing the square, as before.
 
-# coefficients `[c0, c1, ..., c_deg]` of `x` as a polynomial in `var` up to
-# degree `deg`, each free of `var`; `nothing` when `x` is not such a polynomial.
-# c_d is the d-th derivative of `x` at `var = 0` divided by d!.
-function _lp_poly_coeffs(x, var, deg)
-    x = expand(unwrap(x))
-    var = unwrap(var)
-    coeffs = []
-    dth = x
-    for d in 0:deg
-        d > 0 && (dth = expand(Symbolics.derivative(dth, var)))
-        c = substitute(dth, Dict(var => 0))
-        _is_free_of(c, var) || return nothing
-        push!(coeffs, c / factorial(d))
-    end
-    SU._iszero(expand(x - sum(coeffs[d+1] * var^d for d in 0:deg))) || return nothing
-    return coeffs
-end
-
-# `[c0, c1]` of `x = c1*s + c0`, or `nothing` when `x` is not linear in `s`
-_lp_linear_coeffs(x, s) = _lp_poly_coeffs(x, s, 1)
-
-# whether `x` is a positive numeric constant — gates real-valued frequency extraction
-function _lp_positive(x)
-    ux = unwrap_const(x)
-    return ux isa Real && ux > 0
-end
-
-# shift `c` of the linear factor `s + c`, or `nothing` when `x` is not unit-linear in `s`
-function _lp_shift_of(x, s)
-    coeffs = _lp_linear_coeffs(x, s)
-    coeffs === nothing && return nothing
-    SU._isone(coeffs[2]) || return nothing
-    return coeffs[1]
-end
-
-# signed constant term `a` of the even quadratic `s^2 + a`, or `nothing` —
-# positive `a` is the oscillatory `ω^2 + s^2` form, negative the hyperbolic `s^2 - b^2` form
-function _lp_even_quadratic_const(x, s)
-    coeffs = _lp_poly_coeffs(x, s, 2)
-    coeffs === nothing && return nothing
-    SU._isone(coeffs[3]) || return nothing
-    SU._iszero(coeffs[2]) || return nothing
-    SU._iszero(coeffs[1]) && return nothing
-    return coeffs[1]
-end
-
-# `(c, bsq)` of the damped quadratic `(s + c)^2 + bsq` (unit leading coeff, sign
-# of `bsq` selects oscillatory vs hyperbolic), or `nothing`. A zero `bsq` is a
-# repeated root, which the shifted-power rules handle instead.
-function _lp_damped_coeffs(x, s)
-    coeffs = _lp_poly_coeffs(x, s, 2)
-    coeffs === nothing && return nothing
-    SU._isone(coeffs[3]) || return nothing
-    c = simplify(coeffs[2] / 2)
-    bsq = simplify(coeffs[1] - c^2)
-    SU._iszero(bsq) && return nothing
-    return (c, bsq)
-end
-
-# `exp(-c t)` folding the zero shift to the constant 1 — otherwise `1/s`
-# inverts to `exp(0)` instead of `1`, since a Const-wrapped zero never
-# evaluates the exponential
-_lp_exp_shift(c, t) = SU._iszero(c) ? one(typeof(c)) : exp(-c * t)
-
-# inverse transform of `num/(ω² + s²)²` for the squared-denominator table
-# numerators (1, s, s², -ω² + s² and their scaled pure forms); `nothing` when
-# the numerator is not one of the table entries. `a` is the positive constant
-# term of the inner even quadratic.
-function _lp_inverse_squared_even(num, a, s, t)
-    ω = processed_sqrt(a)
-    nc = _lp_linear_coeffs(num, s)
-    if nc !== nothing
-        c0, c1 = nc
-        # s/(ω²+s²)² -> t sin(ωt)/(2ω)
-        SU._iszero(c0) && return c1 * t * sin(ω * t) / (2ω)
-        # 1/(ω²+s²)² -> (sin(ωt) - ωt cos(ωt))/(2ω³)
-        SU._iszero(c1) && SU._isone(c0) &&
-            return (sin(ω * t) - ω * t * cos(ω * t)) / (2 * ω^3)
-    end
-    # quadratic-in-s numerators: the pure s² and -ω² + s² forms
-    qc = _lp_poly_coeffs(num, s, 2)
-    qc === nothing && return nothing
-    n0, n1, n2 = qc
-    SU._iszero(n1) || return nothing
-    if SU._iszero(n0) && SU._isone(n2)
-        # s²/(ω²+s²)² -> (sin(ωt) + ωt cos(ωt))/(2ω)
-        return (sin(ω * t) + ω * t * cos(ω * t)) / (2ω)
-    elseif SU._iszero(expand(n0 + a)) && SU._isone(n2)
-        # (-ω² + s²)/(ω²+s²)² -> t cos(ωt)
-        return t * cos(ω * t)
-    end
-    return nothing
-end
+# positive resp. negative numeric constant — the sign predicates selecting
+# between the oscillatory and hyperbolic literal-frequency rules
+_lp_poslit(x) = (ux = unwrap_const(x); ux isa Real && ux > 0)
+_lp_neglit(x) = (ux = unwrap_const(x); ux isa Real && ux < 0)
 
 function _build_inverse_laplace_ruleset()
     t = MatchMaker.param(LAP_T; type = Number, shape = SU.ShapeVecT())
     s = MatchMaker.param(LAP_S; type = Number, shape = SU.ShapeVecT())
+    slot = MatchMaker.slot
+    optional = MatchMaker.optional
 
-    # `x`/`y` are the quotient numerator/denominator catchall slots validated
-    # in the callable right-hand sides; `n` is the literal-exponent slot of the
-    # exact-power rules.
-    MatchMaker.@slots x y n
+    # pattern variables: `a`/`b`/`c` are s-free parameter slots (frequency, shift,
+    # phase) guarded by constraints pairing them with the live `param(s)` value,
+    # and `n` is a literal-exponent slot. `optional` occurrences bind the head
+    # identity when the shift is absent, unifying the bare-`s` and shifted forms.
+    @syms a b c n
+
+    # s-freeness of a candidate as a constraint over the live `LAP_S` param —
+    # same shape as the forward table's t-freeness constraints
+    free_s(vals) = _is_free_of(vals[1], vals[2])
+    cons_a = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(a), s])]
+    cons_ab = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(a), s]), MatchMaker.Constraint(free_s, [slot(b), s])]
+    cons_b = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(b), s])]
+    cons_bc = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(b), s]), MatchMaker.Constraint(free_s, [slot(c), s])]
+    cons_c = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(c), s])]
+
+    # `b + a == 0` resp. `b - 3a == 0` — pairing a numerator constant slot with
+    # the denominator's squared frequency for the negative/scaled numerator forms
+    neg_ab(vals) = SU._iszero(vals[1] + vals[2])
+    triple_ab(vals) = SU._iszero(vals[1] - 3vals[2])
+    cons_neg_ab = MatchMaker.Constraint[MatchMaker.Constraint(neg_ab, [slot(b), slot(a)])]
+    cons_3a_ab = MatchMaker.Constraint[MatchMaker.Constraint(triple_ab, [slot(b), slot(a)])]
+
+    freeshift = MatchMaker.slotspec(nothing; default = 0)
+    possq = MatchMaker.slotspec(_lp_poslit)
+    negsq = MatchMaker.slotspec(_lp_neglit)
+    intspec = MatchMaker.slotspec(_is_pos_int)
+    fracspec = MatchMaker.slotspec(_is_pos_frac)
+    vs_power = Dict(a => freeshift, n => intspec)
+    vs_power_frac = Dict(a => freeshift, n => fracspec)
+    vs_poslit = Dict(a => possq)
+    vs_neglit = Dict(a => negsq)
+    vs_shift_poslit = Dict(a => possq)
+    vs_shift_neglit = Dict(a => negsq)
+    vs_ab_num = Dict(a => possq)
 
     return MatchMaker.RuleSet(MatchMaker.CompiledRule[
-        # exact powers 1/s^n — the literal param base keeps shifted powers out:
-        # 1/s^n -> t^(n-1)/factorial(n-1) resp. t^(n-1)/gamma(n)
-        MatchMaker.mmrule(1/s^n => (v -> (
-            tv = MatchMaker.getparam(v, LAP_T);
-            nn = unwrap_const(v[n]);
-            tv^(nn - 1) / factorial(nn - 1)
-        )); vars = Dict(n => MatchMaker.slotspec(_is_pos_int))),
-        MatchMaker.mmrule(1/s^n => (v -> (
-            tv = MatchMaker.getparam(v, LAP_T);
-            tv^(v[n] - 1) / term(gamma, v[n])
-        )); vars = Dict(n => MatchMaker.slotspec(_is_pos_frac))),
+        # linear denominator: 1/(s + a) -> exp(-a t), a = 0 covers 1/s
+        MatchMaker.mmrule(1/(s + optional(a)) => (v ->
+            SU._iszero(v[a]) ? 1 : exp(-v[a] * MatchMaker.getparam(v, LAP_T)));
+                          vars = Dict(a => freeshift), constraints = cons_a),
+
+        # power rules 1/(s + a)^n -> t^(n-1) exp(-a t)/factorial(n-1) resp. /gamma(n),
+        # a = 0 covers the bare 1/s^n forms
+        MatchMaker.mmrule(1/(s + optional(a))^slot(n) => (v -> let
+            tv = MatchMaker.getparam(v, LAP_T)
+            nn = unwrap_const(v[n])
+            ex = SU._iszero(v[a]) ? 1 : exp(-v[a] * tv)
+            tv^(nn - 1) * ex / factorial(nn - 1)
+        end); vars = vs_power, constraints = cons_a),
+        MatchMaker.mmrule(1/(s + optional(a))^slot(n) => (v -> let
+            tv = MatchMaker.getparam(v, LAP_T)
+            ex = SU._iszero(v[a]) ? 1 : exp(-v[a] * tv)
+            tv^(v[n] - 1) * ex / term(gamma, v[n])
+        end); vars = vs_power_frac, constraints = cons_a),
         MatchMaker.mmrule(1/(2 * s^(3/2)) => processed_sqrt(t)/term(sqrt, pi)),
 
-        # quotient with an s-free numerator (1 included — constants factor out
-        # through linearity, so the numerator only scales the result).
-        # Dispatches on the denominator shape: shifted powers (s+a)^n, even
-        # quadratics s²+a and their squares, and damped quadratics (s+c)²±b².
-        MatchMaker.mmrule(x/y => (v -> let
-            sv = MatchMaker.getparam(v, LAP_S)
+        # oscillatory quadratic denominators, symbolic frequency: a^2 + s^2 forms
+        MatchMaker.mmrule(1/(slot(a)^2 + s^2) => sin(slot(a)*t)/slot(a); constraints = cons_a),
+        MatchMaker.mmrule(s/(slot(a)^2 + s^2) => cos(slot(a)*t); constraints = cons_a),
+        MatchMaker.mmrule(s/(slot(a)^2 + s^2)^2 => t*sin(slot(a)*t)/(2slot(a)); constraints = cons_a),
+        MatchMaker.mmrule((-slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => t*cos(slot(a)*t); constraints = cons_a),
+        MatchMaker.mmrule(1/(slot(a)^2 + s^2)^2 => (sin(slot(a)*t) - slot(a)*t*cos(slot(a)*t))/(2*slot(a)^3); constraints = cons_a),
+        MatchMaker.mmrule(s^2/(slot(a)^2 + s^2)^2 => (sin(slot(a)*t) + slot(a)*t*cos(slot(a)*t))/(2slot(a)); constraints = cons_a),
+        MatchMaker.mmrule(s*(-slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => cos(slot(a)*t) - slot(a)*t*sin(slot(a)*t); constraints = cons_a),
+        MatchMaker.mmrule(s*(3*slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => cos(slot(a)*t) + slot(a)*t*sin(slot(a)*t); constraints = cons_a),
+
+        # phase-shifted forms (s sin b + a cos b)/(a^2 + s^2) -> sin(b + a t) and the cos companion
+        MatchMaker.mmrule((s*sin(slot(b)) + slot(a)*cos(slot(b)))/(slot(a)^2 + s^2) => sin(slot(b) + slot(a)*t); constraints = cons_ab),
+        MatchMaker.mmrule((s*cos(slot(b)) - slot(a)*sin(slot(b)))/(slot(a)^2 + s^2) => cos(slot(b) + slot(a)*t); constraints = cons_ab),
+
+        # hyperbolic quadratic denominators, symbolic frequency: s^2 - b^2 forms
+        MatchMaker.mmrule(1/(s^2 - slot(b)^2) => sinh(slot(b)*t)/slot(b); constraints = cons_b),
+        MatchMaker.mmrule(s/(s^2 - slot(b)^2) => cosh(slot(b)*t); constraints = cons_b),
+
+        # damped quadratic denominators, symbolic frequency: (c + s)^2 +/- b^2 forms
+        MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(b)^2) => exp(-slot(c)*t)*sin(slot(b)*t)/slot(b); constraints = cons_bc),
+        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(b)^2) => exp(-slot(c)*t)*cos(slot(b)*t); constraints = cons_bc),
+        MatchMaker.mmrule(1/((slot(c) + s)^2 - slot(b)^2) => exp(-slot(c)*t)*sinh(slot(b)*t)/slot(b); constraints = cons_bc),
+        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 - slot(b)^2) => exp(-slot(c)*t)*cosh(slot(b)*t); constraints = cons_bc),
+
+        # literal-frequency companions: numeric constants never store as squares,
+        # so `a` binds the squared frequency directly and `processed_sqrt` must
+        # run after binding — hence callable right-hand sides
+        MatchMaker.mmrule(1/(s^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
+            sin(w * MatchMaker.getparam(v, LAP_T)) / w
+        end); vars = vs_poslit),
+        MatchMaker.mmrule(s/(s^2 + slot(a)) => (v -> cos(processed_sqrt(v[a]) * MatchMaker.getparam(v, LAP_T)));
+                          vars = vs_poslit),
+        MatchMaker.mmrule(s/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+            MatchMaker.getparam(v, LAP_T) * sin(w * MatchMaker.getparam(v, LAP_T)) / (2w)
+        end); vars = vs_poslit),
+        MatchMaker.mmrule(1/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
             tv = MatchMaker.getparam(v, LAP_T)
-            num, den = v[x], v[y]
-            _is_free_of(num, sv) || return nothing
-
-            # power denominator (s+a)^n — the shifted-power rules with the
-            # exponent folded into the result. Bare s^n never reaches here:
-            # the exact-power rules above match it first.
-            if iscall(den) && operation(den) === (^)
-                base, ex = arguments(den)
-                nn = unwrap_const(ex)
-                if nn isa Integer && nn >= 1
-                    if nn == 1
-                        c = _lp_shift_of(base, sv)
-                        c !== nothing && return num * _lp_exp_shift(c, tv)
-                    elseif nn == 2
-                        # (s²+a)² or (s+a)² — the inner base decides
-                        a = _lp_even_quadratic_const(base, sv)
-                        if a !== nothing && _lp_positive(a)
-                            # the numerator is s-free, so only the constant-numerator
-                            # table entry 1/(ω²+s²)² applies
-                            ω = processed_sqrt(a)
-                            return num * (sin(ω * tv) - ω * tv * cos(ω * tv)) / (2 * ω^3)
-                        end
-                        c = _lp_shift_of(base, sv)
-                        c !== nothing && return num * tv * _lp_exp_shift(c, tv)
-                        return nothing
-                    else
-                        c = _lp_shift_of(base, sv)
-                        c !== nothing || return nothing
-                        return num * _lp_exp_shift(c, tv) * tv^(nn - 1) / factorial(nn - 1)
-                    end
-                elseif nn isa Real && !(nn isa Integer) && nn > 0
-                    c = _lp_shift_of(base, sv)
-                    c !== nothing || return nothing
-                    return num * _lp_exp_shift(c, tv) * tv^(nn - 1) / term(gamma, nn)
-                end
-                return nothing
-            end
-
-            # linear denominator s + a -> exp(-a t); a = 0 is 1/s -> 1
-            lc = _lp_linear_coeffs(den, sv)
-            if lc !== nothing && SU._isone(lc[2])
-                return num * _lp_exp_shift(lc[1], tv)
-            end
-
-            # even quadratic denominator s² + a: sin/sinh from the constant sign
-            a = _lp_even_quadratic_const(den, sv)
-            if a !== nothing
-                if _lp_positive(a)
-                    ω = processed_sqrt(a)
-                    return num * sin(ω * tv) / ω
-                elseif _lp_positive(-a)
-                    b = processed_sqrt(-a)
-                    return num * sinh(b * tv) / b
-                end
-                return nothing
-            end
-
-            # damped quadratic (s + c)² ± b² — an s-free numerator only reaches
-            # the sin/sinh part, since the cos/cosh part needs an s term
-            dc = _lp_damped_coeffs(den, sv)
-            dc === nothing && return nothing
-            c, bsq = dc
-            if _lp_positive(bsq)
-                ω = processed_sqrt(bsq)
-                return num * _lp_exp_shift(c, tv) * sin(ω * tv) / ω
-            elseif _lp_positive(-bsq)
-                b = processed_sqrt(-bsq)
-                return num * _lp_exp_shift(c, tv) * sinh(b * tv) / b
-            end
-            return nothing
-        end)),
-
-        # quotient with a numerator polynomial in s: the even quadratics
-        # (cos/cosh and the squared-denominator companions) and the damped
-        # quadratics. Mixed numerators combine the pure table entries linearly.
-        MatchMaker.mmrule(x/y => (v -> let
-            sv = MatchMaker.getparam(v, LAP_S)
+            (sin(w * tv) - w * tv * cos(w * tv)) / (2 * w^3)
+        end); vars = vs_poslit),
+        MatchMaker.mmrule(s^2/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
             tv = MatchMaker.getparam(v, LAP_T)
-            num, den = v[x], v[y]
-            _is_free_of(num, sv) && return nothing  # the constant-numerator rule owns those
+            (sin(w * tv) + w * tv * cos(w * tv)) / (2w)
+        end); vars = vs_poslit),
+        # numerators involving negative or scaled copies of the frequency can't be
+        # written with `-a`/`3a` pattern terms — numeric signs and coefficients
+        # collapse into literals — so the numerator constant is its own slot `b`,
+        # constraint-paired to the denominator frequency (`b + a == 0` resp. `b - 3a == 0`)
+        MatchMaker.mmrule((slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+            MatchMaker.getparam(v, LAP_T) * cos(w * MatchMaker.getparam(v, LAP_T))
+        end); vars = vs_ab_num, constraints = cons_neg_ab),
+        MatchMaker.mmrule(s*(slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+            tv = MatchMaker.getparam(v, LAP_T)
+            cos(w * tv) - w * tv * sin(w * tv)
+        end); vars = vs_ab_num, constraints = cons_neg_ab),
+        MatchMaker.mmrule(s*(slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
+            tv = MatchMaker.getparam(v, LAP_T)
+            cos(w * tv) + w * tv * sin(w * tv)
+        end); vars = vs_ab_num, constraints = cons_3a_ab),
 
-            # squared even quadratic (ω² + s²)²
-            if iscall(den) && operation(den) === (^) &&
-                    isequal(unwrap_const(arguments(den)[2]), 2)
-                a = _lp_even_quadratic_const(arguments(den)[1], sv)
-                if a !== nothing && _lp_positive(a)
-                    return _lp_inverse_squared_even(num, a, sv, tv)
-                end
-                return nothing
-            end
+        # hyperbolic literal-frequency companions: the constant term is negative
+        MatchMaker.mmrule(1/(s^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
+            sinh(w * MatchMaker.getparam(v, LAP_T)) / w
+        end); vars = vs_neglit),
+        MatchMaker.mmrule(s/(s^2 + slot(a)) => (v -> cosh(processed_sqrt(-v[a]) * MatchMaker.getparam(v, LAP_T)));
+                          vars = vs_neglit),
 
-            # even quadratic s² + a with linear numerator c1 s + c0
-            a = _lp_even_quadratic_const(den, sv)
-            if a !== nothing
-                nc = _lp_linear_coeffs(num, sv)
-                nc === nothing && return nothing
-                c0, c1 = nc
-                if _lp_positive(a)
-                    ω = processed_sqrt(a)
-                    return c1 * cos(ω * tv) + c0 * sin(ω * tv) / ω
-                elseif _lp_positive(-a)
-                    b = processed_sqrt(-a)
-                    return c1 * cosh(b * tv) + c0 * sinh(b * tv) / b
-                end
-                return nothing
-            end
-
-            # damped quadratic (s + c)² ± b² with linear numerator c1 s + c0:
-            # rewrite over u = s + c as c1 u + (c0 - c1 c), splitting the
-            # cos/cosh (u-term) and sin/sinh (constant-term) parts
-            dc = _lp_damped_coeffs(den, sv)
-            dc === nothing && return nothing
-            nc = _lp_linear_coeffs(num, sv)
-            nc === nothing && return nothing
-            c, bsq = dc
-            c0, c1 = nc
-            A = c1
-            B = simplify(c0 - c1 * c)
-            if _lp_positive(bsq)
-                ω = processed_sqrt(bsq)
-                return _lp_exp_shift(c, tv) * (A * cos(ω * tv) + (B / ω) * sin(ω * tv))
-            elseif _lp_positive(-bsq)
-                b = processed_sqrt(-bsq)
-                return _lp_exp_shift(c, tv) * (A * cosh(b * tv) + (B / b) * sinh(b * tv))
-            end
-            return nothing
-        end)),
-    ], MatchMaker.DiscrimNet)
+        # damped literal-frequency companions: (c + s)^2 + a with numeric a
+        MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
+            tv = MatchMaker.getparam(v, LAP_T)
+            exp(-v[c] * tv) * sin(w * tv) / w
+        end); vars = vs_shift_poslit, constraints = cons_c),
+        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
+            tv = MatchMaker.getparam(v, LAP_T)
+            exp(-v[c] * tv) * cos(w * tv)
+        end); vars = vs_shift_poslit, constraints = cons_c),
+        MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
+            tv = MatchMaker.getparam(v, LAP_T)
+            exp(-v[c] * tv) * sinh(w * tv) / w
+        end); vars = vs_shift_neglit, constraints = cons_c),
+        MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
+            tv = MatchMaker.getparam(v, LAP_T)
+            exp(-v[c] * tv) * cosh(w * tv)
+        end); vars = vs_shift_neglit, constraints = cons_c),
+    ], MatchMaker.BucketIndex)
 end
 
 # The inverse rule set is a typed global populated in `__init__` since
 # hashconsing doesn't survive deserialization from a precompiled image.
 # Unlike the forward table it has no runtime flags, so a single global serves all calls.
-global _INVERSE_LAPLACE_RULESET::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
+global _INVERSE_LAPLACE_RULESET::MatchMaker.RuleSet{MatchMaker.BucketIndex}
 
 function _init_inverse_laplace_ruleset()
     global _INVERSE_LAPLACE_RULESET = _build_inverse_laplace_ruleset()
