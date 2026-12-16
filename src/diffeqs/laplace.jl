@@ -524,7 +524,7 @@ function _inverse_quadratic(expr, s, t)
     A = b1 / c2                 # coefficient of (s + α)
     B = (b0 - b1*α) / c2        # constant
 
-    uβ = unwrap_const(β)
+    uβ = unwrap_const(unwrap(β))
     if uβ isa Real && uβ < 0
         # distinct real roots -> hyperbolic form
         ω = processed_sqrt(-β)
