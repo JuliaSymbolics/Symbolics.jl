@@ -23,9 +23,8 @@ end
 # whether a transform result still contains an unevaluated integral-definition fallback
 _has_integral(x) = (y = unwrap(x); y isa SymbolicT && SU.query(z -> iscall(z) && operation(z) isa Integral, y))
 
-# whether `expr` is free of the variable `var` (treats symbolic parameters as constants
-# with respect to `var`). Used to guard parameter slots in the rule tables so that, e.g.,
-# eg: rule for sin(~a*t) only matches when ~a does not contain t (preventing t from leaking into the s-domain).
+# whether `expr` is free of the variable `var` — other symbolic variables count
+# as constants, so a parameter slot guarded this way can't leak `var` into the result
 function _is_free_of(@nospecialize(expr), @nospecialize(var))::Bool
     var = unwrap(var)::SymbolicT
     expr = unwrap(expr)
@@ -52,12 +51,10 @@ const LAP_F = :ℱ
 const LAP_FUN = :𝓕
 const LAP_FNTYPE = SymbolicUtils.FnType{Tuple{Number}, Number, Nothing}
 
-# t-freeness of a candidate as a constraint over the live `LAP_T` param —
-# `(vals) -> Bool` with `vals[1]` the bound slot value and `vals[2]` the t value.
+# constraint-shaped `(vals) -> Bool` wrapper pairing a bound slot with the live `LAP_T` value
 _lp_free_of_t(vals) = _is_free_of(vals[1], vals[2])
 
-# coefficient of t in a homogeneous-linear multiple of t, with t read from the
-# live params table of the match view.
+# `_coef_of_t` with t read from the live params table of the match view
 _lp_coef(x, v) = _coef_of_t(x, MatchMaker.getparam(v, LAP_T))
 
 # `lin_t` as a constraint: the argument is a nonzero linear multiple of t
@@ -68,10 +65,9 @@ function _lp_lin_t(vals)
     return !_is_free_of(x, t) && _is_free_of(_coef_of_t(x, t), t)
 end
 
-# The recursive `laplace` calls in callable right-hand sides read the problem
-# parameters out of the match view; recursion rebinds them in a fresh workspace
-# over the same cached rule set, so it never recompiles. `s_shift` is the shift
-# applied to the frequency variable for the s-shift rules (`nothing` = unshifted).
+# recursive `laplace` from a callable right-hand side, reading the problem
+# parameters out of the match view. `s_shift` is the shift applied to the
+# frequency variable for the s-shift rules (`nothing` = unshifted).
 function _lp_recurse(v, ex, s_shift, trig_reduce)
     t = MatchMaker.getparam(v, LAP_T)
     s = MatchMaker.getparam(v, LAP_S)
@@ -88,14 +84,9 @@ function _build_laplace_ruleset(trig_reduce::Bool)
     F = MatchMaker.param(LAP_F; type = LAP_FNTYPE, shape = SU.ShapeVecT())
     f = MatchMaker.param(LAP_FUN; type = LAP_FNTYPE, shape = SU.ShapeVecT())
 
-    # pattern variables: `a`/`b` are t-free parameter slots, `c` is a segment capturing the
-    # (>= 1) t-free coefficient factors inside `exp`, `g` is the cofactor slot transformed
-    # recursively by the s-shift and frequency-differentiation rules, and `n`/`u`/`x` are
-    # plain slots. `v[x]` etc. read bound values inside callable right-hand sides.
     MatchMaker.@slots a b g n m u x
     MatchMaker.@segments c
 
-    # constraints pairing a slot with the live `param(t)` value
     free_t_a = MatchMaker.Constraint(_lp_free_of_t, [a, t])
     free_t_b = MatchMaker.Constraint(_lp_free_of_t, [b, t])
     lin_t_x = MatchMaker.Constraint(_lp_lin_t, [x, t])
@@ -110,14 +101,12 @@ function _build_laplace_ruleset(trig_reduce::Bool)
     MatchMaker.mmrule(t => 1/s^2),
     MatchMaker.mmrule(t^n => (v -> factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
-    # `sqrt` appears as both `Term(sqrt, t)` and `t^(1//2)` in subjects; MatchMaker
-    # matches literally where `@rule` unified the two, so both forms are listed
+    # `sqrt(t)` and `t^(1//2)` are distinct stored forms — both are listed
     MatchMaker.mmrule(t^(1//2) => term(sqrt, pi)/(2 * s^(3/2))),
     MatchMaker.mmrule(sqrt(t) => term(sqrt, pi)/(2 * s^(3/2))),
     MatchMaker.mmrule(t^n => (v -> term(gamma, v[n] + 1) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_frac_power))),
-    # `t^(-m)` is stored as the quotient `1/t^m`; MatchMaker matches literally where
-    # `@rule` unified the two, so the fraction-power rule needs this second form
+    # `t^(-m)` is stored as the quotient `1/t^m`
     MatchMaker.mmrule(1/t^m => (v -> term(gamma, 1 - v[m]) / MatchMaker.getparam(v, LAP_S)^(1 - v[m]));
                       vars = Dict(m => MatchMaker.slotspec(x -> _is_frac_power(-unwrap_const(x))))),
     MatchMaker.mmrule(exp(x) => (v -> (k = _lp_coef(v[x], v); 1/(-k + MatchMaker.getparam(v, LAP_S)))),
@@ -176,8 +165,8 @@ function _build_laplace_ruleset(trig_reduce::Bool)
                       vars = Dict(c => MatchMaker.segmentspec(nothing; min = 1)),
                       constraints = cons_c),
     MatchMaker.mmrule(exp(t) / g => (v -> _lp_recurse(v, 1/v[g], 1, trig_reduce))), # s-shift rule, coefficient-free exp(t)
-    # general frequency-differentiation combinator: L{t^n * g(t)} = (-1)^n d^n/ds^n L{g(t)}.
-    # Fires only when g transforms to a closed form, which also stops it looping on untransformable g.
+    # L{t^n * g(t)} = (-1)^n d^n/ds^n L{g(t)}. The nothing-on-integral guard
+    # stops the rule looping on untransformable g.
     MatchMaker.mmrule(t^n * g => (v -> (
         G = _lp_recurse(v, v[g], nothing, trig_reduce);
         nn = unwrap_const(v[n]);
@@ -282,7 +271,6 @@ function laplace(expr, f, t, F, s; rules=nothing, trig_reduce=false)
     ex = value(expr)
     transformed = rules(ex isa SymbolicT ? ex : SConst(ex))
 
-    # Check if transformation was successful
     if transformed !== nothing && !isequal(transformed, ex)
         return wrap(transformed)
     end
@@ -304,14 +292,13 @@ function laplace(expr, f, t, F, s; rules=nothing, trig_reduce=false)
 
     # unable to apply linearity, so return based on definition
     if length(terms) == 1 && length(filter(x->_is_free_of(x, t), _true_factors(terms[1]))) == 0
-        # opt-in last resort: rewrite products and powers of trigonometric/hyperbolic functions
-        # of t as sums of single harmonics, which the rules handle (e.g. 2cos(t)sin(t) -> sin(2t));
-        # only a fully transformed result is accepted, otherwise the fallback is unchanged
+        # rewrite products and powers of trig/hyperbolic functions as sums of
+        # single harmonics, which the rules handle (e.g. 2cos(t)sin(t) -> sin(2t))
         if trig_reduce
             reduced = SymbolicUtils.trig_reduce(unwrap(expr); vars = [unwrap(t)])
             if !isequal(reduced, unwrap(expr))
-                # one-shot: transform the reduced form with trig_reduce=false. Re-reducing its
-                # own output can recurse forever (a reduced term may keep an unmatchable sum arg).
+                # one-shot: re-reducing the output can recurse forever (a reduced
+                # term may keep an unmatchable sum argument)
                 transformed = laplace(wrap(reduced), f, t, F, s, rules=rules, trig_reduce=false)
                 if !_has_integral(transformed)
                     return transformed
@@ -321,7 +308,6 @@ function laplace(expr, f, t, F, s; rules=nothing, trig_reduce=false)
         return Integral(t in ClosedInterval(0, Inf))(expr*exp(-s*t))
     end
 
-    # apply linearity by splitting into terms and factoring out constants
     for term in terms
         factors = _true_factors(term)
         constant = filter(x -> _is_free_of(x, t), factors)
@@ -344,26 +330,14 @@ function processed_sqrt(x)
     return postprocess_root(term(sqrt, x))
 end
 
-# Inverse-transform rule machinery. Most rules are declarative in the same
-# style as the forward table, with two MatchMaker-specific shapes:
-#
-# - `optional` slots with `default` stand in for the additive identity, so
-#   e.g. `1/(s + optional(a))` covers both `1/s` (a = 0) and `1/(s + a)`.
-#   Identity coercion of a bare-leaf denominator requires the `BucketIndex` —
-#   the `DiscrimNet` has no transition for a leaf where the pattern expects
-#   a call.
-# - numeric frequencies can't bind through `b^2` (`9` is never stored as
-#   `3^2`), so each frequency form needs a literal-frequency companion rule
-#   matching `s^2 + a` with a sign predicate on `a` — positive for the
-#   oscillatory forms, negative for the hyperbolic ones. Those need callable
-#   right-hand sides since `processed_sqrt` must run after `a` is bound.
-#
-# Symbolic frequencies go through the `a^2`/`b^2` patterns directly; expanded
-# unfactored quadratics are not matched at all — `_inverse_quadratic` handles
-# them by completing the square, as before.
+# Inverse-transform rule table. Numeric constants never store as squares (`9`,
+# not `3^2`) and signs collapse into literals (`s^2 - 9` stores as `-9 + s^2`),
+# so frequency forms come in two versions each: `a^2`/`b^2` patterns for
+# symbolic frequencies, and `s^2 + a` patterns with a sign predicate on `a`
+# for numeric ones, where `a` binds the squared frequency directly. Expanded
+# unfactored quadratics match neither — `_inverse_quadratic` completes the
+# square for those.
 
-# positive resp. negative numeric constant — the sign predicates selecting
-# between the oscillatory and hyperbolic literal-frequency rules
 _lp_poslit(x) = (ux = unwrap_const(x); ux isa Real && ux > 0)
 _lp_neglit(x) = (ux = unwrap_const(x); ux isa Real && ux < 0)
 
@@ -373,14 +347,10 @@ function _build_inverse_laplace_ruleset()
     slot = MatchMaker.slot
     optional = MatchMaker.optional
 
-    # pattern variables: `a`/`b`/`c` are s-free parameter slots (frequency, shift,
-    # phase) guarded by constraints pairing them with the live `param(s)` value,
-    # and `n` is a literal-exponent slot. `optional` occurrences bind the head
-    # identity when the shift is absent, unifying the bare-`s` and shifted forms.
     @syms a b c n
 
-    # s-freeness of a candidate as a constraint over the live `LAP_S` param —
-    # same shape as the forward table's t-freeness constraints
+    # frequency/shift/phase slots must not bind expressions containing s, or s
+    # leaks into the t-domain result
     free_s(vals) = _is_free_of(vals[1], vals[2])
     cons_a = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(a), s])]
     cons_ab = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(a), s]), MatchMaker.Constraint(free_s, [slot(b), s])]
@@ -388,8 +358,6 @@ function _build_inverse_laplace_ruleset()
     cons_bc = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(b), s]), MatchMaker.Constraint(free_s, [slot(c), s])]
     cons_c = MatchMaker.Constraint[MatchMaker.Constraint(free_s, [slot(c), s])]
 
-    # `b + a == 0` resp. `b - 3a == 0` — pairing a numerator constant slot with
-    # the denominator's squared frequency for the negative/scaled numerator forms
     neg_ab(vals) = SU._iszero(vals[1] + vals[2])
     triple_ab(vals) = SU._iszero(vals[1] - 3vals[2])
     cons_neg_ab = MatchMaker.Constraint[MatchMaker.Constraint(neg_ab, [slot(b), slot(a)])]
@@ -409,13 +377,10 @@ function _build_inverse_laplace_ruleset()
     vs_ab_num = Dict(a => possq)
 
     return MatchMaker.RuleSet(MatchMaker.CompiledRule[
-        # linear denominator: 1/(s + a) -> exp(-a t), a = 0 covers 1/s
         MatchMaker.mmrule(1/(s + optional(a)) => (v ->
             SU._iszero(v[a]) ? 1 : exp(-v[a] * MatchMaker.getparam(v, LAP_T)));
                           vars = Dict(a => freeshift), constraints = cons_a),
 
-        # power rules 1/(s + a)^n -> t^(n-1) exp(-a t)/factorial(n-1) resp. /gamma(n),
-        # a = 0 covers the bare 1/s^n forms
         MatchMaker.mmrule(1/(s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
             nn = unwrap_const(v[n])
@@ -429,7 +394,6 @@ function _build_inverse_laplace_ruleset()
         end); vars = vs_power_frac, constraints = cons_a),
         MatchMaker.mmrule(1/(2 * s^(3/2)) => processed_sqrt(t)/term(sqrt, pi)),
 
-        # oscillatory quadratic denominators, symbolic frequency: a^2 + s^2 forms
         MatchMaker.mmrule(1/(slot(a)^2 + s^2) => sin(slot(a)*t)/slot(a); constraints = cons_a),
         MatchMaker.mmrule(s/(slot(a)^2 + s^2) => cos(slot(a)*t); constraints = cons_a),
         MatchMaker.mmrule(s/(slot(a)^2 + s^2)^2 => t*sin(slot(a)*t)/(2slot(a)); constraints = cons_a),
@@ -439,23 +403,19 @@ function _build_inverse_laplace_ruleset()
         MatchMaker.mmrule(s*(-slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => cos(slot(a)*t) - slot(a)*t*sin(slot(a)*t); constraints = cons_a),
         MatchMaker.mmrule(s*(3*slot(a)^2 + s^2)/(slot(a)^2 + s^2)^2 => cos(slot(a)*t) + slot(a)*t*sin(slot(a)*t); constraints = cons_a),
 
-        # phase-shifted forms (s sin b + a cos b)/(a^2 + s^2) -> sin(b + a t) and the cos companion
         MatchMaker.mmrule((s*sin(slot(b)) + slot(a)*cos(slot(b)))/(slot(a)^2 + s^2) => sin(slot(b) + slot(a)*t); constraints = cons_ab),
         MatchMaker.mmrule((s*cos(slot(b)) - slot(a)*sin(slot(b)))/(slot(a)^2 + s^2) => cos(slot(b) + slot(a)*t); constraints = cons_ab),
 
-        # hyperbolic quadratic denominators, symbolic frequency: s^2 - b^2 forms
         MatchMaker.mmrule(1/(s^2 - slot(b)^2) => sinh(slot(b)*t)/slot(b); constraints = cons_b),
         MatchMaker.mmrule(s/(s^2 - slot(b)^2) => cosh(slot(b)*t); constraints = cons_b),
 
-        # damped quadratic denominators, symbolic frequency: (c + s)^2 +/- b^2 forms
         MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(b)^2) => exp(-slot(c)*t)*sin(slot(b)*t)/slot(b); constraints = cons_bc),
         MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 + slot(b)^2) => exp(-slot(c)*t)*cos(slot(b)*t); constraints = cons_bc),
         MatchMaker.mmrule(1/((slot(c) + s)^2 - slot(b)^2) => exp(-slot(c)*t)*sinh(slot(b)*t)/slot(b); constraints = cons_bc),
         MatchMaker.mmrule((slot(c) + s)/((slot(c) + s)^2 - slot(b)^2) => exp(-slot(c)*t)*cosh(slot(b)*t); constraints = cons_bc),
 
-        # literal-frequency companions: numeric constants never store as squares,
-        # so `a` binds the squared frequency directly and `processed_sqrt` must
-        # run after binding — hence callable right-hand sides
+        # numeric-frequency rules: callable right-hand sides because
+        # `processed_sqrt` must run after `a` is bound
         MatchMaker.mmrule(1/(s^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
             sin(w * MatchMaker.getparam(v, LAP_T)) / w
         end); vars = vs_poslit),
@@ -472,10 +432,9 @@ function _build_inverse_laplace_ruleset()
             tv = MatchMaker.getparam(v, LAP_T)
             (sin(w * tv) + w * tv * cos(w * tv)) / (2w)
         end); vars = vs_poslit),
-        # numerators involving negative or scaled copies of the frequency can't be
-        # written with `-a`/`3a` pattern terms — numeric signs and coefficients
-        # collapse into literals — so the numerator constant is its own slot `b`,
-        # constraint-paired to the denominator frequency (`b + a == 0` resp. `b - 3a == 0`)
+        # `-a`/`3a` can't be pattern terms for numeric frequencies (signs and
+        # coefficients collapse into literals), so the numerator constant is its
+        # own slot constraint-paired to the denominator frequency
         MatchMaker.mmrule((slot(b) + s^2)/(s^2 + slot(a))^2 => (v -> let w = processed_sqrt(v[a])
             MatchMaker.getparam(v, LAP_T) * cos(w * MatchMaker.getparam(v, LAP_T))
         end); vars = vs_ab_num, constraints = cons_neg_ab),
@@ -488,14 +447,12 @@ function _build_inverse_laplace_ruleset()
             cos(w * tv) + w * tv * sin(w * tv)
         end); vars = vs_ab_num, constraints = cons_3a_ab),
 
-        # hyperbolic literal-frequency companions: the constant term is negative
         MatchMaker.mmrule(1/(s^2 + slot(a)) => (v -> let w = processed_sqrt(-v[a])
             sinh(w * MatchMaker.getparam(v, LAP_T)) / w
         end); vars = vs_neglit),
         MatchMaker.mmrule(s/(s^2 + slot(a)) => (v -> cosh(processed_sqrt(-v[a]) * MatchMaker.getparam(v, LAP_T)));
                           vars = vs_neglit),
 
-        # damped literal-frequency companions: (c + s)^2 + a with numeric a
         MatchMaker.mmrule(1/((slot(c) + s)^2 + slot(a)) => (v -> let w = processed_sqrt(v[a])
             tv = MatchMaker.getparam(v, LAP_T)
             exp(-v[c] * tv) * sin(w * tv) / w
@@ -512,22 +469,18 @@ function _build_inverse_laplace_ruleset()
             tv = MatchMaker.getparam(v, LAP_T)
             exp(-v[c] * tv) * cosh(w * tv)
         end); vars = vs_shift_neglit, constraints = cons_c),
-    ], MatchMaker.BucketIndex)
+    ], MatchMaker.DiscrimNet)
 end
 
-# The inverse rule set is a typed global populated in `__init__` since
-# hashconsing doesn't survive deserialization from a precompiled image.
-# Unlike the forward table it has no runtime flags, so a single global serves all calls.
-global _INVERSE_LAPLACE_RULESET::MatchMaker.RuleSet{MatchMaker.BucketIndex}
+# typed global populated in `__init__` for the same reason as the forward rule sets
+global _INVERSE_LAPLACE_RULESET::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
 
 function _init_inverse_laplace_ruleset()
     global _INVERSE_LAPLACE_RULESET = _build_inverse_laplace_ruleset()
     return nothing
 end
 
-# F and f aren't used in the rules themselves, but are accepted for
-# future-proofing and symmetry with `transform_rules`. Returns a per-call
-# `MatchMaker.RuleWorkspace` over the shared compiled rule set.
+# F and f aren't used here, but are here for future-proofing
 function inverse_transform_rules(F, s, f, t)
     s, t = value(s), value(t)
     params = Dict{Symbol, SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}(
@@ -637,7 +590,6 @@ function inverse_laplace(expr, F, s, f, t; rules=nothing, warns=true)
     ex = value(expr)
     transformed = rules(ex isa SymbolicT ? ex : SConst(ex))
 
-    # Check if transformation was successful
     if transformed !== nothing && !isequal(transformed, ex)
         return wrap(transformed)
     end
@@ -653,7 +605,6 @@ function inverse_laplace(expr, F, s, f, t; rules=nothing, warns=true)
         return nothing # no result
     end
 
-    # apply linearity by splitting into terms and factoring out constants
     for term in _terms
         factors = _true_factors(term)
         constant = filter(x -> _is_free_of(x, s), factors)
