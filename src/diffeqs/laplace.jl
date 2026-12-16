@@ -354,18 +354,6 @@ end
 # substitution-based polynomial algebra. A callable RHS returning `nothing`
 # rejects the match and the workspace moves on to the next candidate rule.
 
-# zero/one test for possibly-Const-wrapped coefficients — `isequal(x, 0)`
-# fails on Const(0) since the plain `0` never wraps, so compare through
-# `unwrap_const`; a non-constant symbolic is never zero/one here
-function _lp_iszero(x)
-    ux = unwrap_const(x)
-    return ux isa Number ? iszero(ux) : false
-end
-function _lp_isone(x)
-    ux = unwrap_const(x)
-    return ux isa Number ? isone(ux) : false
-end
-
 # coefficients `[c0, c1, ..., c_deg]` of `x` as a polynomial in `var` up to
 # degree `deg`, each free of `var`; `nothing` when `x` is not such a polynomial.
 # c_d is the d-th derivative of `x` at `var = 0` divided by d!.
@@ -380,7 +368,7 @@ function _lp_poly_coeffs(x, var, deg)
         _is_free_of(c, var) || return nothing
         push!(coeffs, c / factorial(d))
     end
-    _lp_iszero(expand(x - sum(coeffs[d+1] * var^d for d in 0:deg))) || return nothing
+    SU._iszero(expand(x - sum(coeffs[d+1] * var^d for d in 0:deg))) || return nothing
     return coeffs
 end
 
@@ -397,7 +385,7 @@ end
 function _lp_shift_of(x, s)
     coeffs = _lp_linear_coeffs(x, s)
     coeffs === nothing && return nothing
-    _lp_isone(coeffs[2]) || return nothing
+    SU._isone(coeffs[2]) || return nothing
     return coeffs[1]
 end
 
@@ -406,9 +394,9 @@ end
 function _lp_even_quadratic_const(x, s)
     coeffs = _lp_poly_coeffs(x, s, 2)
     coeffs === nothing && return nothing
-    _lp_isone(coeffs[3]) || return nothing
-    _lp_iszero(coeffs[2]) || return nothing
-    _lp_iszero(coeffs[1]) && return nothing
+    SU._isone(coeffs[3]) || return nothing
+    SU._iszero(coeffs[2]) || return nothing
+    SU._iszero(coeffs[1]) && return nothing
     return coeffs[1]
 end
 
@@ -418,17 +406,17 @@ end
 function _lp_damped_coeffs(x, s)
     coeffs = _lp_poly_coeffs(x, s, 2)
     coeffs === nothing && return nothing
-    _lp_isone(coeffs[3]) || return nothing
+    SU._isone(coeffs[3]) || return nothing
     c = simplify(coeffs[2] / 2)
     bsq = simplify(coeffs[1] - c^2)
-    _lp_iszero(bsq) && return nothing
+    SU._iszero(bsq) && return nothing
     return (c, bsq)
 end
 
 # `exp(-c t)` folding the zero shift to the constant 1 — otherwise `1/s`
 # inverts to `exp(0)` instead of `1`, since a Const-wrapped zero never
 # evaluates the exponential
-_lp_exp_shift(c, t) = _lp_iszero(c) ? one(typeof(c)) : exp(-c * t)
+_lp_exp_shift(c, t) = SU._iszero(c) ? one(typeof(c)) : exp(-c * t)
 
 # inverse transform of `num/(ω² + s²)²` for the squared-denominator table
 # numerators (1, s, s², -ω² + s² and their scaled pure forms); `nothing` when
@@ -440,20 +428,20 @@ function _lp_inverse_squared_even(num, a, s, t)
     if nc !== nothing
         c0, c1 = nc
         # s/(ω²+s²)² -> t sin(ωt)/(2ω)
-        _lp_iszero(c0) && return c1 * t * sin(ω * t) / (2ω)
+        SU._iszero(c0) && return c1 * t * sin(ω * t) / (2ω)
         # 1/(ω²+s²)² -> (sin(ωt) - ωt cos(ωt))/(2ω³)
-        _lp_iszero(c1) && _lp_isone(c0) &&
+        SU._iszero(c1) && SU._isone(c0) &&
             return (sin(ω * t) - ω * t * cos(ω * t)) / (2 * ω^3)
     end
     # quadratic-in-s numerators: the pure s² and -ω² + s² forms
     qc = _lp_poly_coeffs(num, s, 2)
     qc === nothing && return nothing
     n0, n1, n2 = qc
-    _lp_iszero(n1) || return nothing
-    if _lp_iszero(n0) && _lp_isone(n2)
+    SU._iszero(n1) || return nothing
+    if SU._iszero(n0) && SU._isone(n2)
         # s²/(ω²+s²)² -> (sin(ωt) + ωt cos(ωt))/(2ω)
         return (sin(ω * t) + ω * t * cos(ω * t)) / (2ω)
-    elseif _lp_iszero(expand(n0 + a)) && _lp_isone(n2)
+    elseif SU._iszero(expand(n0 + a)) && SU._isone(n2)
         # (-ω² + s²)/(ω²+s²)² -> t cos(ωt)
         return t * cos(ω * t)
     end
@@ -530,7 +518,7 @@ function _build_inverse_laplace_ruleset()
 
             # linear denominator s + a -> exp(-a t); a = 0 is 1/s -> 1
             lc = _lp_linear_coeffs(den, sv)
-            if lc !== nothing && _lp_isone(lc[2])
+            if lc !== nothing && SU._isone(lc[2])
                 return num * _lp_exp_shift(lc[1], tv)
             end
 
