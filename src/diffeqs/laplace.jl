@@ -379,7 +379,11 @@ function _build_inverse_laplace_ruleset()
 
     neg_ab(vals) = SU._iszero(vals[1] + vals[2])
     triple_ab(vals) = SU._iszero(vals[1] - 3 * vals[2])
-    sq_wa(vals) = SU._iszero(vals[1]^2 - vals[2])
+    # exact numbers are squared as BigInt so that the square cannot wrap around
+    function sq_wa(vals)
+        coeff = unwrap_const(vals[1])
+        return SU._iszero((coeff isa Union{Integer, Rational} ? big(coeff) : coeff)^2 - vals[2])
+    end
     cons_neg_ab = MatchMaker.Constraint[free_a, MatchMaker.Constraint(neg_ab, [slot(b), slot(a)])]
     cons_3a_ab = MatchMaker.Constraint[free_a, MatchMaker.Constraint(triple_ab, [slot(b), slot(a)])]
     cons_phase = MatchMaker.Constraint[free_a, free_b, free_w, MatchMaker.Constraint(sq_wa, [segment(w), slot(a)])]
@@ -619,7 +623,7 @@ function inverse_laplace(expr, F, s, f, t; rules=nothing, warns=true)
         if !isempty(constant)
             transformed_term = inverse_laplace(prod(non_constant), F, s, f, t, rules=rules, warns=warns)
             isnothing(transformed_term) && return nothing
-            result += transformed_term * constant[1]
+            result += transformed_term * prod(constant)
         else
             transformed_term = inverse_laplace(term, F, s, f, t, rules=rules, warns=warns)
             isnothing(transformed_term) && return nothing

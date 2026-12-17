@@ -146,6 +146,34 @@ end
 @variables c d
 @test isequal(inverse_laplace(c/(s+d), F, s, f, t; warns=false), c*exp(-d*t))
 
+# every constant factor of a term is kept, and sin(b + a*t) is only recognized when the
+# cos(b) coefficient squares to the constant in the denominator
+@testset "inverse_laplace constant factors" begin
+    d0 = Dict(a => 2, b => 0.7, c => 5, d => 3, t => 1.3)
+    ilval(ex) = Float64(Symbolics.value(substitute(inverse_laplace(ex, F, s, f, t; warns=false), d0; fold=Val(true))))
+    @test ilval(a*b/(s+d)) ≈ 2*0.7*exp(-3*1.3)
+    @test ilval(a/(c*(s+d))) ≈ (2/5)*exp(-3*1.3)
+    @test ilval(4cos(b)/(s^2+4)) ≈ 2cos(0.7)*sin(2.6)
+    @test ilval((s*sin(b) + 4cos(b))/(s^2+4)) ≈ sin(0.7)*cos(2.6) + 2cos(0.7)*sin(2.6)
+    @test ilval((s*sin(b) + 2cos(b))/(s^2+4)) ≈ sin(0.7 + 2.6)
+    @test ilval((s*sin(b) - 2cos(b))/(s^2+4)) ≈ sin(0.7 - 2.6)
+    @test ilval((s*cos(b) - 4sin(b))/(s^2+4)) ≈ cos(0.7)*cos(2.6) - 2sin(0.7)*sin(2.6)
+    # symbolic frequency: inverts the forward transform of sin(b + a*t)
+    @test isequal(inverse_laplace(laplace(sin(b + a*t), f, t, F, s), F, s, f, t; warns=false), sin(b + a*t))
+end
+
+# the sin(b + a*t) rule needs a and b free of s, and must not wrap around when squaring a
+@testset "inverse_laplace sin(b + a*t) guards" begin
+    il(ex) = inverse_laplace(ex, F, s, f, t; warns=false)
+    @test il((s*sin(s) + 2cos(s))/(s^2+4)) === nothing
+    @test il((s*sin(b) + sin(s)*cos(b))/(s^2+sin(s)^2)) === nothing
+    a0 = 4294967298 # a0^2 wraps around to 17179869188 in Int64
+    ω = sqrt(17179869188)
+    res = il((s*sin(b) + a0*cos(b))/(s^2 + 17179869188))
+    @test Float64(Symbolics.value(substitute(res, Dict(b => 0.7, t => 1e-5); fold=Val(true)))) ≈
+          sin(0.7)*cos(ω*1e-5) + (a0/ω)*cos(0.7)*sin(ω*1e-5)
+end
+
 # direct inverse_transform_rules coverage: symbolic/numeric phase-shift, symbolic non-square, hyperbolic
 let ws = Symbolics.inverse_transform_rules(F, s, f, t)
     @test isequal(Symbolics.wrap(ws(Symbolics.value(1/(s^2 + a)))), sin(Symbolics.processed_sqrt(a)*t)/Symbolics.processed_sqrt(a))
