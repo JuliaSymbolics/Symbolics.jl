@@ -264,6 +264,70 @@ let
         @test alloc12 < 2_000_000
     end
 
+    # Compound-binder two_scopes must not scale exponentially
+    let
+        function two_scopes_compound(depth)
+            @variables s_c a_c(s_c)[1:14] b_c(s_c)[1:14] w_c h_c(..) k_c(..)
+            ex = k_c(collect(a_c)...)
+            for j in 1:depth
+                ia = Integral(a_c[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ib = Integral(b_c[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ex = h_c(ia(ex), ib(ex))
+            end
+            return [Differential(w_c)(ex)], [w_c]
+        end
+        ops4, vars4 = two_scopes_compound(4)
+        ops12, vars12 = two_scopes_compound(12)
+        Symbolics.jacobian(ops4, vars4)
+        alloc12 = @allocated j12 = Symbolics.jacobian(ops12, vars12)
+        @test iszero(only(j12))
+        @test alloc12 < 2_000_000
+    end
+
+    # Many integrals sharing a large non-integral sub-DAG must not re-walk it O(M * N) times
+    let
+        @variables x_sh t_sh w_sh f_sh(..)
+        shared_dag = foldl((e, _) -> f_sh(e), 1:500; init = x_sh)
+        integrals = sum(Integral(t_sh in Symbolics.DomainSets.ClosedInterval(0, i))(shared_dag) for i in 1:100)
+        Symbolics.jacobian([Integral(t_sh in Symbolics.DomainSets.ClosedInterval(0, 1))(f_sh(x_sh))], [w_sh])
+        alloc_sh = @allocated res_sh = Symbolics.jacobian([integrals], [w_sh])
+        @test iszero(only(res_sh))
+        @test alloc_sh < 5_000_000
+    end
+
+    # Shadowed-limit definite integrals must preserve limit dependencies
+    let
+        @variables x_lim u_lim(..) v_lim(..) y_lim
+        I1 = Integral(x_lim in Symbolics.DomainSets.ClosedInterval(0, x_lim))(x_lim)
+        I2 = Integral(x_lim in Symbolics.DomainSets.ClosedInterval(x_lim, 2x_lim))(u_lim(x_lim))
+        I3 = Integral(x_lim in Symbolics.DomainSets.ClosedInterval(1, x_lim))(u_lim(x_lim))
+        I4 = Integral(y_lim in Symbolics.DomainSets.ClosedInterval(1, v_lim(x_lim)))(u_lim(y_lim))
+        @test isequal(only(Symbolics.jacobian([I1], [x_lim])), Symbolics.derivative(I1, x_lim))
+        @test isequal(only(Symbolics.jacobian([I2], [x_lim])), Symbolics.derivative(I2, x_lim))
+        @test isequal(only(Symbolics.hessian(I3, [x_lim])), Symbolics.derivative(Symbolics.derivative(I3, x_lim), x_lim))
+        @test isequal(only(Symbolics.jacobian([I4], [x_lim])), Symbolics.derivative(I4, x_lim))
+    end
+
+    # Array-shaped getindex slice terms must retain parent array dependencies
+    let
+        @variables xa[1:3] ya[1:3] t_sl wt(t_sl)[1:3]
+        sl_range = SymbolicUtils.term(getindex, unwrap(xa), 1:2; type = Vector{Real}, shape = [1:2])
+        sl_colon = SymbolicUtils.term(getindex, unwrap(xa), Colon(); type = Vector{Real}, shape = [1:3])
+        sl_ya = SymbolicUtils.term(getindex, unwrap(ya), 1:2; type = Vector{Real}, shape = [1:2])
+        sl_wt = SymbolicUtils.term(getindex, unwrap(wt), 1:2; type = Vector{Real}, shape = [1:2])
+        ex_norm = Num(SymbolicUtils.term(norm, sl_range; type = Real))
+        ex_dot = Num(SymbolicUtils.term(dot, sl_range, sl_ya; type = Real))
+        ex_colon = Num(SymbolicUtils.term(norm, sl_colon; type = Real))
+        ex_wt = Num(SymbolicUtils.term(norm, sl_wt; type = Real))
+        @test isequal(Symbolics.jacobian([ex_norm], collect(xa)), reshape([Symbolics.derivative(ex_norm, v) for v in collect(xa)], 1, 3))
+        @test isequal(Symbolics.jacobian([ex_dot], collect(xa)), reshape([Symbolics.derivative(ex_dot, v) for v in collect(xa)], 1, 3))
+        @test isequal(Symbolics.jacobian([ex_colon], collect(xa)), reshape([Symbolics.derivative(ex_colon, v) for v in collect(xa)], 1, 3))
+        @test isequal(Symbolics.jacobian([ex_wt], collect(wt)), reshape([Symbolics.derivative(ex_wt, v) for v in collect(wt)], 1, 3))
+        @test isequal(Symbolics.hessian(ex_norm, collect(xa)), Symbolics.jacobian([Symbolics.derivative(ex_norm, v) for v in collect(xa)], collect(xa)))
+        ex_sum = Num(SymbolicUtils.term(sum, sl_range; type = Real))
+        @test_throws "Differentiation with array expressions is not yet supported" Symbolics.jacobian([ex_sum], collect(xa); scalarize = Val(false))
+    end
+
     # Resolvable nested differentials normalize to 0 while unresolved derivatives are preserved
     let
         @variables t_nd x_nd u_nd(t_nd)
@@ -1136,7 +1200,7 @@ end
     @test isequal(Symbolics.jacobian([nested], [s]), reshape([0], 1, 1))
 
     # an element access does not mark the whole array, or every element would be differentiated
-    vs = Symbolics._augment_with_call_args!(SymbolicUtils.search_variables(unwrap(x[1] * w[2])))
+    vs = Symbolics._collect_free_dependencies(unwrap(x[1] * w[2]))
     @test !(unwrap(x) in vs)
     @test !(unwrap(w) in vs)
     @test unwrap(t) in vs

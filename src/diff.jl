@@ -1025,132 +1025,247 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
     return result
 end
 
+@inline _is_scalar_integer_index(idx) = unwrap_const(idx) isa Integer
+
+@inline function _is_scalar_indexed_element(ex::BasicSymbolic{VartypeT})
+    is_scalar_indexed(ex) || return false
+    SymbolicUtils.is_array_shape(SymbolicUtils.shape(ex)) && return false
+    return all(_is_scalar_integer_index, @view SymbolicUtils.arguments(ex)[2:end])
+end
+
 function _is_atomic_integral_binder(bv)
     SymbolicUtils.iscall(bv) || return true
-    is_scalar_indexed(bv) && return all(_is_literal_index, @view SymbolicUtils.arguments(bv)[2:end])
-    return false
+    return _is_scalar_indexed_element(bv)
 end
 
-function _collect_free_dependencies(root)
-    integral_memo = Dict{Tuple{Any, Vector{Any}}, Set{Any}}()
-
-    function _indexed_producer_deps!(indexed_expr, compound_bvars::Vector{Any}, out_deps::Set{Any}, visited::Set{Any})
-        if is_scalar_indexed(indexed_expr)
-            args = SymbolicUtils.arguments(indexed_expr)
-            if all(_is_literal_index, @view args[2:end])
-                _indexed_producer_deps!(args[1], compound_bvars, out_deps, visited)
-            else
-                for arg in args
-                    free_deps_into!(arg, compound_bvars, out_deps, visited)
-                end
-            end
-        elseif SymbolicUtils.iscall(indexed_expr)
-            for subarg in SymbolicUtils.arguments(indexed_expr)
-                free_deps_into!(subarg, compound_bvars, out_deps, visited)
-            end
-        end
-    end
-
-    function free_deps_into!(ex_raw, compound_bvars::Vector{Any}, out_deps::Set{Any}, visited::Set{Any})
-        ex = unwrap(ex_raw)
-        if any(cb -> isequal(ex, cb), compound_bvars)
-            return
-        end
-        if !SymbolicUtils.iscall(ex)
-            SymbolicUtils.isconst(ex) || push!(out_deps, ex)
-            return
-        end
-        ex in visited && return
+function _collect_integral_compound_bvars(root::SymbolicT)
+    has_integral = false
+    all_compound_bvars = Set{SymbolicT}()
+    visited = Set{SymbolicT}()
+    worklist = SymbolicT[root]
+    while !isempty(worklist)
+        ex = pop!(worklist)
+        SymbolicUtils.iscall(ex) || continue
+        ex in visited && continue
         push!(visited, ex)
-
         o = SymbolicUtils.operation(ex)
         if o isa Integral
-            key = (ex, compound_bvars)
-            cached = get(integral_memo, key, nothing)
-            if cached !== nothing
-                union!(out_deps, cached)
-                return
-            end
+            has_integral = true
             bvar = o.domain.variables
             raw_bvars = bvar isa Union{Tuple, AbstractVector} ? bvar : (bvar,)
-            atomic_bvars = Set{Any}()
-            child_compound = compound_bvars
             for raw_bv in raw_bvars
                 bv = unwrap(raw_bv)
-                if _is_atomic_integral_binder(bv)
-                    push!(atomic_bvars, bv)
-                elseif !any(cb -> isequal(bv, cb), child_compound)
-                    if child_compound === compound_bvars
-                        child_compound = copy(compound_bvars)
-                    end
-                    push!(child_compound, bv)
+                if bv isa SymbolicT && !_is_atomic_integral_binder(bv)
+                    push!(all_compound_bvars, bv)
                 end
             end
-            if child_compound !== compound_bvars
-                sort!(child_compound; by=hash)
-            end
-            sub_deps = Set{Any}()
-            sub_visited = Set{Any}()
-            for arg in SymbolicUtils.arguments(ex)
-                free_deps_into!(arg, child_compound, sub_deps, sub_visited)
-            end
-            for bv in atomic_bvars
-                delete!(sub_deps, bv)
-            end
-            integral_memo[key] = sub_deps
-            union!(out_deps, sub_deps)
-        elseif is_scalar_indexed(ex)
-            push!(out_deps, ex)
-            args = SymbolicUtils.arguments(ex)
-            if all(_is_literal_index, @view args[2:end])
-                _indexed_producer_deps!(args[1], compound_bvars, out_deps, visited)
-            else
-                for arg in args
-                    free_deps_into!(arg, compound_bvars, out_deps, visited)
+            dom = o.domain.domain
+            if dom isa AbstractInterval
+                for ep in IntervalSets.endpoints(dom)
+                    ep_u = unwrap(ep)
+                    ep_u isa SymbolicT && push!(worklist, ep_u)
                 end
-            end
-        else
-            push!(out_deps, ex)
-            for arg in SymbolicUtils.arguments(ex)
-                free_deps_into!(arg, compound_bvars, out_deps, visited)
             end
         end
+        for arg in SymbolicUtils.arguments(ex)
+            arg isa SymbolicT && push!(worklist, arg)
+        end
     end
-
-    out_deps = Set{Any}()
-    free_deps_into!(root, Any[], out_deps, Set{Any}())
-    return out_deps
+    return has_integral, all_compound_bvars
 end
 
-function _augment_with_call_args!(vs)
-    extra = SymbolicT[]
-    nested = Set{SymbolicT}() # every subexpression of array variable arguments
-    expanded = nothing # array variables whose arguments are already in `nested`
-    for s in vs
-        SymbolicUtils.iscall(s) || continue
-        args = SymbolicUtils.arguments(s)
-        # A literal element `arr[1]` of a variable is not an occurrence of the whole of
-        # `arr`; only what `arr` depends on is, such as `t` in `arr(t + 1)[1]`.
-        if is_scalar_indexed(s) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(args, 1))
-            arr = args[1]
-            SymbolicUtils.issym(arr) && continue
-            if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
-                expanded === nothing && (expanded = Set{SymbolicT}())
-                arr in expanded && continue
-                push!(expanded, arr)
-                for arg in SymbolicUtils.arguments(arr)
-                    arg in nested && continue
-                    # Record every subexpression. One recorded earlier is reported as atomic,
-                    # to walk it only once; `arg` itself may be asked about more than once.
-                    record = x -> x !== arg && x in nested || (push!(nested, x); false)
-                    SymbolicUtils.search_variables!(nested, arg; is_atomic = record)
+function _collect_free_dependencies(root_raw)
+    root = unwrap(root_raw)
+    if !(root isa SymbolicT)
+        return Set{SymbolicT}()
+    end
+    if !SymbolicUtils.iscall(root)
+        return SymbolicUtils.isconst(root) ? Set{SymbolicT}() : Set{SymbolicT}((root,))
+    end
+
+    has_integral, all_compound_bvars = _collect_integral_compound_bvars(root)
+
+    if !has_integral
+        out_deps = Set{SymbolicT}()
+        visited = Set{SymbolicT}()
+
+        function walk_indexed_producer!(producer)
+            if _is_scalar_indexed_element(producer)
+                walk_indexed_producer!(SymbolicUtils.arguments(producer)[1])
+            elseif SymbolicUtils.iscall(producer)
+                for subarg in SymbolicUtils.arguments(producer)
+                    walk!(subarg)
                 end
-                continue
             end
         end
-        append!(extra, args)
+
+        function walk!(ex_raw)
+            ex = unwrap(ex_raw)
+            ex isa SymbolicT || return
+            if !SymbolicUtils.iscall(ex)
+                SymbolicUtils.isconst(ex) || push!(out_deps, ex)
+                return
+            end
+            ex in visited && return
+            push!(visited, ex)
+            push!(out_deps, ex)
+            if _is_scalar_indexed_element(ex)
+                walk_indexed_producer!(SymbolicUtils.arguments(ex)[1])
+            else
+                for arg in SymbolicUtils.arguments(ex)
+                    walk!(arg)
+                end
+            end
+        end
+
+        walk!(root)
+        return out_deps
     end
-    return union!(vs, extra, nested)
+
+    node_memo = Dict{SymbolicT, Set{SymbolicT}}()
+
+    function indexed_producer_into!(producer, deps::Set{SymbolicT})
+        if producer isa SymbolicT && producer in all_compound_bvars
+            push!(deps, producer)
+            return
+        end
+        if producer isa SymbolicT && _is_scalar_indexed_element(producer)
+            indexed_producer_into!(SymbolicUtils.arguments(producer)[1], deps)
+        elseif SymbolicUtils.iscall(producer)
+            for subarg in SymbolicUtils.arguments(producer)
+                union_deps!(deps, subarg)
+            end
+        end
+    end
+
+    function union_deps!(deps::Set{SymbolicT}, ex_raw)
+        ex = unwrap(ex_raw)
+        ex isa SymbolicT || return
+        if !SymbolicUtils.iscall(ex)
+            SymbolicUtils.isconst(ex) || push!(deps, ex)
+            return
+        end
+        if ex in all_compound_bvars
+            push!(deps, ex)
+            return
+        end
+        union!(deps, compute_deps(ex))
+    end
+
+    function expand_deferred_cbs!(deps::Set{SymbolicT})
+        expanded_cbs = Set{SymbolicT}()
+        cb_worklist = SymbolicT[d for d in deps if d in all_compound_bvars]
+        while !isempty(cb_worklist)
+            cb = pop!(cb_worklist)
+            cb in expanded_cbs && continue
+            push!(expanded_cbs, cb)
+            if _is_scalar_indexed_element(cb)
+                before = length(deps)
+                indexed_producer_into!(SymbolicUtils.arguments(cb)[1], deps)
+                if length(deps) > before
+                    for d in deps
+                        (d in all_compound_bvars && !(d in expanded_cbs)) && push!(cb_worklist, d)
+                    end
+                end
+            else
+                for arg in SymbolicUtils.arguments(cb)
+                    arg_u = unwrap(arg)
+                    arg_u isa SymbolicT || continue
+                    if !SymbolicUtils.iscall(arg_u)
+                        SymbolicUtils.isconst(arg_u) || push!(deps, arg_u)
+                    elseif arg_u in all_compound_bvars
+                        push!(deps, arg_u)
+                        !(arg_u in expanded_cbs) && push!(cb_worklist, arg_u)
+                    else
+                        sub = compute_deps(arg_u)
+                        for d in sub
+                            push!(deps, d)
+                            (d in all_compound_bvars && !(d in expanded_cbs)) && push!(cb_worklist, d)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    function compute_deps(ex::SymbolicT)::Set{SymbolicT}
+        cached = get(node_memo, ex, nothing)
+        cached !== nothing && return cached
+
+        deps = Set{SymbolicT}()
+        o = SymbolicUtils.operation(ex)
+        if o isa Integral
+            bvar = o.domain.variables
+            has_cbs = !isempty(all_compound_bvars)
+            single_atomic = false
+            local single_bv::SymbolicT
+            local atomic_bvars::Set{SymbolicT}
+            local compound_bvars::Set{SymbolicT}
+            if !(bvar isa Union{Tuple, AbstractVector})
+                bv = unwrap(bvar)
+                if bv isa SymbolicT && _is_atomic_integral_binder(bv)
+                    single_atomic = true
+                    single_bv = bv
+                end
+            end
+            if !single_atomic
+                raw_bvars = bvar isa Union{Tuple, AbstractVector} ? bvar : (bvar,)
+                atomic_bvars = Set{SymbolicT}()
+                compound_bvars = Set{SymbolicT}()
+                for raw_bv in raw_bvars
+                    bv = unwrap(raw_bv)
+                    bv isa SymbolicT || continue
+                    if _is_atomic_integral_binder(bv)
+                        push!(atomic_bvars, bv)
+                    else
+                        push!(compound_bvars, bv)
+                    end
+                end
+            end
+            for arg in SymbolicUtils.arguments(ex)
+                union_deps!(deps, arg)
+            end
+            if has_cbs
+                if single_atomic
+                    any(d -> d in all_compound_bvars, deps) && expand_deferred_cbs!(deps)
+                else
+                    any(d -> d in all_compound_bvars && !(d in compound_bvars), deps) && expand_deferred_cbs!(deps)
+                end
+            end
+            if single_atomic
+                delete!(deps, single_bv)
+            else
+                for bv in atomic_bvars
+                    delete!(deps, bv)
+                end
+                for bv in compound_bvars
+                    delete!(deps, bv)
+                end
+            end
+            dom = o.domain.domain
+            if dom isa AbstractInterval
+                for ep in IntervalSets.endpoints(dom)
+                    union_deps!(deps, ep)
+                end
+            end
+        elseif _is_scalar_indexed_element(ex)
+            push!(deps, ex)
+            indexed_producer_into!(SymbolicUtils.arguments(ex)[1], deps)
+        else
+            push!(deps, ex)
+            for arg in SymbolicUtils.arguments(ex)
+                union_deps!(deps, arg)
+            end
+        end
+        node_memo[ex] = deps
+        return deps
+    end
+
+    out_deps = copy(compute_deps(root))
+    if !isempty(all_compound_bvars)
+        expand_deferred_cbs!(out_deps)
+    end
+    return out_deps
 end
 
 function jacobian(ops, vars; simplify=false, kwargs...)
