@@ -69,6 +69,28 @@ eqs = [x^2 + y + z - 1, x + y^2 + z - 1, x + y + z^2 - 1]
 Symbolics.symbolic_solve(eqs, [x,y,z])
 ```
 
+#### Assumptions made while solving
+
+The quartic formula below uses a resolvent root that must be nonzero, and a
+periodic solution such as `θ + 2πn` requires an integer `n`. By default these
+conditions are logged. With `return_assumptions = true`, Symbolics returns them
+as the second element of a tuple and suppresses their informational messages.
+The `warns` keyword controls solver warnings.
+
+```@example solver
+@variables A1 A4;
+roots, assumptions = Symbolics.symbolic_solve(A1^2 * x^4 + A4^2, x; return_assumptions = true)
+assumptions
+```
+
+```@example solver
+roots, assumptions = Symbolics.symbolic_solve(cos(x) ~ 1//2, x; return_assumptions = true)
+assumptions
+```
+
+Each recorded condition is listed once. An empty vector means no condition was
+recorded. Only the calling task's conditions are collected.
+
 ### SymPy Integration
 
 SymPy also includes solves as well, and the SymPy.jl extensions allow for automatically converting

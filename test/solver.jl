@@ -786,3 +786,160 @@ end
     expected = sort_roots([-sqrt(2.0), -1.0, 1.0, sqrt(2.0)])
     @test all(isapprox.(numeric, expected; atol = 1.0e-6))
 end
+
+@testset "symbolic_solve can return its assumptions" begin
+    @variables x A1 A4
+    key = Symbolics.SOLVE_ASSUMPTIONS_KEY
+    function collecting()
+        try
+            task_local_storage(key)
+        catch err
+            err isa KeyError || rethrow()
+            return false
+        end
+        return true
+    end
+    # Truth value of a symbolic condition at a point.
+    holds(c, point) = SymbolicUtils.unwrap_const(substitute(c, point; fold = Val(true)))
+
+    # A parametric quartic whose resolvent cubic only has a parametric root:
+    # the solver divides by it, so it has to assume it is not zero.
+    ex = A1^2 * x^4 + A4^2
+
+    @testset "default keeps the vector return and logs the assumption" begin
+        roots = @test_logs (:info, r"Assuming") match_mode = :any symbolic_solve(ex, x)
+        @test roots isa AbstractVector
+        @test length(roots) == 4
+    end
+
+    @testset "return_assumptions = true returns the condition instead" begin
+        roots = symbolic_solve(ex, x)
+        sols, assumptions = @test_logs symbolic_solve(ex, x; return_assumptions = true)
+        @test isequal(sols, roots)
+        @test length(assumptions) == 1
+        c = only(assumptions)
+        @test !(c isa Bool)
+        point = Dict(A1 => 2, A4 => 3)
+        @test holds(c, point) === true
+        @test holds(c, Dict(A1 => 2, A4 => 0)) === false
+        numeric = map(sols) do sol
+            Symbolics.symbolic_to_float(substitute(sol, point; fold = Val(true)))
+        end
+        @test length(unique(numeric)) == 4
+        @test all(z -> abs(4z^4 + 9) <= 128 * eps(float(real(z))) * 9, numeric)
+    end
+
+    @testset "an input without assumptions gives an empty list" begin
+        sols, assumptions = symbolic_solve(x^2 - 4, x; return_assumptions = true)
+        @test length(sols) == 2
+        @test isempty(assumptions)
+    end
+
+    @testset "the integer of a periodic solution is an assumption" begin
+        roots = @test_logs (:info, r"Ζ") match_mode = :any symbolic_solve(cos(x) ~ 1 // 2, x)
+        sols, assumptions = @test_logs symbolic_solve(cos(x) ~ 1 // 2, x; return_assumptions = true)
+        @test length(sols) == length(roots)
+        @test !isempty(assumptions)
+        @test all(c -> SymbolicUtils.iscall(c) && SymbolicUtils.operation(c) === isinteger, assumptions)
+        # Each integer named in the solutions is declared, once.
+        extra = setdiff(Set(v for s in sols for v in Symbolics.get_variables(s)), Set([value(x)]))
+        declared = Set(only(SymbolicUtils.arguments(c)) for c in assumptions)
+        @test isequal(extra, declared)
+        @test length(declared) == length(assumptions)
+    end
+
+    @testset "composed quartic assumptions use only input and root variables" begin
+        sols, assumptions = @test_logs symbolic_solve(log(x^4 + x) ~ 0, x; return_assumptions = true)
+        @test length(sols) == 4
+        @test isempty(assumptions) # the substituted nonzero condition is true
+
+        @variables b
+        _, assumptions = symbolic_solve(log(x^4 + x) ~ b, x; return_assumptions = true)
+        condition_vars = Set(v for c in assumptions for v in Symbolics.get_variables(c))
+        @test condition_vars == Set([value(b)])
+
+        sols, assumptions = symbolic_solve(cos(x^4 + x) ~ 1 // 2, x; return_assumptions = true)
+        root_vars = Set(v for s in sols for v in Symbolics.get_variables(s))
+        @test all(c -> issubset(Symbolics.get_variables(c), root_vars), assumptions)
+        @test any(c -> iscall(c) && operation(c) === isinteger, assumptions)
+    end
+
+    @testset "default solves preserve caller task-local storage" begin
+        caller_key = :symbolic_solve_assumptions
+        sentinel = :application_state
+        eq = cos(x) ~ 1 // 2
+        task_local_storage(caller_key, sentinel) do
+            roots = @test_logs (:info, r"Ζ") match_mode = :any symbolic_solve(eq, x)
+            @test length(roots) == 1
+            @test task_local_storage(caller_key) === sentinel
+        end
+    end
+
+    @testset "consecutive calls do not accumulate" begin
+        _, first = symbolic_solve(ex, x; return_assumptions = true)
+        _, second = symbolic_solve(ex, x; return_assumptions = true)
+        @test length(first) == length(second) == 1
+        @test first !== second
+        @test !collecting()
+    end
+
+    @testset "the collector is removed when the solver throws" begin
+        @test_throws AssertionError symbolic_solve(x, x^2; return_assumptions = true)
+        @test !collecting()
+        # and the next call logs again rather than collecting into nothing
+        @test_logs (:info, r"Assuming") match_mode = :any symbolic_solve(ex, x)
+    end
+
+    @testset "a repeated assumption is recorded once" begin
+        collected = Any[]
+        task_local_storage(key, collected) do
+            Symbolics.record_assumption(value(A1) != 0)
+            Symbolics.record_assumption(value(A1) != 0)
+            Symbolics.record_assumption(value(A4) != 0)
+        end
+        @test length(collected) == 2
+    end
+
+    @testset "concurrent tasks keep their own list" begin
+        tasks = [Threads.@spawn(symbolic_solve(ex, x; return_assumptions = true)) for _ in 1:4]
+        results = fetch.(tasks)
+        @test all(r -> length(r[2]) == 1, results)
+        # A task spawned during a collecting call does not see its collector.
+        seen = task_local_storage(key, Any[]) do
+            fetch(Threads.@spawn collecting())
+        end
+        @test seen === false
+    end
+end
+
+reentrant_warp(x) = x - 1
+@register_symbolic reentrant_warp(x)
+
+function reentrant_warp_inverse(x)
+    @variables y
+    symbolic_solve(cos(y) ~ 1 // 2, y)
+    return x + 1
+end
+@register_inverse reentrant_warp reentrant_warp_inverse :left
+
+@testset "branch assumptions and reentrant solves" begin
+    @variables x
+
+    @testset "composed quartic recomputes a zero resolvent branch" begin
+        eq = log(1 + (x - 1)^4) ~ 0
+        default_roots = symbolic_solve(eq, x)
+        roots, assumptions = @test_logs symbolic_solve(eq, x; return_assumptions = true)
+        @test unwrap_const.(default_roots) == fill(1, 4)
+        @test unwrap_const.(roots) == fill(1, 4)
+        @test isempty(assumptions)
+    end
+
+    @testset "a reentrant public solve keeps its default logging" begin
+        eq = reentrant_warp(x) ~ 4
+        default_roots = @test_logs (:info, r"Ζ") symbolic_solve(eq, x)
+        roots, assumptions = @test_logs (:info, r"Ζ") symbolic_solve(eq, x; return_assumptions = true)
+        @test unwrap_const.(default_roots) == [5]
+        @test unwrap_const.(roots) == [5]
+        @test isempty(assumptions)
+    end
+end

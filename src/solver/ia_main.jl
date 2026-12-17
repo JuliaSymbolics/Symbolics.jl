@@ -16,8 +16,15 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
             roots = []
             new_var = gensym()
             new_var = (@variables $new_var)[1]
+            polynomial_assumptions = Any[]
             if Base.get_extension(Symbolics, :SymbolicsNemoExt) !== nothing
-                lhs_roots = solve_univar(lhs - new_var, var)
+                if solve_assumptions() === nothing
+                    lhs_roots = solve_univar(lhs - new_var, var)
+                else
+                    lhs_roots = task_local_storage(SOLVE_ASSUMPTIONS_KEY, polynomial_assumptions) do
+                        solve_univar(lhs - new_var, var)
+                    end
+                end
             else
                 a, b, islin = linear_expansion(lhs - new_var, var)
                 if islin
@@ -27,6 +34,24 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                     if warns
                         @warn "Nemo is required to properly solve this expression. Execute `using Nemo` to enable this functionality."
                     end
+                end
+            end
+
+            if !isempty(polynomial_assumptions)
+                filter!(rhs) do branch
+                    replacements = Dict(new_var => branch)
+                    resolved = map(polynomial_assumptions) do condition
+                        substitute(condition, replacements; fold = Val(true))
+                    end
+                    if any(c -> unwrap_const(c) === false, resolved)
+                        # The generic formula is singular here. Keep the branch's multiplicities.
+                        append!(roots, solve_univar(lhs - branch, var; dropmultiplicity = false))
+                        return false
+                    end
+                    for condition in resolved
+                        unwrap_const(condition) === true || record_assumption(condition)
+                    end
+                    return true
                 end
             end
 
@@ -139,7 +164,9 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                     sol -> invop(sol) +
                            *(period, new_var),
                     rhs)
-                @info string(new_var) * " ϵ" * " Ζ"
+                record_assumption(
+                    SymbolicUtils.term(isinteger, unwrap(new_var); type = Bool),
+                    string(new_var) * " ϵ" * " Ζ")
             else
                 rhs = map(sol -> invop(sol), rhs)
             end

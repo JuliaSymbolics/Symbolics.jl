@@ -85,3 +85,53 @@ res = [(1//2) - (1//2)*(R^2) + R^4, S - R + (2//1)*(R^3)]
 
 # Groebner does not yet work with constant ideals
 @test_broken groebner_basis([1])
+
+@testset "symbolic_solve through quartic elimination" begin
+    vars = [x, y]
+    system = [x^4 + 1, y - x]
+    default_roots = @test_logs symbolic_solve(system, vars)
+    roots, conditions = @test_logs symbolic_solve(system, vars; return_assumptions = true)
+    @test isempty(conditions)
+
+    @variables A1 A4
+    param_system = [A1^2 * x^4 + A4^2, y - x]
+    point = Dict(A1 => 2, A4 => 3)
+    zero_point = Dict(A1 => 2, A4 => 0)
+    param_default = @test_logs (:info, r"Assuming .* != 0") symbolic_solve(param_system, vars)
+    param_roots, conditions = @test_logs symbolic_solve(param_system, vars; return_assumptions = true)
+    @test length(conditions) == 1
+    condition = only(conditions)
+    @test Symbolics.operation(condition) === (!=)
+    @test Set(Symbolics.get_variables(condition)) == Set(Symbolics.unwrap.((A1, A4)))
+    holds_at(values) = Symbolics.unwrap_const(substitute(condition, values; fold = Val(true)))
+    @test holds_at(point) === true
+    @test holds_at(zero_point) === false
+
+    tolerance(z) = 128 * eps(one(real(float(z))))
+    function checked_solutions(solutions, parameters, a, c)
+        @test length(solutions) == 4
+        values = map(solutions) do solution
+            xv, yv = map((x, y)) do variable
+                Symbolics.symbolic_to_float(substitute(solution[variable], parameters; fold = Val(true)))
+            end
+            tol = tolerance(xv)
+            quartic_term = a * xv^4
+            @test abs(quartic_term + c) <= tol * (abs(quartic_term) + c)
+            @test abs(yv - xv) <= tol * max(abs(xv), abs(yv))
+            return (xv, yv)
+        end
+        @test length(unique(first.(values))) == 4
+        return sort!(values; by = solution -> angle(first(solution)))
+    end
+
+    for (default, collected, parameters, a, c) in (
+        (default_roots, roots, Dict{Num, Int}(), 1, 1),
+        (param_default, param_roots, point, 4, 9)
+    )
+        default_values = checked_solutions(default, parameters, a, c)
+        collected_values = checked_solutions(collected, parameters, a, c)
+        for (lhs, rhs) in zip(default_values, collected_values)
+            @test all(isapprox.(lhs, rhs; rtol = tolerance(first(lhs))))
+        end
+    end
+end

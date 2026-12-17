@@ -22,7 +22,7 @@ function lt_roots(a, b)
 end
 
 """
-    symbolic_solve(expr, x; dropmultiplicity=true, warns=true)
+    symbolic_solve(expr, x; dropmultiplicity=true, warns=true, return_assumptions=false)
 
 `symbolic_solve` is a function which attempts to solve input equations/expressions symbolically using various methods.
 
@@ -34,6 +34,8 @@ end
 - dropmultiplicity (optional): Should the output be printed `n` times where `n` is the number of occurrence of the root? Say we have `(x+1)^2`, we then have 2 roots `x = -1`, by default the output is `[-1]`, If dropmultiplicity is inputted as false, then the output is `[-1, -1]`.
 
 - warns (optional): When invalid expressions or cases are inputted, should the solver warn you of such cases before returning nothing? if this is set to false, the solver returns nothing. By default, warns are set to true.
+
+- return_assumptions (optional): By default (`false`), quartic-resolvent and periodic-integer conditions are logged with `@info` and the solutions are returned alone. With `true`, `symbolic_solve` returns `(solutions, assumptions)` and suppresses those informational messages. Each recorded condition is listed once, and an empty vector means no condition was recorded. The `warns` keyword controls solver warnings. Only the calling task's conditions are collected.
 
 ## Supported input
 The base solver (`symbolic_solve`) has multiple solvers which chooses from depending on the the type of input
@@ -205,7 +207,45 @@ julia> length(Symbolics.symbolic_to_float.(roots))
 1
 ```
 """
-function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true) where {T}
+function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true, return_assumptions = false) where {T}
+    assumptions = return_assumptions ? Any[] : nothing
+    sols = task_local_storage(SOLVE_ASSUMPTIONS_KEY, assumptions) do
+        _symbolic_solve(expr, x; dropmultiplicity, warns)
+    end
+    return return_assumptions ? (sols, assumptions) : sols
+end
+
+# Task-local key under which `symbolic_solve(...; return_assumptions = true)`
+# keeps the list that `record_assumption` fills.
+const SOLVE_ASSUMPTIONS_KEY = Ref(nothing)
+
+function solve_assumptions()
+    try
+        return task_local_storage(SOLVE_ASSUMPTIONS_KEY)
+    catch err
+        err isa KeyError || rethrow()
+        return nothing
+    end
+end
+
+"""
+    record_assumption(condition, message = "Assuming \$condition")
+
+State an assumption the solver had to make. Inside
+`symbolic_solve(...; return_assumptions = true)` the `condition` is added to the
+returned list, once; otherwise `message` is logged at the `info` level.
+"""
+function record_assumption(condition, message = "Assuming $condition")
+    collected = solve_assumptions()
+    if collected === nothing
+        @info message
+    elseif !any(c -> isequal(c, condition), collected)
+        push!(collected, condition)
+    end
+    return nothing
+end
+
+function _symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true) where {T}
     expr_univar = false
     x_univar = false
 
