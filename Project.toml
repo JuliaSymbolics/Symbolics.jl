@@ -1,6 +1,6 @@
 name = "Symbolics"
 uuid = "0c5d862f-8b57-4792-8d23-62f2024744c7"
-version = "7.53.2"
+version = "7.53.3"
 authors = ["Shashi Gowda <gowda@mit.edu>"]
 
 [deps]
@@ -92,7 +92,7 @@ LambertW = "1.0.0"
 Latexify = "0.16, 0.17"
 LogExpFunctions = "0.3, 1.0"
 MacroTools = "0.5"
-MatchMaker = "1.3"
+MatchMaker = "1.3.1"
 Moshi = "0.3.7"
 MultivariatePolynomials = "0.5.12, 0.6"
 MutableArithmetics = "1.6.5"
