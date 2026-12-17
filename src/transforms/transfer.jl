@@ -87,7 +87,7 @@ function transfer_function(
         M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
         return M, AB, _determinant(M, o)
     end
-    iszero(denominator_matrix(Num.(B))[3]) &&
+    iszero(denominator_matrix(Num.(B[:, 1:0]))[3]) &&
         throw(ArgumentError("`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
         SymbolicUtils.from_poly(

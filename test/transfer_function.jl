@@ -190,6 +190,15 @@ end
     @test H[:, 2, 1] ≈ reference([0 1; -2 -3], [1, 1], [1 2; 0 1], [0, 0], 1)
 end
 
+@testset "many inputs with their own parameters" begin
+    @variables q[1:18]
+    B = reshape([1 / (s + q[j]) for j in 1:18], 1, 18)
+    t = @elapsed G = transfer_function([0;;], B, [1], zeros(1, 18), s)
+    @test t < 5
+    @test iszero_expr(G[1, 1] - 1 / (s * (s + q[1])))
+    @test iszero_expr(G[1, 18] - 1 / (s * (s + q[18])))
+end
+
 @testset "no states" begin
     D = Num[1 R; 0 L]
     G = transfer_function(zeros(0, 0), zeros(0, 2), zeros(2, 0), D, s)
