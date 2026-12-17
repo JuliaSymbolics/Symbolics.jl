@@ -176,6 +176,11 @@ end
     @test H[1] ≈ exp(-2im) * sqrt(2im)
 end
 
+@testset "feedthrough denominators of other inputs are not poles" begin
+    G = transfer_function(zeros(0, 0), zeros(0, 2), zeros(1, 0), [1 / (s^2 + 1) s + 2], s)
+    @test frequency_response(G, s, [1])[1, 2, 1] == 2 + 1im
+end
+
 @testset "no states" begin
     D = Num[1 R; 0 L]
     G = transfer_function(zeros(0, 0), zeros(0, 2), zeros(2, 0), D, s)

@@ -79,7 +79,6 @@ function transfer_function(
     # `M = s*diagm(E) - A` and `G[i, j] = det([M B[:, j]; -C[i, :]' D[i, j]]) / (F[i] det(M))`.
     # converted before concatenation, which would promote rationals to floats
     E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(collect(B))]))
-    F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm) Num.(Dm)]))
     _check_variable(s)
     sp, o = first(fraction(s)), _expand(_Factors())
     M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
@@ -96,9 +95,12 @@ function transfer_function(
     )
     G = Matrix{Num}(undef, ny, nu)
     for i in 1:ny, j in 1:nu
-        bordered = DP.Polynomial[M AB[:, nx + j]; -permutedims(CD[i, 1:nx]) CD[i, nx + j]]
+        # The denominator of `[C[i, :] D[i, j]]` must not include those of `D[i, k]` for
+        # `k != j`, which would be poles of `G[i, j]` that cancel only symbolically.
+        F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm[i:i, :]) Num(Dm[i, j])]))
+        bordered = DP.Polynomial[M AB[:, nx + j]; -CD[:, 1:nx] CD[1, nx + 1]]
         num = _determinant(bordered, o)
-        den = F[i] * detM
+        den = F[1] * detM
         # `/` divides the coefficients of a monomial denominator and of the numerator in the
         # arithmetic of their types, which could overflow `Int` after narrowing
         lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
