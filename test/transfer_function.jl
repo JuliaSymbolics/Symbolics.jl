@@ -181,6 +181,15 @@ end
     @test frequency_response(G, s, [1])[1, 2, 1] == 2 + 1im
 end
 
+@testset "input denominators of other inputs are not poles" begin
+    B = [1 / (s^2 + 1) 1]
+    G = transfer_function([0;;], B, [1], [0 0], s)
+    @test frequency_response(G, s, [1])[1, 2, 1] ≈ 1 / im
+    G = transfer_function([0 1; -2 -3], [1 / (s^2 + 1) 1; 0 1], [1 2; 0 1], zeros(2, 2), s)
+    H = frequency_response(G, s, [1])
+    @test H[:, 2, 1] ≈ reference([0 1; -2 -3], [1, 1], [1 2; 0 1], [0, 0], 1)
+end
+
 @testset "no states" begin
     D = Num[1 R; 0 L]
     G = transfer_function(zeros(0, 0), zeros(0, 2), zeros(2, 0), D, s)

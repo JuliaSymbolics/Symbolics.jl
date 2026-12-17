@@ -75,15 +75,20 @@ function transfer_function(
     atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
     fraction(x) = _fraction!(atoms, unwrap(x))
 
-    # Row `i` of `[A B]` and of `[C D]` is multiplied by its common denominator. Then
-    # `M = s*diagm(E) - A` and `G[i, j] = det([M B[:, j]; -C[i, :]' D[i, j]]) / (F[i] det(M))`.
+    # Row `i` of `[A B[:, j]]` and of `[C[i, :] D[i, j]]` is multiplied by its common denominator,
+    # not that of the other columns, which would add poles to `G[i, j]` that cancel only
+    # symbolically. Then `M = s*diagm(E) - A` and
+    # `G[i, j] = det([M B[:, j]; -C[i, :]' D[i, j]]) / (F det(M))`.
     # converted before concatenation, which would promote rationals to floats
-    E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(collect(B))]))
     _check_variable(s)
     sp, o = first(fraction(s)), _expand(_Factors())
-    M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
-    detM = _determinant(M, o)
-    iszero(detM) && throw(ArgumentError("`sI - A` is singular for every `$s`"))
+    function denominator_matrix(Bcols)
+        E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(Bcols)]))
+        M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
+        return M, AB, _determinant(M, o)
+    end
+    iszero(denominator_matrix(Num.(B))[3]) &&
+        throw(ArgumentError("`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
         SymbolicUtils.from_poly(
             atoms,
@@ -94,17 +99,18 @@ function transfer_function(
         )
     )
     G = Matrix{Num}(undef, ny, nu)
-    for i in 1:ny, j in 1:nu
-        # The denominator of `[C[i, :] D[i, j]]` must not include those of `D[i, k]` for
-        # `k != j`, which would be poles of `G[i, j]` that cancel only symbolically.
-        F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm[i:i, :]) Num(Dm[i, j])]))
-        bordered = DP.Polynomial[M AB[:, nx + j]; -CD[:, 1:nx] CD[1, nx + 1]]
-        num = _determinant(bordered, o)
-        den = F[1] * detM
-        # `/` divides the coefficients of a monomial denominator and of the numerator in the
-        # arithmetic of their types, which could overflow `Int` after narrowing
-        lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
-        G[i, j] = iszero(num) ? Num(0) : narrow(num * lead) / narrow(den * lead)
+    for j in 1:nu
+        M, AB, detM = denominator_matrix(Num.(B[:, j:j]))
+        for i in 1:ny
+            F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm[i:i, :]) Num(Dm[i, j])]))
+            bordered = DP.Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
+            num = _determinant(bordered, o)
+            den = F[1] * detM
+            # `/` divides the coefficients of a monomial denominator and of the numerator in the
+            # arithmetic of their types, which could overflow `Int` after narrowing
+            lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
+            G[i, j] = iszero(num) ? Num(0) : narrow(num * lead) / narrow(den * lead)
+        end
     end
     return simplify ? map(simplify_fractions, G) : G
 end
