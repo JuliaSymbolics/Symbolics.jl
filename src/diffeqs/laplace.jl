@@ -195,15 +195,37 @@ function _build_laplace_ruleset(trig_reduce::Bool)
 ], MatchMaker.DiscrimNet)
 end
 
-# The rule sets are typed globals populated in `__init__` since hashconsing
-# doesn't survive deserialization from a precompiled image.
-global _LAPLACE_RULESET_NOREDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
-global _LAPLACE_RULESET_REDUCE::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
+mutable struct LaplaceRuleSetCache
+    @atomic ruleset::Union{Nothing, MatchMaker.RuleSet{MatchMaker.DiscrimNet}}
+end
+
+const _LAPLACE_RULESET_NOREDUCE = LaplaceRuleSetCache(nothing)
+const _LAPLACE_RULESET_REDUCE = LaplaceRuleSetCache(nothing)
+const _LAPLACE_RULESET_LOCK = ReentrantLock()
 
 function _init_laplace_rulesets()
-    global _LAPLACE_RULESET_NOREDUCE = _build_laplace_ruleset(false)
-    global _LAPLACE_RULESET_REDUCE = _build_laplace_ruleset(true)
+    # Compiled patterns need the current process's hash-consed symbols.
+    @atomic _LAPLACE_RULESET_NOREDUCE.ruleset = nothing
+    @atomic _LAPLACE_RULESET_REDUCE.ruleset = nothing
     return nothing
+end
+
+function _laplace_ruleset(trig_reduce)
+    cache = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+    cached = @atomic :acquire cache.ruleset
+    cached === nothing || return cached
+
+    return lock(_LAPLACE_RULESET_LOCK) do
+        ruleset = @atomic :acquire cache.ruleset
+        if ruleset === nothing
+            ruleset = _build_laplace_ruleset(trig_reduce)
+            # A downstream precompile workload can call laplace. Keep image caches empty.
+            if ccall(:jl_generating_output, Cint, ()) == 0
+                @atomic :release cache.ruleset = ruleset
+            end
+        end
+        return ruleset
+    end
 end
 
 function transform_rules(f, t, F, s; trig_reduce=false)
@@ -211,7 +233,7 @@ function transform_rules(f, t, F, s; trig_reduce=false)
     params = Dict{Symbol, SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}(
         LAP_T => t, LAP_S => s, LAP_F => F, LAP_FUN => f,
     )
-    ruleset = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+    ruleset = _laplace_ruleset(trig_reduce)
     return MatchMaker.RuleWorkspace(ruleset; params)
 end
 
