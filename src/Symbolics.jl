@@ -62,6 +62,8 @@ import SymbolicUtils
 using SymbolicUtils: @acrule, @syms, IRStructure, SafeReal, SymReal, TreeReal, expand,
     flatten_fractions, getmetadata, hasmetadata, setmetadata, simplify,
     simplify_fractions, term, vartype
+
+import MatchMaker
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 import SciMLPublic: @public
@@ -634,6 +636,7 @@ function __init__()
     SymbolicUtils.hashcons(COMMON_ZERO, true)
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
     SymbolicUtils.hashcons(IIP_ALLOCATOR, true)
+    _init_laplace_rulesets()
 end
 
 export inverse, left_inverse, right_inverse, @register_inverse, has_inverse, has_left_inverse, has_right_inverse
