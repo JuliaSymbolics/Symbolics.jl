@@ -335,6 +335,41 @@ let
         @test iszero(only(Symbolics.jacobian([Differential(x_nd)(u_nd)], [t_nd])))
         @test isequal(only(Symbolics.jacobian([Differential(t_nd)(u_nd)], [t_nd])), Differential(t_nd, 2)(u_nd))
     end
+
+    # Differentials used as Jacobian coordinates and strict-mode unrelated branches
+    let
+        @variables t_dc x_dc u_dc(t_dc)
+        @register_symbolic opaque_dc(x_dc)
+        d_dc = Differential(t_dc)(t_dc * u_dc)
+        @test isequal(only(Symbolics.jacobian([d_dc], [d_dc])), 1)
+        @test isequal(only(Symbolics.jacobian([d_dc^2], [d_dc])), 2 * d_dc)
+        @test isequal(
+            only(Symbolics.jacobian([x_dc + Differential(t_dc)(opaque_dc(u_dc))], [x_dc]; throw_no_derivative = true)),
+            1
+        )
+        @test_throws Symbolics.DerivativeNotDefinedError Symbolics.jacobian(
+            [opaque_dc(u_dc)], [t_dc]; throw_no_derivative = true
+        )
+    end
+
+    # Integral expressions used directly as Jacobian coordinates
+    let
+        @variables t_ic f_ic(..)
+        v_ic = Integral(t_ic in Symbolics.DomainSets.ClosedInterval(0, 1))(t_ic)
+        @test isequal(only(Symbolics.jacobian([f_ic(v_ic)], [v_ic])), Differential(v_ic)(f_ic(v_ic)))
+    end
+
+    # Long Horner integrand must not allocate quadratically across nodes
+    let
+        @variables t_hr z_hr
+        I_hr = Integral(t_hr in Symbolics.DomainSets.ClosedInterval(0, 1))
+        e_hr = foldl((p, i) -> i + t_hr * p, 1:1000; init = t_hr)
+        Ie_hr = I_hr(e_hr)
+        Symbolics.jacobian([Ie_hr], [z_hr]) # warm up
+        alloc_hr = @allocated res_hr = Symbolics.jacobian([Ie_hr], [z_hr])
+        @test iszero(only(res_hr))
+        @test alloc_hr < 5_000_000
+    end
 end
 
 # issue 252
