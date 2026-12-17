@@ -89,6 +89,11 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Taylor Series Test" begin include("taylor.jl") end
         @safetestset "Discontinuity registration test" begin include("discontinuities.jl") end
         @safetestset "ODE solver test" begin include("diffeqs.jl") end
+        @testset "Laplace first use in a fresh process" begin
+            script = joinpath(@__DIR__, "laplace_lazy.jl")
+            cmd = `$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=2 $script`
+            @test success(pipeline(cmd; stdout, stderr))
+        end
         @safetestset "Laplace transform test" begin include("laplace.jl") end
         @safetestset "Partial Fraction Decomposition Test" begin include("partialfractions.jl") end
     end
