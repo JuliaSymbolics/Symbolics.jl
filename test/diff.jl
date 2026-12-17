@@ -904,6 +904,46 @@ end
                          Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]))
 end
 
+# `hessian_sparsity` only checks the variables one by one if the expression uses
+# arrays other than through their elements
+hess_array_arg(v::AbstractVector, a) = sum(v) * a
+@register_symbolic hess_array_arg(v::AbstractVector, a)
+
+@testset "Hessian sparsity of array elements and lazy arrays" begin
+    @variables x[1:3] t u(t)[1:3] k::Int
+    xs = collect(x)
+    us = collect(u)
+
+    # arrays used only through their elements
+    pattern = sparse([2, 1, 3], [1, 2, 3], true, 3, 3)
+    for v in (xs, us)
+        @test Symbolics.hessian_sparsity(v[1] * v[2] + v[3]^2, v) == pattern
+    end
+    @test Symbolics.hessian_sparsity(x[k] * x[1] + x[2]^2, xs) ==
+        sparse([2], [2], true, 3, 3)
+    @test Symbolics.hessian_sparsity(u[k] * u[1] + u[2]^2, us) ==
+        sparse([2], [2], true, 3, 3)
+
+    # elements hidden inside lazy arrays are an error, also next to plain elements
+    for (ex, v) in (
+            (sum(x .^ 2), xs),
+            (x[1]^2 + sum(u .^ 2), us),
+            (x' * x, xs),
+            (x[1:2]' * x[1:2], xs),
+            (hess_array_arg(x, 2) + x[1]^2, xs),
+            (hess_array_arg([1.0, 2.0], x[1]), xs),  # constant array argument
+            (ifelse(sum(x .^ 2) > 0, x[1], x[2]), xs),
+            (Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, sum(x .^ 2)))(t), xs),
+        )
+        @test_throws ErrorException Symbolics.hessian_sparsity(ex, v)
+    end
+
+    # variables that are not array elements are never checked
+    @variables y z
+    @test Symbolics.hessian_sparsity(y * z + sum(x .^ 2), [y, z]) ==
+        sparse([2, 1], [1, 2], true, 2, 2)
+end
+
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/2005
 @testset "Sparsity of dependent array element accesses" begin
     # `x(t)[k]` reads one element, just like `x[k]` for a bare array
@@ -915,6 +955,50 @@ end
     # the independent variable inside `x(t)` is still seen
     @test Symbolics.jacobian_sparsity([xs[2] * t], [t, xs[1], xs[2], xs[3]]) ==
         sparse([1, 1], [1, 3], true, 1, 4)
+end
+
+@testset "Dense jacobian of array element accesses" begin
+    @variables t z(t) x[1:3] w(t)[1:3] m(t)[1:2, 1:2] i::Int
+    D = Differential(t)
+    # `w(t)[1]` depends on `t` even though `t` only occurs inside `w(t)`
+    @test isequal(
+        Symbolics.jacobian([w[1], z, w[1] + z], [t]),
+        reshape([D(w[1]), D(z), D(w[1]) + D(z)], 3, 1)
+    )
+    @test isequal(Symbolics.jacobian([m[1, 2]], [t]), reshape([D(m[1, 2])], 1, 1))
+    @test isequal(Symbolics.jacobian([w[1] * w[2]], [w[1], w[2], w[3]]), [w[2] w[1] 0])
+    # also when `t` is nested inside an argument of the array function
+    @variables v(..)[1:3] s
+    for ex in (v(t + 1)[1], v(z)[1], v(sin(z))[1], v(w[i])[1])
+        # `w[i]` cannot be scalarized
+        jac_t = Symbolics.jacobian([unwrap(ex)], [unwrap(t)]; scalarize = Val(false))
+        @test isequal(Num.(jac_t), reshape([Symbolics.derivative(ex, t)], 1, 1))
+        @test !isequal(Symbolics.derivative(ex, t), 0)
+    end
+    # every row finds `t`, whichever elements of the same array it reads
+    ops = [v(t + 1)[1] + v(t + 1)[2], v(t + 1)[3]]
+    @test isequal(Symbolics.jacobian(ops, [t]), reshape(Symbolics.derivative.(ops, t), 2, 1))
+    # a subexpression shared between calls still contributes all of its variables
+    ex = v(s * t)[1] + v(sin(s * t))[1] + v(s)[1]
+    @test isequal(
+        Symbolics.jacobian([ex], [t, s]),
+        [Symbolics.derivative(ex, t) Symbolics.derivative(ex, s)]
+    )
+    # shared arguments are searched once; visiting every path would take 2^100 steps
+    nested = foldl((e, _) -> v(e, e)[1], 1:100; init = t)
+    @test isequal(Symbolics.jacobian([nested], [s]), reshape([0], 1, 1))
+
+    # an element access does not mark the whole array, or every element would be differentiated
+    vs = Symbolics._augment_with_call_args!(SymbolicUtils.search_variables(unwrap(x[1] * w[2])))
+    @test !(unwrap(x) in vs)
+    @test !(unwrap(w) in vs)
+    @test unwrap(t) in vs
+
+    # slices and symbolic indices can read any element
+    xs = unwrap.([x[1], x[2], x[3]])
+    jac(ex) = Num.(Symbolics.jacobian([unwrap(ex)], xs; scalarize = Val(false)))
+    @test isequal(jac(sum(x[:])), [1 1 1])
+    @test isequal(jac(x[i] * x[1]), [x[i] 0 0])
 end
 
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/2004

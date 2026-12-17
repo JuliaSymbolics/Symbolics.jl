@@ -74,6 +74,15 @@ import Nemo, Groebner
 @test isequal(laplace(cos((a+b)*t), f, t, F, s), s/((a+b)^2 + s^2))
 @test isequal(laplace(exp((a+b)*t), f, t, F, s), 1/(s - (a+b)))
 @test isequal(laplace(sinh((a+b)*t), f, t, F, s), (a+b)/(s^2 - (a+b)^2))
+@test isequal(laplace(exp((a+b)*t)*sin(t), f, t, F, s), 1/(1 + (s - (a+b))^2))
+
+# phase-shifted trig with unit and multi-factor frequencies
+@test isequal(laplace(sin(t + b), f, t, F, s), (s*sin(b) + cos(b))/(1 + s^2))
+@test isequal(laplace(cos(t + b), f, t, F, s), (s*cos(b) - sin(b))/(1 + s^2))
+@test isequal(laplace(sin(2a*t + b), f, t, F, s), (s*sin(b) + 2a*cos(b))/(4a^2 + s^2))
+@test isequal(laplace(cos(2a*t + b), f, t, F, s), (s*cos(b) - 2a*sin(b))/(4a^2 + s^2))
+@test isequal(laplace(cos(t) - t*sin(t), f, t, F, s), s*(s^2 - 1)/(1 + s^2)^2)
+@test isequal(laplace(cos(t) + t*sin(t), f, t, F, s), s*(s^2 + 3)/(1 + s^2)^2)
 
 # powers of exponentials: exp(t)^n is stored as a power, not exp(n*t); fold to exp(n*t)
 @test isequal(laplace(exp(t)^2, f, t, F, s), 1/(s - 2))
@@ -164,6 +173,21 @@ end
     @test Float64(Symbolics.value(substitute(res, Dict(b => 0.7, t => 1e-5); fold=Val(true)))) ≈
           sin(0.7)*cos(ω*1e-5) + (a0/ω)*cos(0.7)*sin(ω*1e-5)
 end
+
+# direct inverse_transform_rules coverage: symbolic/numeric phase-shift, symbolic non-square, hyperbolic
+let ws = Symbolics.inverse_transform_rules(F, s, f, t)
+    @test isequal(Symbolics.wrap(ws(Symbolics.value(1/(s^2 + a)))), sin(Symbolics.processed_sqrt(a)*t)/Symbolics.processed_sqrt(a))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*sin(b) + 3*cos(b))/(9 + s^2)))), sin(b + 3t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*cos(b) - 3*sin(b))/(9 + s^2)))), cos(b + 3t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*cos(b) - a*sin(b))/(a^2 + s^2)))), cos(b + a*t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*sin(b) + cos(b))/(1 + s^2)))), sin(b + t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value(1/((c + s)^2 - b^2)))), exp(-c*t)*sinh(b*t)/b)
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((c + s)/((c + s)^2 + 9)))), exp(-c*t)*cos(3t))
+    @test ws(Symbolics.value(1/(s^2 - 9)^2)) === nothing
+    @test ws(Symbolics.value((s + 1)/((s + 2)^2 + 9))) === nothing
+end
+# _inverse_quadratic with symbolic discriminant must not throw TypeError
+@test isequal(Symbolics._inverse_quadratic(1/(s^2 + a), s, t), Symbolics.term(exp, 0)*sin(t*Symbolics.processed_sqrt(a))/Symbolics.processed_sqrt(a))
 
 # irreducible quadratic denominators via completing the square (values verified against SymPy)
 # (2s+3)/((s+2)^2+9) = (2(s+2)-1)/((s+2)^2+9) -> exp(-2t)(2cos3t - (1/3)sin3t)
