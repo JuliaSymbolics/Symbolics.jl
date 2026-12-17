@@ -27,6 +27,11 @@ function cleanup_exprs(ex)
     return postwalk(x -> iscall(x) && length(arguments(x)) == 0 ? operation(x) : x, ex)
 end
 
+# Latexify 0.17 adds a second wrapper to default multi-character function names.
+function _is_wrapped_latex_head(x)
+    return x isa LaTeXString || (x isa Symbol && startswith(String(x), raw"\mathtt{"))
+end
+
 # Keep custom-wrapper call arguments as Expr nodes so the outer Latexify
 # traversal applies recipe/caller options (index, fmt, mult_symbol, snakecase).
 # Always `:block`-wrap Expr args: `:latexifymerge` wraps any non-`:none` child
@@ -49,7 +54,8 @@ function latexify_derivatives(ex)
     ex = prewalk(ex) do x
         if Meta.isexpr(x, :call) && x.args[1] == :^ && length(x.args) >= 3
             base = x.args[2]
-            if Meta.isexpr(base, :call) && base.args[1] isa LaTeXString && length(base.args) > 1
+            if Meta.isexpr(base, :call) && _is_wrapped_latex_head(base.args[1]) &&
+               length(base.args) > 1
                 return Expr(:call, :^, Expr(:call, :_latexfenced, base), x.args[3])
             end
         end
@@ -109,11 +115,11 @@ function latexify_derivatives(ex)
         Meta.isexpr(x, :call) || return x
         if x.args[1] === :_latexfenced
             inner = x.args[2]
-            if Meta.isexpr(inner, :call) && inner.args[1] isa LaTeXString
+            if Meta.isexpr(inner, :call) && _is_wrapped_latex_head(inner.args[1])
                 inner = _latexstring_call_to_merge(inner)
             end
             return Expr(:latexifymerge, "\\left( ", inner, " \\right)")
-        elseif x.args[1] isa LaTeXString
+        elseif _is_wrapped_latex_head(x.args[1])
             return _latexstring_call_to_merge(x)
         else
             return x
