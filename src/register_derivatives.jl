@@ -155,6 +155,7 @@ end
 import DiffRules
 for (modu, fun, arity) ∈ DiffRules.diffrules(; filter_modules=(:Base, :SpecialFunctions, :NaNMath))
     fun in [:*, :+, :abs, :mod, :rem, :max, :min] && continue # special
+    (modu, fun) == (:Base, :sinc) && continue # in transforms/signal_functions.jl
     for i ∈ 1:arity
 
         expr = if arity == 1
