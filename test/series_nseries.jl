@@ -46,6 +46,13 @@ end
         @test isempty(_nseries(log(1 + x), x, 0))
         @test isequal(nc(log2(1 + x), 1, 3), value(1 / Symbolics.term(log, 2)))  # exact, no Float64
         @test nc(log1p(x), 22, 24) == -1//22 && nc(log1p(x), 23, 24) == 1//23
+        # the constant 1e-20 is kept, not rounded away in 1 + 1e-20
+        s = expand_series(1 / log1p(1e-20 + x), x, 2)
+        @test minimum(keys(s.coeffs)) == 0
+        @test isapprox(s.coeffs[0//1], Float64(1 / log1p(big(1e-20))); rtol = 4eps())
+        @test isapprox(s.coeffs[1//1], Float64(-1 / log1p(big(1e-20))^2); rtol = 4eps())
+        @test nc(log1p(1e-20 + x), 0, 2) == log1p(1e-20)
+        @test_throws ArgumentError expand_series(log1p(-1 + x), x, 2)
     end
 
     @testset "integer powers / sqrt (Puiseux) vs taylor_coeff" begin

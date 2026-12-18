@@ -436,7 +436,7 @@ function _nseries_impl(expr, x, order::Rational{Int})
         elseif op === log
             return _nseries_log(a, x, order)
         elseif op === log1p
-            return _nseries_log(1 + wrap(a), x, order)
+            return _nseries_log1p(a, x, order)
         elseif op === log2 || op === log10
             return _nseries(log(wrap(a)) / Symbolics.term(log, op === log2 ? 2 : 10), x, order)
         else
@@ -802,6 +802,20 @@ function _nseries_log(arg, x, order::Rational{Int})
         "series expansion is only supported for real expressions as of now"))
     g = _unit_tail(arg_s, 0//1, c0, order)
     l0 = _iszero(c0 - 1) ? 0 : _sym_call(log, c0)
+    return _compose_exact(k -> k == 0 ? l0 : _log1p_coeff(k), g, order)
+end
+
+# `log1p(c0 + d) = log1p(c0) + log1p(d / (1 + c0))`: the constant `c0` is not added to 1, so
+# a small float such as `1e-20` is not rounded away
+function _nseries_log1p(arg, x, order::Rational{Int})
+    c0, delta = _split_const(log1p, arg, x, order)
+    s = _certified_sign(wrap(c0) + 1)
+    s == 0 && throw(ArgumentError(
+        "log1p of an expression that is -1 at $x = 0 has no Laurent/Puiseux series"))
+    s == -1 && throw(ArgumentError(
+        "series expansion is only supported for real expressions as of now"))
+    g = _unit_tail(delta, 0//1, _ts_add(1, c0), order)
+    l0 = _iszero(c0) ? 0 : _sym_call(log1p, c0)
     return _compose_exact(k -> k == 0 ? l0 : _log1p_coeff(k), g, order)
 end
 
