@@ -42,7 +42,11 @@ struct SerialForm <: ParallelForm end
 
 Split a long array construction into nested functions where each function calls
 `ncalls` other functions, and the leaf functions populate at most `cutoff` number
-of items in the array. If `multithread` is true, uses threading.
+of items in the array. If `multithread` is true, uses threading. A `cutoff` of
+`nothing` derives the leaf size from the output length and `ncalls`.
+
+Generating the in-place function throws an `ArgumentError` if `cutoff < 1`, or if
+`ncalls < 2` and the output is too long for a single leaf function.
 """
 struct ShardedForm{multithreaded} <: ParallelForm
     cutoff::Union{Nothing,Int}
@@ -486,6 +490,7 @@ function make_array(s::SerialForm, dargs, arr, similarto)
 end
 
 function make_array(s::ShardedForm, closed_args, arr, similarto)
+    iszero(_nnz(arr)) && return _make_array(arr, similarto)
     if arr isa AbstractSparseArray
         return term(SparseMatrixCSC, arr.m, arr.n, copy(arr.colptr), copy(arr.rowval), make_array(s, closed_args, arr.nzval, Vector))
     end
@@ -630,6 +635,17 @@ function set_array(s::SerialForm, closed_vars, args...)
     _set_array(args...)
 end
 
+# `recursive_split` terminates only if every split yields parts shorter than its input.
+function check_shardable(s::ShardedForm, len)
+    if s.cutoff !== nothing && s.cutoff < 1
+        throw(ArgumentError("`cutoff` of `ShardedForm` must be at least 1 or `nothing`, got $(s.cutoff)."))
+    end
+    if s.ncalls < 2 && len > something(s.cutoff, 1)
+        throw(ArgumentError("`ncalls` of `ShardedForm` must be at least 2 to split an output of length $len with `cutoff = $(s.cutoff)`, got $(s.ncalls)."))
+    end
+    return nothing
+end
+
 function recursive_split(leaf_f, s, out, args, outputidxs, xs)
     cutoff = isnothing(s.cutoff) ? ceil(Int, length(xs) / (2*s.ncalls)) : s.cutoff
     if length(xs) <= cutoff
@@ -661,6 +677,7 @@ function set_array(s::ShardedForm, closed_args, out, outputidxs, rhss, checkboun
                          checkbounds,
                          skipzeros)
     end
+    check_shardable(s, length(rhss))
 
     outvar = !(out isa Sym) ? gensym("out") : out
 
