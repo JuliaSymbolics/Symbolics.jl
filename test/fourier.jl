@@ -119,6 +119,15 @@ end
         @test isequal(fourier(ex, t => k), FourierTransform(t => k)(ex))
     end
     @test Symbolics._hasbigfloat(real(fourier(f(t + big(1) / 3), t => 1)))
+    # a nonfinite point or shift leaves the term unevaluated
+    nonfinite = (1 // 0, -1 // 0, Inf, -Inf, NaN)
+    for (T, x) in ((FourierTransform, t), (InverseFourierTransform, w)),
+            convention in (:angular, :ordinary, :unitary)
+        transform = T === FourierTransform ? fourier : inverse_fourier
+        for (s, k) in ([(1, v) for v in nonfinite]..., [(v, 1) for v in nonfinite]..., (1 // 0, 0))
+            @test isequal(transform(f(x + s), x => k; convention), T(x => k; convention)(f(x + s)))
+        end
+    end
 end
 
 @testset "phases of shifts" begin

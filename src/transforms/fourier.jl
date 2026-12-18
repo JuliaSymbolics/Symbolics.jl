@@ -217,6 +217,8 @@ _hasbigfloat(ex) = _anyconst(v -> v isa BigFloat, ex)
 _nonfinite(ex) = _anyconst(v -> v isa Number && !isfinite(v), ex)
 # a finite float as the binary rational it represents
 _exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen(v)
+# `_cis_exact` crashes Julia on a rational infinity such as `1//0`
+_finite_rational(v) = v isa Union{Integer, Rational} && isfinite(v)
 # e^{iθ} for a rational θ, or e^{iπθ} if `halfturns`, in `BigFloat`, with each component
 # accurate to far below a Float64 ulp of it. e^{iπθ} is reduced exactly to a residual of at most
 # a quarter turn about a multiple of a quarter turn. e^{iθ} cannot be reduced exactly, so it is
@@ -241,11 +243,11 @@ function _shift_phase(op::FourierOperator, u, narrow)
     c, d = unwrap.(_affine_parts(_mapconsts(_exact, u), op.var))
     _iszero(d) && return 1
     c, d = unwrap_const(c), unwrap_const(d)
-    c isa Union{Integer, Rational} && d isa Union{Integer, Rational} || return nothing
+    _finite_rational(c) && _finite_rational(d) || return nothing
     coeff = -_kernel_beta(op) * d // c
     halfturns = op.convention === :ordinary
     k = unwrap_const(_mapconsts(_exact, op.point))
-    k isa Union{Integer, Rational} || return nothing
+    _finite_rational(k) || return nothing
     z = _cis_exact(coeff * k, halfturns)
     zr, zi = narrow(real(z)), narrow(imag(z))
     return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
