@@ -1336,61 +1336,6 @@ end
 
 hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
 
-isidx(x) = unwrap_const(x) isa TermCombination
-
-basic_mkterm(t, g, args, m) = metadata(Term{VartypeT}(g, args; type = Any), m)
-
-const _scalar = one(TermCombination)
-
-const linearity_rules = (
-      (@rule +(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-      (@rule *(~~xs) => reduce(*, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-
-      (@rule (~f)(~x) => isidx(~x) ? combine_terms_1(linearity_1(~f), ~x) : _scalar),
-      (@rule (^)(~x::isidx, ~y) => ~y isa Number && isone(~y) ? ~x : (~x) * (~x)),
-      (@rule (~f)(~x, ~y) => combine_terms_2(linearity_2(~f), isidx(~x) ? ~x : _scalar, isidx(~y) ? ~y : _scalar)),
-
-      (@rule ~x::issym => 0),
-
-      # `ifelse(cond, x, y)` can be written as cond * x + (1 - cond) * y
-      # where condition `cond` is considered constant in differentiation
-      (@rule ifelse(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-      (@rule ifelse_eager(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-      (@rule ifelse_branching(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-
-      # Fallback: Unknown functions with arbitrary number of arguments have non-zero partial derivatives
-      # Functions with 1 and 2 arguments are already handled above
-      (@rule (~f)(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)); init=_scalar)^2),
-)
-const linearity_rules_affine = (
-      (@rule +(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-      (@rule *(~~xs) => reduce(*, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-
-      (@rule (~f)(~x) => isidx(~x) ? combine_terms_1(linearity_1(~f), ~x) : _scalar),
-      (@rule (^)(~x::isidx, ~y) => ~y isa Number && isone(~y) ? unwrap_const(~x) : unwrap_const(~x) * unwrap_const(~x)),
-      (@rule (~f)(~x, ~y) => combine_terms_2(linearity_2(~f), isidx(~x) ? unwrap_const(~x) : _scalar, isidx(~y) ? unwrap_const(~y) : _scalar)),
-
-      (@rule ~x::issym => 0),
-      # if the condition is dependent on the variable, do not consider this as affine
-      (@rule ifelse(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      (@rule ifelse_eager(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      (@rule ifelse_branching(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      # Fallback: Unknown functions with arbitrary number of arguments have non-zero partial derivatives
-      # Functions with 1 and 2 arguments are already handled above
-      (@rule (~f)(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)); init=_scalar)^2),
-)
-const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
-const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
-
 # Whether the transform term `z` may depend on `x` through its evaluation point (which is not
 # among its arguments) or its integrand. The check is structural, since either may hold
 # symbolic arrays, and conservative: any operator term inside counts as depending on `x`.
@@ -1453,6 +1398,12 @@ an array of variable expressions.
 - `expr`: a symbolic expression.
 - `vars`: a vector of symbolic variables.
 
+# Keyword Arguments
+- `full=true`: whether to return the full symmetric pattern or only the
+  lower-triangular part.
+- `affine=false`: with `affine=true`, an `ifelse` condition that depends on the
+  variables makes the pattern non-empty.
+
 # Examples
 ```jldoctest
 julia> using Symbolics
@@ -1467,7 +1418,7 @@ julia> Symbolics.hessian_sparsity(expr, vars)
  1  ⋅
 ```
 """
-function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity_propagator = linearity_propagator)
+function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, affine::Bool=false)
     @assert !(expr isa AbstractArray)
     expr = value(expr)
     u = map(value, vars)
@@ -1480,9 +1431,9 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity
             ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
         end
     end
-    dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
-    lp = unwrap_const(linearity_propagator(f))
+    seeds = Dict{SymbolicT, TermCombination}(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u) if ui isa SymbolicT)
+    lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing
+    lp = lp === nothing ? zero(TermCombination) : lp
     S = _sparse(lp, length(u))
     # transform terms are opaque to the linearity analysis: a variable in one may pair with any other
     transforms = _transform_terms(expr)
@@ -1537,7 +1488,7 @@ $(SIGNATURES)
 Check if an expression is affine with respect to a list of variable expressions.
 """
 function isaffine(ex, u)
-    isempty(hessian_sparsity(ex, u; linearity_propagator = affine_linearity_propagator).nzval)
+    isempty(hessian_sparsity(ex, u; affine = true).nzval)
 end
 
 """

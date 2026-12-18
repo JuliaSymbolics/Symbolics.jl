@@ -170,3 +170,74 @@ for n in (4, 8, 16, 32)
     eqs      = _random_ifelse_linear_system(Xoshiro(42), _le_coeffs, unknowns, 2)
     SUITE_LE["ifelse/matrix/n=$n"] = @benchmarkable linear_expansion($eqs, $unknowns)
 end
+
+# ── laplace transform ─────────────────────────────────────────────────────────
+# Exercises the MatchMaker rule machinery: repeated `laplace` calls reuse one
+# globally compiled rule set, so per-call cost is workspace construction plus
+# rule matching/rewriting. Covers direct table hits, the recursive s-shift and
+# frequency-differentiation rules, and linearity over multi-term sums.
+
+using Symbolics: laplace
+
+@variables lt ls
+@syms lf(lt)::Real lF(ls)::Real
+
+const SUITE_LAPLACE = SUITE["laplace"] = BenchmarkGroup()
+
+# direct rule hits — trig/exp/power table entries
+SUITE_LAPLACE["table/exp"]  = @benchmarkable laplace(exp(4lt) + 5, lf, lt, lF, ls)
+SUITE_LAPLACE["table/trig"] = @benchmarkable laplace(cos(2lt) + 7sin(2lt), lf, lt, lF, ls)
+SUITE_LAPLACE["table/power"] = @benchmarkable laplace(10 + 5lt + lt^2 - 4lt^3, lf, lt, lF, ls)
+SUITE_LAPLACE["table/t_times_trig"] = @benchmarkable laplace(lt*sin(lt), lf, lt, lF, ls)
+
+# recursive rules: the s-shift rule re-enters laplace with a shifted frequency
+# variable, and the frequency-differentiation rule transforms the cofactor and
+# differentiates the result — both stress repeated workspace/rule reuse
+SUITE_LAPLACE["recursion/s_shift"] = @benchmarkable laplace(exp(-2lt)*cos(3lt) + 5exp(-2lt)*sin(3lt), lf, lt, lF, ls)
+SUITE_LAPLACE["recursion/freq_diff"] = @benchmarkable laplace(lt^2 * lf(lt), lf, lt, lF, ls)
+SUITE_LAPLACE["recursion/nested"] = @benchmarkable laplace(exp(3lt)*(lt^2 + 4lt + 2), lf, lt, lF, ls)
+
+# linearity over a large sum: the transform is applied term by term, so the
+# per-term rule dispatch dominates
+laplace_sum = sum(rand(Xoshiro(42), [sin, cos, exp])(k*lt) for k in 1:10)
+SUITE_LAPLACE["linearity/sum10"] = @benchmarkable laplace($laplace_sum, lf, lt, lF, ls)
+
+# ── linearity propagation (hessian_sparsity) ──────────────────────────────────
+# hessian_sparsity folds the expression bottom-up into the TermCombination
+# lattice, memoized per subterm.
+
+using Symbolics: hessian_sparsity
+
+@variables lp_x lp_y lp_z lp_v[1:64]
+
+const _lp_atoms = [lp_x, lp_y, lp_z]
+
+const SUITE_LP = SUITE["linearity"] = BenchmarkGroup()
+
+# random mixed tree: sin/cos/exp over sums, products and differences — hits
+# every transfer-function family of the fold
+for depth in (6, 8)
+    expr = _random_expr(Xoshiro(42), _lp_atoms, depth)
+    SUITE_LP["tree/depth=$depth"] = @benchmarkable hessian_sparsity($expr, $_lp_atoms)
+end
+
+# DAG-shared chain: each iteration squares the previous expression, so the
+# tree form grows exponentially while the canonical DAG stays small —
+# stresses the memoization
+function _lp_dag_chain(x, y, n)
+    e = x^2 + x * y
+    for _ in 1:n
+        e = e^2 + e * y + sin(e)
+    end
+    return e
+end
+lp_dag = _lp_dag_chain(lp_x, lp_y, 6)
+SUITE_LP["dag"] = @benchmarkable hessian_sparsity($lp_dag, $([lp_x, lp_y]))
+
+# rosenbrock: the canonical AD sparsity workload — a chain of squared terms
+# coupling consecutive variables
+const _lp_vars = collect(lp_v)
+for n in (16, 64)
+    expr = sum(((1 - _lp_vars[i])^2 + 100(_lp_vars[i+1] - _lp_vars[i]^2)^2) for i in 1:(n - 1))
+    SUITE_LP["rosenbrock/n=$n"] = @benchmarkable hessian_sparsity($expr, $(_lp_vars[1:n]))
+end

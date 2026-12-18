@@ -513,10 +513,10 @@ const DP = DynamicPolynomials
 # extracting underlying polynomial and coefficient type from Polyforms
 underlyingpoly(x::Number) = x
 coefftype(x::Number) = typeof(x)
-coefftype(x::DP.Polynomial) = eltype(MP.coefficients(x))
+coefftype(x::MP.AbstractPolynomial) = eltype(MP.coefficients(x))
 
 as_concrete_polynomial(x::Number) = x
-function as_concrete_polynomial(x::DP.Polynomial)
+function as_concrete_polynomial(x::MP.AbstractPolynomial)
     coeffs = MP.coefficients(x)
     isconcretetype(eltype(coeffs)) && return x
     isempty(coeffs) && return poly_to_coefftype(Int, x)
@@ -528,12 +528,11 @@ function as_concrete_polynomial(x::DP.Polynomial)
 end
 
 function as_concrete_polynomial(x::SymbolicUtils.PolyVarT)
-    mv = DP.MonomialVector{SymbolicUtils.PolyVarOrder, SymbolicUtils.MonomialOrder}([x], [Int[1]])
-    return DP.Polynomial(Int[1], mv)
+    return MP.polynomial(Int[1], [MP.monomial(x)])
 end
 
-function poly_to_coefftype(::Type{T}, x::DP.Polynomial) where {T}
-    DP.Polynomial(Vector{T}(MP.coefficients(x)), MP.monomials(x))
+function poly_to_coefftype(::Type{T}, x::MP.AbstractPolynomial) where {T}
+    MP.polynomial(Vector{T}(MP.coefficients(x)), MP.monomials(x))
 end
 
 #=

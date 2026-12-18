@@ -1,3 +1,6 @@
+# SymbolicsNemoExt adds a `BigInt` method, as `Primes.factor` is slow on large integers.
+_factor_integer(n::Integer) = Primes.factor(n)
+
 # Alex: make sure `Num`s are not processed here as they'd break it.
 _postprocess_root(x) = x
 
@@ -70,7 +73,7 @@ function _postprocess_root(x::SymbolicUtils.BasicSymbolic)
     if (oper === sqrt || oper === ssqrt)
         function squarefree_decomp(x::Integer)
             square, squarefree = big(1), big(1)
-            for (p, d) in collect(Primes.factor(abs(x)))
+            for (p, d) in collect(_factor_integer(abs(x)))
                 q, r = divrem(d, 2)
                 square *= p^q
                 squarefree *= p^r
