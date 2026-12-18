@@ -95,6 +95,8 @@ if GROUP == "All" || GROUP == "Core"
             @test success(pipeline(cmd; stdout, stderr))
         end
         @safetestset "Laplace transform test" begin include("laplace.jl") end
+        @safetestset "Fourier transform test" begin include("fourier.jl") end
+        @safetestset "Laplace transform operator test" begin include("laplace_operators.jl") end
         @safetestset "Partial Fraction Decomposition Test" begin include("partialfractions.jl") end
     end
 end
