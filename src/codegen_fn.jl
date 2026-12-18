@@ -191,7 +191,7 @@ function codegen_function(
             )
         end
         iipfn = wrap_code[2](Func([IIP_OUTSYM; args], [], iipexpr))
-        iip = Code.fast_toexpr(iipfn, ir, rewrites)
+        iip = use_mul_into!(Code.fast_toexpr(iipfn, ir, rewrites), copyto!)
         if !checkbounds
             @assert Meta.isexpr(iip, :function)
             iip.args[2] = Expr(
