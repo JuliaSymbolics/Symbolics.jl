@@ -39,6 +39,27 @@ using Test
     @test isequal(sorted_vars3, Set([c, t, x, y]))
 end
 
+@testset "get_variables with an allowlist" begin
+    @variables x y z w
+    ex = x + y * z + sin(w)
+    ux, uy = unwrap(x), unwrap(y)
+    expected = Set([ux, uy])
+
+    for allowed in ([x, y], [ux, uy], Set([ux, uy]), Set{Any}([ux, uy]), keys(Dict(ux => 1, uy => 2)))
+        @test isequal(Set(get_variables(ex, allowed)), expected)
+        buffer = Set()
+        Symbolics.get_variables!(buffer, ex, allowed)
+        @test isequal(buffer, expected)
+    end
+
+    # `IdSet` compares with `===`, but allowlist membership is decided by `isequal`
+    ux_meta = SymbolicUtils.setmetadata(ux, Symbolics.VariableDefaultValue, 1.0)
+    @test isequal(ux_meta, ux) && ux_meta !== ux
+    idset = Base.IdSet{Any}()
+    push!(idset, ux_meta)
+    @test isequal(only(get_variables(ex, idset)), ux)
+end
+
 @testset "symbolic_to_float" begin
     @variables x
     @test symbolic_to_float((1//2 * x)/x) isa Rational{Int}

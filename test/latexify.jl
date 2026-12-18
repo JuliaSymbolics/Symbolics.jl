@@ -156,8 +156,10 @@ end
 
 # test for https://github.com/JuliaSymbolics/Symbolics.jl/issues/1167
 # note these tests need updating if/when https://github.com/korsbo/Latexify.jl/issues/331 is fixed
-@test_reference "latexify_refs/indices3.txt" latexify(hh[10, 10])
-@test_reference "latexify_refs/indices4.txt" latexify(gg[10, 10])
+indices3_ref = pkgversion(Latexify) >= v"0.17" ? "latexify_refs/indices3_latexify017.txt" : "latexify_refs/indices3.txt"
+@test_reference indices3_ref latexify(hh[10, 10])
+indices4_ref = pkgversion(Latexify) >= v"0.17" ? "latexify_refs/indices4_latexify017.txt" : "latexify_refs/indices4.txt"
+@test_reference indices4_ref latexify(gg[10, 10])
 
 @test_reference "latexify_refs/indices5.txt" latexify(a'a)
 
@@ -295,4 +297,20 @@ end
     @variables u[1:2] v[1:2]
     @test String(latexify([u ~ v])) ==
         "\\begin{align}\nu &= v\n\\end{align}\n"
+end
+
+@testset "multi-character dependent variables" begin
+    @variables t foo(t) foo_bar(t)
+    D = Differential(t)
+    @test latexify(foo; env = :raw).s == raw"\mathtt{foo}\left( t \right)"
+    @test latexify(foo_bar; env = :raw).s == raw"\mathtt{foo\_bar}\left( t \right)"
+    @test latexify(D(foo); env = :raw).s ==
+          raw"\frac{\mathrm{d}\mathtt{foo}\left( t \right)}{\mathrm{d}t}"
+    @test latexify(foo^2; env = :raw).s ==
+          raw"\left( \mathtt{foo}\left( t \right) \right)^{2}"
+    # SymbolicUtils sorts foo before foo_bar, including when foo is negative.
+    @test latexify(foo - foo_bar; env = :raw).s ==
+          raw"\mathtt{foo}\left( t \right) - \mathtt{foo\_bar}\left( t \right)"
+    @test latexify(foo_bar - foo; env = :raw).s ==
+          raw" - \mathtt{foo}\left( t \right) + \mathtt{foo\_bar}\left( t \right)"
 end
