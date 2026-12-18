@@ -1952,3 +1952,15 @@ end
     @test Symbolics.is_laplacian(eq.rhs) && !Symbolics.is_vector_operator(eq.lhs)
     @test Symbolics.hasnode(Symbolics.is_laplacian, eq.rhs + 1)
 end
+
+@testset "Differentiating an `Integral` over a non-interval domain" begin
+    @variables a t
+    D = Differential(a)
+    ℕ = Symbolics.DomainSets.ℕ
+    err = try expand_derivatives(D(Symbolics.Integral(t in ℕ)(a * exp(-t)))) catch e; e end
+    @test err isa ArgumentError && occursin("NaturalNumbers", sprint(showerror, err))
+    # the integrand does not depend on the differentiation variable
+    @test isequal(expand_derivatives(D(Symbolics.Integral(t in ℕ)(exp(-t)))), 0)
+    # interval domains keep their Leibniz rule
+    @test occursin("exp(-a)", string(expand_derivatives(D(Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))(exp(-t))))))
+end

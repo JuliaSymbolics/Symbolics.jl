@@ -319,6 +319,13 @@ include("diffeqs/diffeq_helpers.jl")
 include("diffeqs/laplace.jl")
 export SymbolicLinearODE, symbolic_solve_ode, solve_linear_ode_system, solve_symbolic_IVP, laplace, inverse_laplace, laplace_solve_ode
 
+include("transforms/fourier.jl")
+export FourierTransform, fourier, inverse_fourier, expand_transforms
+@public InverseFourierTransform
+include("transforms/laplace.jl")
+export LaplaceTransform
+@public InverseLaplaceTransform
+
 # Sympy Functions
 
 """
@@ -646,6 +653,11 @@ include("inverse.jl")
 export rootfunction, left_continuous_function, right_continuous_function, @register_discontinuity,
     majorization_function, minorization_function, approximation_function
 include("discontinuities.jl")
+include("transforms/signal_functions.jl")
+include("transforms/fourier_pairs.jl")
+include("transforms/convolution.jl")
+export convolve
+@public Convolution
 
 include("despecialize.jl")
 
