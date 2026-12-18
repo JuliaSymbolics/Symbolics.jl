@@ -30,6 +30,10 @@ end
 Base.:(==)(a::Equation, b::Equation) = isequal(a.lhs, b.lhs) && isequal(a.rhs, b.rhs)
 Base.hash(a::Equation, salt::UInt) = hash(a.lhs, hash(a.rhs, salt))
 
+# The symbolic broadcast uses eltype of the scalar operation's result type.
+SymbolicUtils.promote_symtype(::typeof(~), ::Type, ::Type) = Equation
+Base.eltype(::Type{Equation}) = Equation
+
 function Base.show(io::IO, eq::Equation)
     warn_load_latexify()
     if hide_lhs(unwrap_const(eq.lhs))::Bool
@@ -51,8 +55,11 @@ rhss(xs) = map(x->x.rhs, xs)
 """
 $(TYPEDSIGNATURES)
 
-Create an [`Equation`](@ref) out of two [`Num`](@ref) instances, or an
+Create an [`Equation`](@ref) out of two [`Num`](@ref) instances, or a
 `Num` and a `Number`.
+
+For symbolic arrays, `A .~ B` creates a lazy array of equations. Indexing it
+with an integer or a symbolic integer gives the corresponding `Equation`.
 
 # Examples
 
