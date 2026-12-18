@@ -51,7 +51,7 @@ function (D::Differential)(x::BasicSymbolic{VartypeT})
     end
 end
 
-(D::Differential)(::Union{AbstractFloat, Integer}) = Num(COMMON_ZERO)
+(D::Differential)(::Union{AbstractFloat, Integer, Rational}) = Num(COMMON_ZERO)
 (D::Differential)(x::Num) = Num(D(unwrap(x)))
 (D::Differential)(x::Arr{T, N}) where {T, N} = Arr{T, N}(D(unwrap(x)))
 (D::Differential)(x::Complex{Num}) = Complex{Num}(Num(D(unwrap(real(x)))), Num(D(unwrap(imag(x)))))
@@ -976,6 +976,7 @@ function derivative(O, var; simplify=false, kwargs...)
 end
 derivative(f::Function, var::Union{SymbolicT, Num}) = derivative(f(var), var)
 derivative(::Function, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+derivative(c::AbstractIrrational, var; kwargs...) = derivative(Num(c), var; kwargs...)
 
 """
 $(SIGNATURES)
