@@ -57,3 +57,25 @@ end
     @test @inferred(z / z) isa Complex{Num}
     @test @inferred(inv(z)) isa Complex{Num}
 end
+
+@testset "powers and ssqrt/scbrt of complex-valued expressions" begin
+    @variables t pd
+    numeric(ex, d) = unwrap_const(Symbolics.value(substitute(ex, d; fold = Val(true))))
+    numeric(ex::Complex{Num}, d) = complex(numeric(real(ex), d), numeric(imag(ex), d))
+
+    @test numeric((1 + 2im)^t, Dict(t => 2)) == -3 + 4im
+
+    w = 2 - 54cos(-t) + im * (-54sin(-t))
+    p = w^0.5
+    @test p isa Complex{Num}
+    @test numeric(p, Dict(t => 7)) ≈ (2 - 54cos(-7.0) - 54im * sin(-7.0))^0.5
+
+    z = im * sin(t) + pd^2
+    s = Symbolics.wrap(Symbolics.ssqrt(z))
+    r = Symbolics.wrap(Symbolics.scbrt(z))
+    @test s isa Complex{Num}
+    @test r isa Complex{Num}
+    d = Dict(t => 0.3, pd => 1.5)
+    @test numeric(s, d) ≈ sqrt(2.25 + im * sin(0.3))
+    @test numeric(r, d) ≈ (2.25 + im * sin(0.3))^(1 / 3)
+end
