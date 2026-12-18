@@ -234,3 +234,14 @@ for fn in [tan, cot, NaNMath.tan]
     # `1pi isa Float64` whereas `pi isa Irrational{:π}`
     @eval fundamental_period(::typeof($fn)) = 1pi
 end
+
+# `fundamental_period` with `π` kept symbolic, for building exact solution families.
+isolation_period(f) = fundamental_period(f)
+
+for fn in [sin, cos, csc, sec, NaNMath.sin, NaNMath.cos]
+    @eval isolation_period(::typeof($fn)) = Symbolics.term(*, 2, pi)
+end
+
+for fn in [tan, cot, NaNMath.tan]
+    @eval isolation_period(::typeof($fn)) = Symbolics.term(*, 1, pi)
+end
