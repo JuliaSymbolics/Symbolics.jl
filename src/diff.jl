@@ -197,7 +197,8 @@ Base.hash(D::Differential, u::UInt) = hash(D.order, hash(D.x, xor(u, 0xddddddddd
 """
     $(TYPEDSIGNATURES)
 
-Clear caches of all cached functions involved in computing derivatives.
+Clear the persistent occurrence and operator caches used in computing derivatives.
+Per-query differentiation memo tables are discarded automatically.
 """
 function clear_derivative_caches!() # public
     SymbolicUtils.clear_cache!(occursin_info)
@@ -207,7 +208,8 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Toggle caching in derivative related functions.
+Toggle the persistent occurrence and operator caches. Per-query differentiation
+memoization remains enabled and is discarded when each query returns.
 """
 function toggle_derivative_caching!(value::Bool) # public
     SymbolicUtils.toggle_caching!(occursin_info, value)
@@ -217,8 +219,7 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Return a collection of all functions involved in derivative computation
-that are cached.
+Return the functions with persistent caches used in derivative computation.
 """
 function cached_derivative_functions() # public
     (occursin_info, recursive_hasoperator)
@@ -433,20 +434,20 @@ function substitute_in_deriv_and_depvar(ex, rules; kw...)
     substitute(ex, rules; kw..., filterer = deriv_and_depvar_substitute_filter)
 end
 
-function chain_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}; kw...)
+function chain_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}, cache=nothing; kw...)
     any(isequal(D.x), inner_args) && return D(arg)
 
     summed_args = SymbolicUtils.ArgsT{VartypeT}()
     sizehint!(summed_args, length(inner_args))
     for a in inner_args
         t1 = executediff(Differential(a), arg; kw...)
-        t2 = executediff(D, a; kw...)
+        t2 = executediff(D, a, cache; kw...)
         push!(summed_args, t1 * t2)
     end
     return SymbolicUtils.add_worker(VartypeT, summed_args)
 end
 
-function symbolic_callable_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}; kw...)
+function symbolic_callable_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}, cache=nothing; kw...)
     partials = Union{Nothing, SymbolicT}[derivative_idx(arg, i) for i in eachindex(inner_args)]
     for (t, a) in zip(partials, inner_args)
         t === nothing && occursin_info(D.x, a) && return nothing
@@ -455,7 +456,7 @@ function symbolic_callable_diff(D::Differential, arg::BasicSymbolic{VartypeT}, i
     sizehint!(summed_args, length(inner_args))
     for (t, a) in zip(partials, inner_args)
         t === nothing && continue
-        t2 = executediff(D, a; kw...)::SymbolicT
+        t2 = executediff(D, a, cache; kw...)::SymbolicT
         _iszero(t2) && continue
         push!(summed_args, _isone(t2) ? t : t * t2)
     end
@@ -533,8 +534,18 @@ alike here.
 """
 _iszero_derivative(x) = _iszero(x) || is_symbolic_zero(x)
 
+# A bounded depth probe avoids allocating memo tables for shallow scalar work.
+function differentiation_needs_memo(arg, depth=3)
+    iscall(arg) || return false
+    depth == 0 && return true
+    for a in arguments(arg)
+        differentiation_needs_memo(a, depth - 1) && return true
+    end
+    return false
+end
+
 """
-    executediff(D, arg; simplify=false, occurrences=nothing)
+    executediff(D, arg; simplify=false, throw_no_derivative=false)
 
 Apply the passed Differential D on the passed argument.
 
@@ -546,13 +557,27 @@ passed differential and not any other Differentials it encounters.
 - `arg::BasicSymbolic`: The symbolic expression to apply the differential on.
 - `simplify::Bool=false`: Whether to simplify the resulting expression using
     [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
-- `occurrences=nothing`: Information about the occurrences of the independent
-    variable in the argument of the derivative. This is used internally for
-    optimization purposes.
 - `throw_no_derivative=false`: Whether to throw if a function with unknown
     derivative is encountered.
 """
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=false, throw_no_derivative=false)
+    if differentiation_needs_memo(arg)
+        return executediff(D, arg, IdDict{SymbolicT, SymbolicT}(); simplify, throw_no_derivative)
+    end
+    return _executediff(D, arg, nothing; simplify, throw_no_derivative)
+end
+
+function executediff(D::Differential, arg::BasicSymbolic{VartypeT}, cache; simplify=false, throw_no_derivative=false)
+    # Leaves do not benefit from memoization. Each map belongs to one operator and query.
+    if cache === nothing || !iscall(arg)
+        return _executediff(D, arg, cache; simplify, throw_no_derivative)
+    end
+    return get!(cache, arg) do
+        _executediff(D, arg, cache; simplify, throw_no_derivative)
+    end
+end
+
+function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}, cache; simplify=false, throw_no_derivative=false)
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
     order = floor(Int, D.order)
     if order > 1
@@ -598,36 +623,36 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             resize!(new_args, length(args))
             new_args[1] = args[1]
             for i in 2:length(args)
-                new_args[i] = executediff(D, args[i]; simplify, throw_no_derivative)
+                new_args[i] = executediff(D, args[i], cache; simplify, throw_no_derivative)
             end
             return STerm(SU.array_literal, new_args; type, shape)
         end
         BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
             res = Grad{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
             for (i, expr) in enumerate(res)
-                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative); simplify, throw_no_derivative)
+                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative), cache; simplify, throw_no_derivative)
             end
             return SConst(res)
         end
         BSImpl.Term(; f, args) && if f isa Divergence{false} end => begin
             res = expand_derivatives(Divergence{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative)); throw_no_derivative)
-            return executediff(D, res; simplify, throw_no_derivative)
+            return executediff(D, res, cache; simplify, throw_no_derivative)
         end
         BSImpl.Term(; f, args) && if f isa Curl{false, 2} end => begin
             res = expand_derivatives(Curl{true, 2}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative)); throw_no_derivative)
-            return executediff(D, res; simplify, throw_no_derivative)
+            return executediff(D, res, cache; simplify, throw_no_derivative)
         end
         BSImpl.Term(; f, args) && if f isa Curl{false, 3} end => begin
             res = Curl{true, 3}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
             for (i, expr) in enumerate(res)
-                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative); simplify, throw_no_derivative)
+                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative), cache; simplify, throw_no_derivative)
             end
             return SConst(res)
         end
         BSImpl.Term(; f, args) && if f isa Laplacian{false} end => begin
             # The second partials must be evaluated before `D` merges with them into a higher order.
             res = executediff(f, args[1]; throw_no_derivative)
-            return executediff(D, res; simplify, throw_no_derivative)
+            return executediff(D, res, cache; simplify, throw_no_derivative)
         end
         _ => nothing
     end
@@ -647,10 +672,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 # falls back to `chain_diff` if a partial derivative it needs has none.
                 inner_args = arguments(arg)
                 if fntype_callable_type(symtype(f)) !== Nothing
-                    der = symbolic_callable_diff(D, arg, inner_args; simplify, throw_no_derivative)
+                    der = symbolic_callable_diff(D, arg, inner_args, cache; simplify, throw_no_derivative)
                     der === nothing || return der
                 end
-                return chain_diff(D, arg, inner_args; simplify, throw_no_derivative)
+                return chain_diff(D, arg, inner_args, cache; simplify, throw_no_derivative)
             elseif is_symstruct_projection(arg)
                 # distribute derivatives over the arguments of the record, and re-apply the projection chain to each derivative
                 root = symstruct_projection_root(arg)
@@ -665,9 +690,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                         push!(summed_args, reproject_symstruct(arg, root, der))
                         continue
                     elseif der === nothing
-                        push!(summed_args, Differential(a)(arg) * executediff(D, a))
+                        push!(summed_args, Differential(a)(arg) * executediff(D, a, cache; simplify, throw_no_derivative))
                     else
-                        push!(summed_args, reproject_symstruct(arg, root, der) * executediff(D, a))
+                        push!(summed_args, reproject_symstruct(arg, root, der) * executediff(D, a, cache; simplify, throw_no_derivative))
                     end
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
@@ -679,13 +704,13 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     # never attempts to differentiate an entire array-valued branch.
                     cond, iftrue, iffalse = arguments(arr)
                     idxs = map(unwrap_const, @view arguments(arg)[2:end])
-                    return executediff(D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
+                    return executediff(D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]), cache;
                         simplify, throw_no_derivative)
                 elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
                     slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
-                    slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
+                    slice isa AbstractArray || return executediff(D, slice, cache; simplify, throw_no_derivative)
                     der = map(slice) do a
-                        executediff(D, a; simplify, throw_no_derivative)
+                        executediff(D, a, cache; simplify, throw_no_derivative)
                     end
                     all(_iszero_derivative, der) && return differential_zero(arg)
                     return SConst(der)[idxs...]
@@ -703,16 +728,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                         push!(summed_args, der[idx])
                         continue
                     elseif der === nothing
-                        push!(summed_args, Differential(a)(arg) * executediff(D, a))
+                        push!(summed_args, Differential(a)(arg) * executediff(D, a, cache; simplify, throw_no_derivative))
                     else
-                        push!(summed_args, der[idx] * executediff(D, a))
+                        push!(summed_args, der[idx] * executediff(D, a, cache; simplify, throw_no_derivative))
                     end
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === ifelse || f === ifelse_eager || f === ifelse_branching
                 inner_args = arguments(arg)
-                dtrue = executediff(D, inner_args[2]; throw_no_derivative)
-                dfalse = executediff(D, inner_args[3]; throw_no_derivative)
+                dtrue = executediff(D, inner_args[2], cache; simplify, throw_no_derivative)
+                dfalse = executediff(D, inner_args[3], cache; simplify, throw_no_derivative)
                 args = SymbolicUtils.ArgsT{VartypeT}((inner_args[1], dtrue, dfalse))
                 # Preserve the conditional variant so the derivative keeps the same
                 # eager/branching lowering behaviour as the primal.
@@ -724,7 +749,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 # unexpandable Differential outside.
                 isequal(f.x, D.x) && return D(arg)
                 inner_args = arguments(arg)
-                innerdiff = executediff(D, inner_args[1]; simplify, throw_no_derivative)
+                innerdiff = executediff(D, inner_args[1], cache; simplify, throw_no_derivative)
                 return @match innerdiff begin
                     BSImpl.Term(; f = finner) && if finner isa Differential end => D(arg)
                     _ => executediff(f, innerdiff; simplify, throw_no_derivative)
@@ -737,20 +762,20 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 inner_function = arguments(arg)[1]
                 if iscall(a) || isequal(a, D.x)
                     t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
-                    t2 = executediff(D, a; simplify, throw_no_derivative)
+                    t2 = executediff(D, a, cache; simplify, throw_no_derivative)
                     push!(summed_args, -t1*t2)
                 end
                 if iscall(b) || isequal(b, D.x)
                     t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => b))
-                    t2 = executediff(D, b; simplify, throw_no_derivative)
+                    t2 = executediff(D, b, cache; simplify, throw_no_derivative)
                     push!(summed_args, t1*t2)
                 end
-                inner = executediff(D, inner_function; simplify, throw_no_derivative)
+                inner = executediff(D, inner_function, cache; simplify, throw_no_derivative)
                 push!(summed_args, f(inner))
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
-                prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
+                prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base, cache; simplify, throw_no_derivative))
                 return SymbolicUtils.mul_worker(VartypeT, prod_args)
             elseif f isa NormalDerivative # not constant in D.x, so stay unevaluated rather than 0
                 return D(arg)
@@ -762,7 +787,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
 
                 for (i, iarg) in enumerate(inner_args)
                     occursin_info(D.x, iarg) || continue #skip if inner arg doesn't need this var
-                    t2 = executediff(D, iarg; simplify, throw_no_derivative)::SymbolicT
+                    t2 = executediff(D, iarg, cache; simplify, throw_no_derivative)::SymbolicT
                     _iszero_derivative(t2) && continue
                     t = derivative_idx(arg, i)::Union{Nothing, SymbolicT}
                     if t === nothing
@@ -782,7 +807,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     inner_args = arguments(arg)
                     summed_args = SymbolicUtils.ArgsT{VartypeT}()
                     for iarg in inner_args
-                        t2 = executediff(D, iarg; simplify, throw_no_derivative)
+                        t2 = executediff(D, iarg, cache; simplify, throw_no_derivative)
                         _iszero_derivative(t2) && continue
                         push!(summed_args, t2)
                     end
@@ -796,7 +821,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     summed_args = SymbolicUtils.ArgsT{VartypeT}()
 
                     for (i, iarg) in enumerate(inner_args)
-                            t2 = executediff(D, iarg; simplify, throw_no_derivative)
+                            t2 = executediff(D, iarg, cache; simplify, throw_no_derivative)
                             _iszero_derivative(t2) && continue
                         try
                             inner_args[i] = t2
@@ -809,8 +834,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 end
         end
         BSImpl.Div(; num, den) => begin
-            dnum = executediff(D, num; simplify, throw_no_derivative)
-            dden = executediff(D, den; simplify, throw_no_derivative)
+            dnum = executediff(D, num, cache; simplify, throw_no_derivative)
+            dden = executediff(D, den, cache; simplify, throw_no_derivative)
             return (dnum / den - num * dden / den^2)
             newnum = den * dnum - num * dden
             newden = dden ^ 2
@@ -818,15 +843,17 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
         end
         BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges) => begin
             if term !== nothing
-                term = executediff(D, term; simplify, throw_no_derivative)
+                term = executediff(D, term, cache; simplify, throw_no_derivative)
             end
-            expr = executediff(D, expr; simplify, throw_no_derivative)
+            expr = executediff(D, expr, cache; simplify, throw_no_derivative)
             return BSImpl.ArrayOp{VartypeT}(output_idx, expr, reduce, term, ranges; type = symtype(arg), shape = shape(arg))
         end
     end
 end
 executediff(D::Differential, arg::Num; kw...) = executediff(D, unwrap(arg); kw...)
 executediff(D::Differential, arg::Number; kw...) = COMMON_ZERO
+executediff(D::Differential, arg::Num, cache; kw...) = executediff(D, unwrap(arg), cache; kw...)
+executediff(D::Differential, arg::Number, cache; kw...) = COMMON_ZERO
 
 """
 $(SIGNATURES)
