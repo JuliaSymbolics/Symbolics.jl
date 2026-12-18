@@ -288,6 +288,8 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         _ => nothing
     end
     if isie
+        # Receiver identity matters even when both expressions are indexed projections.
+        projection_has_receiver(expr, x) && return true
         if isix
             arr = arguments(expr)[1]
             if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
@@ -477,6 +479,17 @@ function symstruct_projection_root(x)
     return x
 end
 
+# Check only receivers: index operands are discrete, even when they contain `wrt`.
+function projection_has_receiver(x, wrt)
+    while iscall(x)
+        f = operation(x)
+        f isa SymbolicGetproperty || f === getindex || break
+        x = arguments(x)[1]
+        isequal(x, wrt) && return true
+    end
+    return false
+end
+
 """
     $(TYPEDSIGNATURES)
 
@@ -654,7 +667,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             elseif is_symstruct_projection(arg)
                 # distribute derivatives over the arguments of the record, and re-apply the projection chain to each derivative
                 root = symstruct_projection_root(arg)
-                iscall(root) || return D(arg)
+                projection_has_receiver(arg, D.x) && return D(arg)
+                # A bare record is independent of variables in the projection indices.
+                iscall(root) || return differential_zero(arg)
                 inner_args = arguments(root)
                 summed_args = SArgsT()
                 sizehint!(summed_args, length(inner_args))
@@ -672,7 +687,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
+                # Preserve derivatives with respect to any receiver in the projection chain,
+                # including the immediate array and the root.
+                projection_has_receiver(arg, D.x) && return D(arg)
                 arr = arguments(arg)[1]
+                if !iscall(arr)
+                    # A constant array or array variable has no element expressions for the derivative to
+                    # flow through, and indices are discrete. Receiver derivatives were handled above,
+                    # so the remaining cases return zero.
+                    return differential_zero(arg)
+                end
                 if iscall(arr) && (operation(arr) === ifelse || operation(arr) === ifelse_eager ||
                     operation(arr) === ifelse_branching)
                     # Index each branch before differentiating, so the scalar chain rule
