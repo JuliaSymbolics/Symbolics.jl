@@ -41,7 +41,7 @@ import SymbolicUtils.Code
 using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let,
     LiteralExpr, MakeArray, SetArray, SpawnFetch
 
-import SymbolicUtils.Rewriters: Chain, Prewalk, Postwalk, Fixpoint
+import SymbolicUtils.Rewriters: Chain, Prewalk, Fixpoint
 
 import SymbolicUtils.Code: toexpr
 
