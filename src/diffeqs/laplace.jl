@@ -172,24 +172,25 @@ end
 
 const _LAPLACE_RULESET_NOREDUCE = LaplaceRuleSetCache(nothing)
 const _LAPLACE_RULESET_REDUCE = LaplaceRuleSetCache(nothing)
+const _INVERSE_LAPLACE_RULESET = LaplaceRuleSetCache(nothing)
 const _LAPLACE_RULESET_LOCK = ReentrantLock()
 
 function _init_laplace_rulesets()
     # Compiled patterns need the current process's hash-consed symbols.
     @atomic _LAPLACE_RULESET_NOREDUCE.ruleset = nothing
     @atomic _LAPLACE_RULESET_REDUCE.ruleset = nothing
+    @atomic _INVERSE_LAPLACE_RULESET.ruleset = nothing
     return nothing
 end
 
-function _laplace_ruleset(trig_reduce)
-    cache = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+function _laplace_ruleset(cache, build)
     cached = @atomic :acquire cache.ruleset
     cached === nothing || return cached
 
-    return lock(_LAPLACE_RULESET_LOCK) do
+    return @lock _LAPLACE_RULESET_LOCK begin
         ruleset = @atomic :acquire cache.ruleset
         if ruleset === nothing
-            ruleset = _build_laplace_ruleset(trig_reduce)
+            ruleset = build()
             # A downstream precompile workload can call laplace. Keep image caches empty.
             if ccall(:jl_generating_output, Cint, ()) == 0
                 @atomic :release cache.ruleset = ruleset
@@ -197,6 +198,11 @@ function _laplace_ruleset(trig_reduce)
         end
         return ruleset
     end
+end
+
+function _laplace_ruleset(trig_reduce)
+    cache = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+    return _laplace_ruleset(cache, () -> _build_laplace_ruleset(trig_reduce))
 end
 
 function transform_rules(f, t, F, s; trig_reduce=false)
@@ -483,21 +489,15 @@ function _build_inverse_laplace_ruleset()
     ], MatchMaker.DiscrimNet)
 end
 
-# typed global populated in `__init__` for the same reason as the forward rule sets
-global _INVERSE_LAPLACE_RULESET::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
-
-function _init_inverse_laplace_ruleset()
-    global _INVERSE_LAPLACE_RULESET = _build_inverse_laplace_ruleset()
-    return nothing
-end
-
 # F and f aren't used here, but are here for future-proofing
 function inverse_transform_rules(F, s, f, t)
     s, t = value(s), value(t)
     params = Dict{Symbol, SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}(
         LAP_T => t, LAP_S => s,
     )
-    return MatchMaker.RuleWorkspace(_INVERSE_LAPLACE_RULESET; params)
+    return MatchMaker.RuleWorkspace(
+        _laplace_ruleset(_INVERSE_LAPLACE_RULESET, _build_inverse_laplace_ruleset); params
+    )
 end
 
 # Inverse transform of a proper rational term (A*s + B)/(a*s^2 + b*s + c) with an

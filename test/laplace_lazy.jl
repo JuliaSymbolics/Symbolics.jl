@@ -5,8 +5,10 @@ using Symbolics
     Threads.nthreads() >= 2 || error("Run this test with at least two Julia threads")
     no_reduce = Symbolics._LAPLACE_RULESET_NOREDUCE
     reduce = Symbolics._LAPLACE_RULESET_REDUCE
+    inverse = Symbolics._INVERSE_LAPLACE_RULESET
     @test (@atomic no_reduce.ruleset) === nothing
     @test (@atomic reduce.ruleset) === nothing
+    @test (@atomic inverse.ruleset) === nothing
 
     @variables t s
     @syms f(t) F(s)
