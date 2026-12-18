@@ -1,6 +1,7 @@
 using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
+using StaticArrays: SArray
 using Symbolics: value
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
 @variables a b c1 c2 c3 d e g
@@ -484,6 +485,87 @@ end
             fill!(nonzeros(out), 0)
             f!(out, 3)
             @test out == expected
+        end
+    end
+end
+
+@testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
+    leaf_lengths(f) = f.body isa Symbolics.SpawnFetch ?
+        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(f.body.elems)]
+    @variables x
+    # (length, cutoff, ncalls), including lengths that do not divide evenly
+    for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))
+        expressions = [x + i for i in 1:n]
+        form = Symbolics.ShardedForm(cutoff, ncalls)
+        top = Symbolics.make_array(form, [Symbolics.unwrap(x)], Symbolics.unwrap.(expressions), Array)
+        lengths = mapreduce(leaf_lengths, vcat, top.exprs)
+        @test sum(lengths) == n
+        @test maximum(lengths) <= max(cutoff, 1)
+
+        f = build_function(
+            expressions, x; parallel = form, expression = Val(false), iip_config = (true, false)
+        )[1]
+        @test f(3)::Vector{Int} == [3 + i for i in 1:n]
+    end
+
+    matrix = reshape([x + i for i in 1:391], 17, 23)
+    form = Symbolics.ShardedForm(5, 3)
+    f = build_function(matrix, x; parallel = form, expression = Val(false))[1]
+    @test f(3.0)::Matrix{Float64} == reshape(4.0:394.0, 17, 23)
+
+    # element types are promoted once, so no value is rounded on the way to the output type
+    @variables a b c d
+    f = build_function(
+        [a, b, c, d, a, b, c, d], a, b, c, d;
+        parallel = Symbolics.ShardedForm(1, 2), expression = Val(false), iip_config = (true, false)
+    )[1]
+    out = f(9007199254740993, 0.0, big(0), big(0))::Vector{BigFloat}
+    @test out[1] == out[5] == 9007199254740993
+
+    f = build_function(
+        [x + i for i in 1:12], x; parallel = Symbolics.ShardedForm(1, 2), similarto = SArray,
+        expression = Val(false), iip_config = (true, false)
+    )[1]
+    @test f(3)::SArray == 4:15
+end
+
+@testset "Out-of-place ShardedForm promotes each call's elements like one array literal" begin
+    @variables a b c d
+    sharded(exprs, form, args...) = build_function(
+        exprs, args...; parallel = form, expression = Val(false), iip_config = (true, false)
+    )[1]
+    # The output is that of `ncalls` array literals concatenated, whatever the cutoff.
+    function expected(values, ncalls)
+        groups = Iterators.partition(values, cld(length(values), ncalls))
+        return vcat([[group...] for group in groups]...)
+    end
+
+    # Promotion is not associative: π with 2049 gives Float64, but 2049 with Float16 gives
+    # Float16, and an array literal folds from the left on Julia 1.11 and from the right on 1.10.
+    # Each pattern rounds 2049 to 2048 if the fold runs in the wrong direction on one of them.
+    for pattern in ([1, 1, 2, 3, 3, 3, 3, 3], [3, 1, 2, 3, 3, 3])
+        f = sharded([a, b, c][pattern], Symbolics.ShardedForm(1, 2), a, b, c)
+        out = f(π, 2049, Float16(0))
+        reference = expected((π, 2049, Float16(0))[pattern], 2)
+        @test typeof(out) == typeof(reference) && isequal(out, reference)
+    end
+
+    f = sharded([a, b, c, d, a, b, c, d], Symbolics.ShardedForm(2, 2), a, b, c, d)
+    out = f(9007199254740993, 0.0, big(0), big(0))
+    @test out isa Vector{BigFloat}
+    @test out[1] == out[5] == 9007199254740993
+
+    pattern = [1, 1, 2, 3, 3, 3, 3, 3, 2, 1, 3, 2, 1]
+    exprs = [a, b, c][pattern]
+    pool = (π, 2049, Float16(0.5), 0.5f0, 1 // 3)
+    forms = [Symbolics.ShardedForm(cutoff, 2) for cutoff in (1, 2)]
+    fs = [sharded(exprs, form, a, b, c) for form in forms]
+    for x in pool, y in pool, z in pool
+        values = (x, y, z)[pattern]
+        reference = expected(values, 2)
+        for f in fs
+            out = Base.invokelatest(f, x, y, z)
+            @test typeof(out) == typeof(reference) && isequal(out, reference)
         end
     end
 end
