@@ -96,6 +96,7 @@ if GROUP == "All" || GROUP == "Core"
         end
         @safetestset "Laplace transform test" begin include("laplace.jl") end
         @safetestset "Partial Fraction Decomposition Test" begin include("partialfractions.jl") end
+        @safetestset "Transfer Function Test" begin include("transfer_function.jl") end
     end
 end
 
