@@ -48,8 +48,8 @@ Symbolics.solve_linear_ode_system
 The Laplace transform can be used to solve ODEs by transforming the whole equation, solving algebraically, then applying the inverse transform. The Laplace transform and inverse transform functionality is currently based on a rule table and applying linearity, so this method is limited in what expressions are able to be transformed and inverse transformed.
 
 ```@docs
-Symbolics.laplace
-Symbolics.inverse_laplace
+Symbolics.laplace(::Any, ::Any, ::Any, ::Any, ::Any)
+Symbolics.inverse_laplace(::Any, ::Any, ::Any, ::Any, ::Any)
 Symbolics.laplace_solve_ode
 ```
 
