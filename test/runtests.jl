@@ -33,6 +33,12 @@ function activate_sympy_pythoncall_env()
     Pkg.instantiate()
 end
 
+function activate_trim_env()
+    Pkg.activate(joinpath(@__DIR__, "trim"))
+    Pkg.develop(PackageSpec(path=dirname(@__DIR__)))
+    Pkg.instantiate()
+end
+
 if haskey(ENV, "BENCHMARK_ONLY")
     include("benchmark.jl")
 end
@@ -128,6 +134,12 @@ if GROUP == "All" || GROUP == "Downstream"
     @time @safetestset "ParameterizedFunctions MATLABDiffEq Regression Test" begin include("downstream/ParameterizedFunctions_MATLAB.jl") end
     @safetestset "ModelingToolkit Variable Utils Test" begin include("downstream/modeling_toolkit_utils.jl") end
     @safetestset "DI Test" begin include("downstream/differentiation_interface.jl") end
+end
+
+# `juliac --trim` needs Julia 1.12 or later
+if GROUP == "Trim" && VERSION >= v"1.12"
+    activate_trim_env()
+    @safetestset "juliac --trim" begin include("trim/trim.jl") end
 end
 
 if GROUP == "All" || GROUP == "SymPy"
