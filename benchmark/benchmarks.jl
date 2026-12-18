@@ -201,3 +201,43 @@ SUITE_LAPLACE["recursion/nested"] = @benchmarkable laplace(exp(3lt)*(lt^2 + 4lt 
 # per-term rule dispatch dominates
 laplace_sum = sum(rand(Xoshiro(42), [sin, cos, exp])(k*lt) for k in 1:10)
 SUITE_LAPLACE["linearity/sum10"] = @benchmarkable laplace($laplace_sum, lf, lt, lF, ls)
+
+# ── linearity propagation (hessian_sparsity) ──────────────────────────────────
+# hessian_sparsity folds the expression bottom-up into the TermCombination
+# lattice, memoized per subterm.
+
+using Symbolics: hessian_sparsity
+
+@variables lp_x lp_y lp_z lp_v[1:64]
+
+const _lp_atoms = [lp_x, lp_y, lp_z]
+
+const SUITE_LP = SUITE["linearity"] = BenchmarkGroup()
+
+# random mixed tree: sin/cos/exp over sums, products and differences — hits
+# every transfer-function family of the fold
+for depth in (6, 8)
+    expr = _random_expr(Xoshiro(42), _lp_atoms, depth)
+    SUITE_LP["tree/depth=$depth"] = @benchmarkable hessian_sparsity($expr, $_lp_atoms)
+end
+
+# DAG-shared chain: each iteration squares the previous expression, so the
+# tree form grows exponentially while the canonical DAG stays small —
+# stresses the memoization
+function _lp_dag_chain(x, y, n)
+    e = x^2 + x * y
+    for _ in 1:n
+        e = e^2 + e * y + sin(e)
+    end
+    return e
+end
+lp_dag = _lp_dag_chain(lp_x, lp_y, 6)
+SUITE_LP["dag"] = @benchmarkable hessian_sparsity($lp_dag, $([lp_x, lp_y]))
+
+# rosenbrock: the canonical AD sparsity workload — a chain of squared terms
+# coupling consecutive variables
+const _lp_vars = collect(lp_v)
+for n in (16, 64)
+    expr = sum(((1 - _lp_vars[i])^2 + 100(_lp_vars[i+1] - _lp_vars[i]^2)^2) for i in 1:(n - 1))
+    SUITE_LP["rosenbrock/n=$n"] = @benchmarkable hessian_sparsity($expr, $(_lp_vars[1:n]))
+end
