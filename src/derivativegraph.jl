@@ -1519,16 +1519,22 @@ function _expand_dstar_differential(expr, expansions)
         op = operation(expr)
         inner = only(arguments(expr))
         isequal(inner, op.x) && return executediff(op, inner)
-        if iscall(inner) && operation(inner) isa BasicSymbolic
-            args = arguments(inner)
-            # A formal partial binds the original argument, even if it can be expanded.
-            any(i -> isequal(args[i], op.x) && isnothing(derivative_idx(inner, i)), eachindex(args)) && return expr
-        end
-        inner = if recursive_hasoperator(Differential, inner)
+        resolved_inner = if recursive_hasoperator(Differential, inner)
             _resolve_dstar_primals(inner, op.x, expansions, IdDict{SymbolicT, SymbolicT}())
         else
             inner
         end
+        if iscall(resolved_inner) && operation(resolved_inner) isa BasicSymbolic
+            args = arguments(resolved_inner)
+            # A formal partial binds the argument, even if it can be expanded.
+            # Nested differentials were resolved above, so a known call rule
+            # inside the argument (e.g. a power in a guard) stays expanded in
+            # the residual the same way it does elsewhere.
+            if any(i -> isequal(args[i], op.x) && isnothing(derivative_idx(resolved_inner, i)), eachindex(args))
+                return resolved_inner === inner ? expr : op(resolved_inner)
+            end
+        end
+        inner = resolved_inner
         @match inner begin
             BSImpl.AddMul() || BSImpl.Div() => return executediff(op, inner)
             _ => nothing

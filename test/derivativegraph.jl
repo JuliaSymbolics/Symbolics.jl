@@ -758,6 +758,60 @@ dg_dproduct2(s::DGProduct, x, y) = x
     @test isequal(dstar_jacobian([h(u, u)], [x, u])[1, 1], expected)
 end
 
+@testset "known call rules inside composed guards" begin
+    @variables x c f(..) (g::DGProduct)(..) h(..)
+    gs = Symbolics.unwrap(g)
+    Dx = Differential(x)
+    opaque = Dx(f(x))
+    b = Symbolics.ifelse_branching
+
+    # a called function whose argument is a composed guard carrying an opaque
+    # partial: the registered rule must stay in the sensitivity, not collapse
+    # to an opaque `Differential(arg)(expr)` partial
+    guard = b(c > 0, f(x), x)
+    d = dstar_derivative(g(guard, x), x)
+    @test isequal(
+        d,
+        dg_dproduct1(gs, guard, x) * b(c > 0, opaque, 1) + dg_dproduct2(gs, guard, x)
+    )
+
+    # compiled value: g(a,b)=a*b => d/dx g(h,x) = h + x·dh/dx
+    # under c>0: h = f(x), dh/dx = opaque; under c<0: h = x, dh/dx = 1
+    fn = build_function(d, gs, Symbolics.unwrap(f(x)), Symbolics.unwrap(opaque), x, c; expression = Val{false})
+    @test fn(DGProduct(), 2.0, 3.0, 4.0, 1.0) == 2.0 + 4.0 * 3.0
+    @test fn(DGProduct(), 2.0, 3.0, 4.0, -1.0) == 4.0 + 4.0 * 1.0
+
+    # same guard at both positions: both registered partials must survive
+    d2 = dstar_derivative(g(guard, guard), x)
+    @test isequal(
+        d2,
+        (dg_dproduct1(gs, guard, guard) + dg_dproduct2(gs, guard, guard)) * b(c > 0, opaque, 1)
+    )
+    fn2 = build_function(d2, gs, Symbolics.unwrap(f(x)), Symbolics.unwrap(opaque), x, c; expression = Val{false})
+    # g(h,h) = h^2 => d/dx = 2h·dh/dx
+    @test fn2(DGProduct(), 2.0, 3.0, 4.0, 1.0) == 2.0 * 2.0 * 3.0
+    @test fn2(DGProduct(), 2.0, 3.0, 4.0, -1.0) == 2.0 * 4.0 * 1.0
+
+    # a residual formal partial whose argument is a composed guard carrying a
+    # resolvable differential: the guard's `D(x^2)` must expand to `2x` inside
+    # the residual the same way `derivative`/`expand_derivatives` resolves it.
+    @variables y
+    e = Dx(x^2)
+    guard2 = b(e > 0, f(x), x)
+    residual = Dx(h(x, guard2)) * y
+    resolved_guard = b(2x > 0, f(x), x)
+    # differentiating w.r.t. y leaves the residual binding `2x` in the guard,
+    # matching the base-branch `expand_derivatives`
+    @test isequal(
+        dstar_derivative(residual, y),
+        expand_derivatives(Differential(y)(residual))
+    )
+    @test isequal(
+        dstar_derivative(residual, y),
+        Differential(x)(h(x, resolved_guard))
+    )
+end
+
 @testset "mask subset" begin
     for n in (0, 1, 64, 65)
         a = BitVector(isodd.(1:n))
