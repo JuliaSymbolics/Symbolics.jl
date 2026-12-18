@@ -126,6 +126,252 @@ foreach(test_equal, Symbolics.jacobian([t, x, 42], [t, x]),
                   Differential(t)(x)           1
                   0  0])
 
+# issue 2133: Dense jacobian/hessian return 0 for dependencies nested under operators/calls
+let
+    @variables t x
+    @variables a(..) b(..) w(..)
+    @test isequal(Symbolics.jacobian([a(b(t))], [t])[1, 1], Symbolics.derivative(a(b(t)), t))
+    @test isequal(Symbolics.hessian(a(b(t)), [t])[1, 1], Symbolics.derivative(Symbolics.derivative(a(b(t)), t), t))
+
+    y = Differential(t)(a(t))
+    @test isequal(Symbolics.jacobian([y], [t])[1, 1], Differential(t, 2)(a(t)))
+    @test isequal(Symbolics.hessian(a(t), [t])[1, 1], Differential(t, 2)(a(t)))
+
+    op2 = Differential(t)(Differential(x)(w(t, x)))
+    J_op2 = Symbolics.jacobian([op2], [t, x])
+    @test isequal(J_op2[1, 1], Differential(t)(op2))
+    @test isequal(J_op2[1, 2], Differential(x)(op2))
+
+    s = sin(Differential(t)(a(t)))
+    @test isequal(Symbolics.jacobian([s], [t])[1, 1], Symbolics.derivative(s, t))
+
+    # Literal element access vs whole-array use
+    @variables p[1:2] q[1:2] f(..) g(..)
+    expr1 = f(q, p[2])
+    @test isequal(Symbolics.jacobian([expr1], [p[1]])[1, 1], 0)
+    @test isequal(Symbolics.hessian(expr1, [p[1]])[1, 1], 0)
+    @test_throws "Differentiation with array expressions is not yet supported" Symbolics.jacobian([f(p)], [p[1]])
+
+    # Literal element access of dependent array p(t)
+    @variables t_arr p_arr(t_arr)[1:2]
+    expr1_dep = f(q, p_arr[2])
+    @test isequal(Symbolics.jacobian([expr1_dep], [p_arr[1]])[1, 1], 0)
+    @test isequal(Symbolics.hessian(expr1_dep, [p_arr[1]])[1, 1], 0)
+
+    # Respect integration scope for bound variables in integrand
+    expr2 = f(q, g(Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))(t)))
+    @test isequal(Symbolics.jacobian([expr2], [t])[1, 1], 0)
+    @test isequal(Symbolics.hessian(expr2, [t])[1, 1], 0)
+
+    # Compound binder in Integral and unbound occurrence retention
+    @variables s_cb x_cb(s_cb) a_cb(..)
+    e_cb = a_cb(Integral(x_cb in Symbolics.DomainSets.ClosedInterval(0, 1))(x_cb))
+    @test isequal(Symbolics.jacobian([e_cb], [s_cb])[1, 1], 0)
+    @test isequal(Symbolics.hessian(e_cb, [s_cb])[1, 1], 0)
+    e_cb_unbound = a_cb(s_cb, Integral(x_cb in Symbolics.DomainSets.ClosedInterval(0, 1))(x_cb))
+    @test isequal(Symbolics.jacobian([e_cb_unbound], [s_cb])[1, 1], Symbolics.derivative(e_cb_unbound, s_cb))
+
+    # Shared subexpression across integration scopes in both argument orders
+    @variables h(..)
+    I_op = Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))
+    s_sub = g(t)
+    e_order1 = f(h(s_sub), I_op(s_sub))
+    e_order2 = f(I_op(s_sub), h(s_sub))
+    @test isequal(Symbolics.jacobian([e_order1], [t])[1, 1], Symbolics.derivative(e_order1, t))
+    @test isequal(Symbolics.jacobian([e_order2], [t])[1, 1], Symbolics.derivative(e_order2, t))
+    @test isequal(Symbolics.hessian(e_order1, [t])[1, 1], Symbolics.derivative(Symbolics.derivative(e_order1, t), t))
+    @test isequal(Symbolics.hessian(e_order2, [t])[1, 1], Symbolics.derivative(Symbolics.derivative(e_order2, t), t))
+
+    # Scaling regression for shared subexpressions across integration scopes
+    let
+        n_sc = 14
+        @variables q_sc t_sc[1:n_sc] f_sc(..) g_sc(..) tau_sc
+        e_sc = g_sc(t_sc...)
+        for k in 1:n_sc
+            I_k = Integral(t_sc[k] in Symbolics.DomainSets.ClosedInterval(0, 1))
+            e_sc = f_sc(e_sc, I_k(e_sc))
+        end
+        ops_sc, vars_sc = [e_sc], [q_sc]
+        @test isequal(only(Symbolics.jacobian(ops_sc, vars_sc)), 0)
+        # Warmed allocation check: linear/DAG traversal allocates < 500 KB (actual ~16 KB),
+        # while exponential/unshared traversal allocates > 120 MB at depth 14.
+        alloc_sc = @allocated Symbolics.jacobian(ops_sc, vars_sc)
+        @test alloc_sc < 500_000
+
+        # Reversed argument order (integral argument first)
+        e_rev = g_sc(t_sc...)
+        for k in 1:n_sc
+            I_k = Integral(t_sc[k] in Symbolics.DomainSets.ClosedInterval(0, 1))
+            e_rev = f_sc(I_k(e_rev), e_rev)
+        end
+        @test isequal(only(Symbolics.jacobian([e_rev], vars_sc)), 0)
+        alloc_rev = @allocated Symbolics.jacobian([e_rev], vars_sc)
+        @test alloc_rev < 500_000
+
+        # Outer integral wrapping the shared fixture
+        I_outer = Integral(tau_sc in Symbolics.DomainSets.ClosedInterval(0, 1))
+        e_outer = I_outer(e_sc)
+        @test isequal(only(Symbolics.jacobian([e_outer], vars_sc)), 0)
+        alloc_outer = @allocated Symbolics.jacobian([e_outer], vars_sc)
+        @test alloc_outer < 500_000
+    end
+
+    # Unshared binder-free call chain allocation growth assertion
+    let
+        @variables t_ch s_ch f_ch(..)
+        e_ch = t_ch
+        for _ in 1:1000
+            e_ch = f_ch(e_ch)
+        end
+        Symbolics.jacobian([f_ch(t_ch)], [s_ch]) # warm up
+        alloc_ch = @allocated Symbolics.jacobian([e_ch], [s_ch])
+        @test isequal(only(Symbolics.jacobian([e_ch], [s_ch])), 0)
+        @test alloc_ch < 500_000 # O(N) traversal allocates ~100 KB; O(N^2) allocates > 10 MB
+    end
+
+    # Compound binder inside Integral must not leak dependencies on its argument
+    let
+        @variables t_cb x_cb(t_cb) w_cb(x_cb)
+        e_int = Integral(x_cb in Symbolics.DomainSets.ClosedInterval(0, 1))(w_cb)
+        @test iszero(only(Symbolics.jacobian([e_int], [t_cb])))
+        @test iszero(only(Symbolics.hessian(e_int, [t_cb])))
+        @test iszero(only(Symbolics.jacobian([sin(e_int)], [t_cb])))
+        @test iszero(only(Symbolics.hessian(sin(e_int), [t_cb])))
+        @test_broken isequal(only(Symbolics.jacobian([e_int + t_cb], [t_cb])), 1)
+        @test_broken iszero(only(Symbolics.hessian(e_int + t_cb, [t_cb])))
+    end
+
+    # Incomparable integration scopes must not scale exponentially
+    let
+        function two_scopes(depth)
+            @variables a_ts[1:14] b_ts[1:14] w_ts h_ts(..) k_ts(..)
+            ex = k_ts(collect(a_ts)...)
+            for j in 1:depth
+                ia = Integral(a_ts[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ib = Integral(b_ts[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ex = h_ts(ia(ex), ib(ex))
+            end
+            return [Differential(w_ts)(ex)], [w_ts]
+        end
+        ops4, vars4 = two_scopes(4)
+        ops12, vars12 = two_scopes(12)
+        Symbolics.jacobian(ops4, vars4) # warm up
+        alloc4 = @allocated j4 = Symbolics.jacobian(ops4, vars4)
+        alloc12 = @allocated j12 = Symbolics.jacobian(ops12, vars12)
+        @test iszero(only(j4))
+        @test iszero(only(j12))
+        @test alloc4 < 200_000
+        @test alloc12 < 2_000_000
+    end
+
+    # Compound-binder two_scopes must not scale exponentially
+    let
+        function two_scopes_compound(depth)
+            @variables s_c a_c(s_c)[1:14] b_c(s_c)[1:14] w_c h_c(..) k_c(..)
+            ex = k_c(collect(a_c)...)
+            for j in 1:depth
+                ia = Integral(a_c[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ib = Integral(b_c[j] in Symbolics.DomainSets.ClosedInterval(0, 1))
+                ex = h_c(ia(ex), ib(ex))
+            end
+            return [Differential(w_c)(ex)], [w_c]
+        end
+        ops4, vars4 = two_scopes_compound(4)
+        ops12, vars12 = two_scopes_compound(12)
+        Symbolics.jacobian(ops4, vars4)
+        alloc12 = @allocated j12 = Symbolics.jacobian(ops12, vars12)
+        @test iszero(only(j12))
+        @test alloc12 < 2_000_000
+    end
+
+    # Many integrals sharing a large non-integral sub-DAG must not re-walk it O(M * N) times
+    let
+        @variables x_sh t_sh w_sh f_sh(..)
+        shared_dag = foldl((e, _) -> f_sh(e), 1:500; init = x_sh)
+        integrals = sum(Integral(t_sh in Symbolics.DomainSets.ClosedInterval(0, i))(shared_dag) for i in 1:100)
+        Symbolics.jacobian([Integral(t_sh in Symbolics.DomainSets.ClosedInterval(0, 1))(f_sh(x_sh))], [w_sh])
+        alloc_sh = @allocated res_sh = Symbolics.jacobian([integrals], [w_sh])
+        @test iszero(only(res_sh))
+        @test alloc_sh < 5_000_000
+    end
+
+    # Shadowed-limit definite integrals must preserve limit dependencies
+    let
+        @variables x_lim u_lim(..) v_lim(..) y_lim
+        I1 = Integral(x_lim in Symbolics.DomainSets.ClosedInterval(0, x_lim))(x_lim)
+        I2 = Integral(x_lim in Symbolics.DomainSets.ClosedInterval(x_lim, 2x_lim))(u_lim(x_lim))
+        I3 = Integral(x_lim in Symbolics.DomainSets.ClosedInterval(1, x_lim))(u_lim(x_lim))
+        I4 = Integral(y_lim in Symbolics.DomainSets.ClosedInterval(1, v_lim(x_lim)))(u_lim(y_lim))
+        @test isequal(only(Symbolics.jacobian([I1], [x_lim])), Symbolics.derivative(I1, x_lim))
+        @test isequal(only(Symbolics.jacobian([I2], [x_lim])), Symbolics.derivative(I2, x_lim))
+        @test isequal(only(Symbolics.hessian(I3, [x_lim])), Symbolics.derivative(Symbolics.derivative(I3, x_lim), x_lim))
+        @test isequal(only(Symbolics.jacobian([I4], [x_lim])), Symbolics.derivative(I4, x_lim))
+    end
+
+    # Array-shaped getindex slice terms must retain parent array dependencies
+    let
+        @variables xa[1:3] ya[1:3] t_sl wt(t_sl)[1:3]
+        sl_range = SymbolicUtils.term(getindex, unwrap(xa), 1:2; type = Vector{Real}, shape = [1:2])
+        sl_colon = SymbolicUtils.term(getindex, unwrap(xa), Colon(); type = Vector{Real}, shape = [1:3])
+        sl_ya = SymbolicUtils.term(getindex, unwrap(ya), 1:2; type = Vector{Real}, shape = [1:2])
+        sl_wt = SymbolicUtils.term(getindex, unwrap(wt), 1:2; type = Vector{Real}, shape = [1:2])
+        ex_norm = Num(SymbolicUtils.term(norm, sl_range; type = Real))
+        ex_dot = Num(SymbolicUtils.term(dot, sl_range, sl_ya; type = Real))
+        ex_colon = Num(SymbolicUtils.term(norm, sl_colon; type = Real))
+        ex_wt = Num(SymbolicUtils.term(norm, sl_wt; type = Real))
+        @test isequal(Symbolics.jacobian([ex_norm], collect(xa)), reshape([Symbolics.derivative(ex_norm, v) for v in collect(xa)], 1, 3))
+        @test isequal(Symbolics.jacobian([ex_dot], collect(xa)), reshape([Symbolics.derivative(ex_dot, v) for v in collect(xa)], 1, 3))
+        @test isequal(Symbolics.jacobian([ex_colon], collect(xa)), reshape([Symbolics.derivative(ex_colon, v) for v in collect(xa)], 1, 3))
+        @test isequal(Symbolics.jacobian([ex_wt], collect(wt)), reshape([Symbolics.derivative(ex_wt, v) for v in collect(wt)], 1, 3))
+        @test isequal(Symbolics.hessian(ex_norm, collect(xa)), Symbolics.jacobian([Symbolics.derivative(ex_norm, v) for v in collect(xa)], collect(xa)))
+        ex_sum = Num(SymbolicUtils.term(sum, sl_range; type = Real))
+        @test_throws "Differentiation with array expressions is not yet supported" Symbolics.jacobian([ex_sum], collect(xa); scalarize = Val(false))
+    end
+
+    # Resolvable nested differentials normalize to 0 while unresolved derivatives are preserved
+    let
+        @variables t_nd x_nd u_nd(t_nd)
+        @test iszero(only(Symbolics.jacobian([Differential(t_nd)(2t_nd)], [t_nd])))
+        @test iszero(only(Symbolics.jacobian([Differential(x_nd)(u_nd)], [t_nd])))
+        @test isequal(only(Symbolics.jacobian([Differential(t_nd)(u_nd)], [t_nd])), Differential(t_nd, 2)(u_nd))
+    end
+
+    # Differentials used as Jacobian coordinates and strict-mode unrelated branches
+    let
+        @variables t_dc x_dc u_dc(t_dc)
+        @register_symbolic opaque_dc(x_dc)
+        d_dc = Differential(t_dc)(t_dc * u_dc)
+        @test isequal(only(Symbolics.jacobian([d_dc], [d_dc])), 1)
+        @test isequal(only(Symbolics.jacobian([d_dc^2], [d_dc])), 2 * d_dc)
+        @test isequal(
+            only(Symbolics.jacobian([x_dc + Differential(t_dc)(opaque_dc(u_dc))], [x_dc]; throw_no_derivative = true)),
+            1
+        )
+        @test_throws Symbolics.DerivativeNotDefinedError Symbolics.jacobian(
+            [opaque_dc(u_dc)], [t_dc]; throw_no_derivative = true
+        )
+    end
+
+    # Integral expressions used directly as Jacobian coordinates
+    let
+        @variables t_ic f_ic(..)
+        v_ic = Integral(t_ic in Symbolics.DomainSets.ClosedInterval(0, 1))(t_ic)
+        @test isequal(only(Symbolics.jacobian([f_ic(v_ic)], [v_ic])), Differential(v_ic)(f_ic(v_ic)))
+    end
+
+    # Long Horner integrand must not allocate quadratically across nodes
+    let
+        @variables t_hr z_hr
+        I_hr = Integral(t_hr in Symbolics.DomainSets.ClosedInterval(0, 1))
+        e_hr = foldl((p, i) -> i + t_hr * p, 1:1000; init = t_hr)
+        Ie_hr = I_hr(e_hr)
+        Symbolics.jacobian([Ie_hr], [z_hr]) # warm up
+        alloc_hr = @allocated res_hr = Symbolics.jacobian([Ie_hr], [z_hr])
+        @test iszero(only(res_hr))
+        @test alloc_hr < 5_000_000
+    end
+end
+
 # issue 252
 @variables beta, alpha, delta
 @variables x1, x2, x3
@@ -989,7 +1235,7 @@ end
     @test isequal(Symbolics.jacobian([nested], [s]), reshape([0], 1, 1))
 
     # an element access does not mark the whole array, or every element would be differentiated
-    vs = Symbolics._augment_with_call_args!(SymbolicUtils.search_variables(unwrap(x[1] * w[2])))
+    vs = Symbolics._collect_free_dependencies(unwrap(x[1] * w[2]))
     @test !(unwrap(x) in vs)
     @test !(unwrap(w) in vs)
     @test unwrap(t) in vs
