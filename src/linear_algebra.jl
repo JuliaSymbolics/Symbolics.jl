@@ -265,6 +265,10 @@ end
 When `islinear`, return `a` and `b` such that `a * x + b == t`. Instead of calling
 `linear_expansion` multiple times with the same `x`, prefer using
 [`Symbolics.LinearExpander`](@ref).
+
+`t` and `x` can also be arrays, in which case `a` is a matrix and `b` a vector. `islinear`
+then means that `t` is linear in all of `x` jointly, so a product of two of the variables in
+`x` is not linear.
 """
 function linear_expansion(t, x::Num)
     a, b, islin = linear_expansion(t, unwrap(x))
@@ -289,13 +293,23 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
             return t
         end
     end
+    # Indices of the non-constant coefficients found so far
+    symidxs = CartesianIndex{2}[]
     for (j, x) in enumerate(xs)
         lex = LinearExpander(unwrap(x))
+        # Each variable is expanded on its own, so the coefficients of the earlier ones can
+        # still contain `x` (`a * b` gives `b` as the coefficient of `a`). Then `ts` is not
+        # linear in `xs` jointly.
+        for idx in symidxs
+            c, _, islin = lex(A[idx])
+            (islin && _iszero(c)) || return A, bvec, false
+        end
         for (i, t) in enumerate(bvec)
             a, resid, islin = lex(t)
             islin || return A, bvec, false
             A[i, j] = a
             bvec[i] = resid
+            SymbolicUtils.isconst(a) || push!(symidxs, CartesianIndex(i, j))
         end
     end
     return A, bvec, true
