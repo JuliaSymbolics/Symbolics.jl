@@ -38,6 +38,7 @@ function _ts_coeff(c)::SeriesCoeff
     u isa Integer && return _narrow_coeff(BigInt(u))
     u isa Rational && return _narrow_coeff(Rational{BigInt}(u))
     u isa AbstractFloat && return Float64(u)
+    u isa AbstractIrrational && return unwrap(Num(u))
     return u::SeriesCoeff
 end
 
@@ -424,6 +425,11 @@ function _nseries_impl(expr, x, order::Rational{Int})
             op === atan && return _nseries_atan2(u, x, order)
             op in (ifelse, ifelse_eager, ifelse_branching) &&
                 return _nseries_ifelse(u, x, order)
+            op === hypot && length(args) == 2 && return _nseries_hypot(u, x, order)
+            if op === clamp && length(args) == 3
+                lo_bound = Symbolics.term(max, args[1], args[2])
+                return _nseries(Symbolics.term(min, lo_bound, args[3]), x, order)
+            end
             return _nseries_diff(expr, x, order)
         end
         a = only(args)
@@ -439,6 +445,8 @@ function _nseries_impl(expr, x, order::Rational{Int})
             return _nseries_log1p(a, x, order)
         elseif op === log2 || op === log10
             return _nseries(log(wrap(a)) / Symbolics.term(log, op === log2 ? 2 : 10), x, order)
+        elseif op === exp2 || op === exp10
+            return _nseries_exp_base(op, a, x, order)
         else
             return _nseries_unary(op, a, x, order)
         end
@@ -473,7 +481,7 @@ end
 # The series and the leading-exponent search both use it, so they agree on poles and zeros.
 function _closed_const(u)
     cval = value(u)
-    if cval isa Complex && !isreal(cval)
+    if cval isa Complex
         throw(ArgumentError(
             "series expansion is only supported for real expressions as of now"))
     end
@@ -776,6 +784,42 @@ function _sym_call(op, c)
     return _fold_exact_numeric(unwrap(sc))
 end
 
+# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly; `log(b)` is a float when
+# `d` has one, so `exp2(100.0x)` takes the exact path of `exp(100.0x)`
+function _nseries_exp_base(op, arg, x, order::Rational{Int})
+    b = op === exp2 ? 2 : 10
+    c0, delta = _split_const(op, arg, x, order)
+    lb = any(v -> v isa AbstractFloat, values(delta.coeffs)) ? log(Float64(b)) :
+         Symbolics.term(log, b)
+    s = _compose_exact(_exp_coeff, _series_scale(lb, delta), order)
+    _iszero(c0) && return s
+    p = c0 isa _Exact ? something(_exact_arith(^, (b, c0)), Symbolics.term(^, b, c0)) :
+        _sym_call(op, c0)
+    return _series_scale(p, s)
+end
+
+# `hypot(a, b) = sqrt(a^2 + b^2)`; with a float constant term, `a` and `b` are first divided
+# by the larger one, so `hypot(1e200 + x, 1e200)` does not overflow
+function _nseries_hypot(u, x, order::Rational{Int})
+    a, b = map(wrap, arguments(u))
+    o = max(order, 1//1)
+    sa, sb = _nseries(a, x, o), _nseries(b, x, o)
+    const_term(t) = _series_valuation(t) < 0 ? nothing : value(_series_coeff_at(t, 0))
+    cs = (const_term(sa), const_term(sb))
+    if all(c -> c isa _Real, cs) && any(c -> c isa AbstractFloat, cs)
+        s = Float64(maximum(abs, cs))
+        if s > 0 && isfinite(s)
+            sa, sb = _series_scale(1 / s, sa), _series_scale(1 / s, sb)
+            w = sa * sa + sb * sb
+            c0 = _series_coeff_at(w, 0)
+            g = _unit_tail(w, 0//1, c0, order)
+            acc = _compose_exact(k -> _binom_coeff(1//2, k), g, order)
+            return _series_scale(s * sqrt(c0), acc)
+        end
+    end
+    return _nseries(sqrt(a^2 + b^2), x, order)
+end
+
 function _nseries_trig(op, arg, x, order::Rational{Int})
     c0, delta = _split_const(op, arg, x, order)
     if _iszero(c0)
@@ -841,15 +885,23 @@ function _taylor_coeffs(f, y, c0, K::Int)
     return _taylor_coeffs(_taylor_derivs(f, y, c0, K))
 end
 function _taylor_coeffs(ds)
-    return SeriesCoeff[_ts_coeff(_fold_exact_numeric((1 // factorial(big(k))) * d))
+    # a float in a symbolic `d` would make `f * d` a `BigFloat`; `d` is folded first, as
+    # `Float64(f)` underflows for k > 170
+    function scale(k, d)
+        f = 1 // factorial(big(k))
+        d isa Number || _has_float(d) && (d = _fold_exact_numeric(d))
+        return d isa Number ? f * d : _ts_mul(f, d)
+    end
+    return SeriesCoeff[_ts_coeff(_fold_exact_numeric(scale(k, d)))
                        for (k, d) in zip(0:(length(ds) - 1), ds)]
 end
 
 # The derivatives `[f(c0), f'(c0), …, f^(K)(c0)]` of `f` in `y`
 function _taylor_derivs(f, y, c0, K::Int)
     D = Differential(y)
-    # an exact center in BigInt, so that high derivatives at `1//2` do not overflow `Int`
-    c0 = c0 isa _Exact ? big(c0) : c0
+    # an exact center in BigInt, so that high derivatives at `1//2` do not overflow `Int`;
+    # not 0, as `1.0 + big(0)` is a `BigFloat`
+    c0 = c0 isa _Exact && !iszero(c0) ? big(c0) : c0
     at_c0 = SymbolicUtils.Substituter{false}(y => c0, symdiff_substitute_filter)
     cur = expand_derivatives(f)
     return map(0:K) do k
@@ -868,10 +920,18 @@ function _is_finite_coeff(c)
     all(_is_finite_coeff, args) || return false
     _outside_domain(operation(u), args) && return false
     if all(a -> unwrap_const(unwrap(a)) isa Number, args)
+        nums = map(a -> unwrap_const(unwrap(a)), args)
         r = try
-            _exact_arith(operation(u), map(a -> unwrap_const(unwrap(a)), args))
-        catch
-            return false
+            _exact_arith(operation(u), nums)
+        catch err
+            # as `trigamma(big(1))`; not narrowed first, as `cosh(big(1000))` is finite
+            err isa MethodError || return false
+            try
+                narrow(a) = a isa Integer && _fits_int(a) ? Int(a) : Float64(a)
+                operation(u)(map(narrow, nums)...)
+            catch
+                return false
+            end
         end
         return !(r isa Number) || _is_finite_coeff(r)
     end
@@ -1071,7 +1131,7 @@ end
 # `true` if the piecewise function `g` has a kink or a jump at the number `c`
 function _on_boundary(g, c)
     c isa Real || return false
-    g in (abs, sign) && return iszero(c)
+    g in (abs, sign, signbit) && return iszero(c)
     g in (floor, ceil, trunc) && return isinteger(c)
     return false
 end
@@ -1101,7 +1161,7 @@ function _nseries_piecewise(g, arg, c, center, x, order::Rational{Int})
         all(==(signs[1]), signs) && return _series_scale(signs[1], _nseries(arg, x, order))
     elseif g !== sign
         at_center = g(center)
-        side = if g === floor
+        side = if g === floor || g === signbit
             1
         elseif g === ceil
             -1
@@ -1110,6 +1170,7 @@ function _nseries_piecewise(g, arg, c, center, x, order::Rational{Int})
         else
             sign(at_center - center)
         end
+        at_center isa Bool && (at_center = Int(at_center))
         all(==(side), signs) && return _series_monomial(at_center, 0, order)
     end
     throw(_not_smooth("$(g)($(arg))", x))
@@ -1174,7 +1235,7 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
     c0, delta = _split_const(g, arg, x, order)
     _outside_domain(g, (c0,)) &&
         throw(ArgumentError("$(g)($(arg)) has no finite real value at $x = 0"))
-    if g in (abs, sign, floor, ceil, trunc)
+    if g in (abs, sign, signbit, floor, ceil, trunc)
         center = _fold_exact_numeric(c0)
         center = something(_exact_rational(center), center)
         _on_boundary(g, center) &&
@@ -1182,13 +1243,17 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
         # away from a kink or a jump, `g` is constant, or `±arg` for `abs`
         if center isa Real
             g === abs && return _series_scale(center > 0 ? 1 : -1, _nseries(arg, x, order))
-            return _series_monomial(g(center), 0, order)
-        elseif g === trunc
-            sc = _certified_sign(wrap(center))
-            sc === 1 && return _nseries(floor(wrap(arg)), x, order)
-            sc === -1 && return _nseries(ceil(wrap(arg)), x, order)
-            throw(_not_smooth("$(g)($(arg))", x))
+            v = g(center)
+            return _series_monomial(v isa Bool ? Int(v) : v, 0, order)
         end
+        sc = _certified_sign(wrap(center))
+        if sc in (-1, 1)
+            g === abs && return _series_scale(sc, _nseries(arg, x, order))
+            g === sign && return _series_monomial(sc, 0, order)
+            g === signbit && return _series_monomial(sc == -1 ? 1 : 0, 0, order)
+            g === trunc && return _nseries((sc == 1 ? floor : ceil)(wrap(arg)), x, order)
+        end
+        g === trunc && throw(_not_smooth("$(g)($(arg))", x))
     end
     b = get(_branch_rewrites, g, nothing)
     if b !== nothing
@@ -1259,12 +1324,16 @@ function _exact_arith(op, nums)
 end
 
 # Integer-valued floats known to be exact: elementary functions at 0, `atan(0, y)` for `y > 0`,
-# and roots whose power gives back their argument (`cbrt(-8)`)
+# `hypot(0, 0)`, and roots whose power gives back their argument (`cbrt(-8)`)
 const _exact_at_zero = (sin, cos, tan, sec, sinh, cosh, tanh, sech, asin,
-    atan, asinh, atanh, exp, expm1, log1p, sqrt, cbrt)
+    atan, asinh, atanh, exp, expm1, log1p, sqrt, cbrt, exp2, exp10, sind, cosd, tand, secd,
+    asind, atand, deg2rad, rad2deg, SpecialFunctions.erf, SpecialFunctions.erfc)
 function _exact_float(op, nums, r)
-    length(nums) == 1 ||
-        return op === atan && length(nums) == 2 && iszero(nums[1]) && nums[2] > 0
+    if length(nums) == 2
+        op === hypot && return iszero(nums[1]) && iszero(nums[2])
+        return op === atan && iszero(nums[1]) && nums[2] > 0
+    end
+    length(nums) == 1 || return false
     n = only(nums)
     return (op in _exact_at_zero && iszero(n)) || (op === sqrt && BigInt(r)^2 == n) ||
            (op === cbrt && BigInt(r)^3 == n)
@@ -1534,8 +1603,11 @@ function expand_series(expr, x, order; x0 = 0)
         throw(ArgumentError("the expansion variable must be a variable, got $x"))
     _series_has_var(x0, xu) && throw(ArgumentError("the expansion point $x0 depends on $x"))
     _has_differential(e) && (e = expand_derivatives(e))
-    if !iszero(x0)
-        e = substitute_in_deriv(e, xu => xu + unwrap(x0))
+    if !_iszero(unwrap(x0))
+        _closed_const(unwrap(x0))
+        # subtrees without `x` are kept; rebuilding them evaluates a held `10^20` in `Int`
+        e = substitute(e, xu => xu + unwrap(x0);
+            filterer = t -> symdiff_substitute_filter(t) && _series_has_var(t, xu))
     end
     s = _drop_exact_zeros!(_nseries(e, x, Rational{Int}(order)); leading_only = false)
     return TruncatedSeries(s.coeffs, s.order, xu, unwrap_const(unwrap(x0)))

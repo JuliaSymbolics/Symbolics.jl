@@ -783,3 +783,96 @@ end
     c = _series_coeff_at(expand_series(I(ϵ^2 * x + 1), ϵ, 3), 2//1)
     @test isequal(2 * Num(c), 2 * taylor_coeff(I(ϵ^2 * x + 1), ϵ, 2))
 end
+
+# a coefficient in Float64, also when it holds a call such as `trigamma(1)`
+function fval(c)
+    u = value(c)
+    Symbolics.SymbolicUtils.isconst(u) && (u = Symbolics.unwrap_const(u))
+    u isa Number && return Float64(u)
+    op = Symbolics.operation(u)
+    # integer arguments outside arithmetic stay `Int`, as the order in `polygamma(2, 1)`
+    keep(v) = v isa Integer && !(op in (+, -, *, /, ^))
+    args = map(Symbolics.arguments(u)) do t
+        v = value(t)
+        Symbolics.SymbolicUtils.isconst(v) && (v = Symbolics.unwrap_const(v))
+        keep(v) ? Int(v) : fval(v)
+    end
+    return Float64(op(args...))
+end
+
+@testset "hypot, clamp and signbit" begin
+    @test fval(nc(hypot(x^2, x^2), 2, 3)) ≈ sqrt(2)
+    s = expand_series(hypot(1 + x, 2 + x), x, 2)
+    @test fval(s.coeffs[0//1]) ≈ sqrt(5) && fval(s.coeffs[1//1]) ≈ 3 / sqrt(5)
+    s = expand_series(hypot(1e200 + x, 1e200), x, 2)
+    @test s.coeffs[0//1] ≈ sqrt(2) * 1e200 && s.coeffs[1//1] ≈ 1 / sqrt(2)
+    for f in (hypot(x, x), hypot(x, 0), 1 / hypot(x, 0), hypot(1 / (-x + x^2), x^(1//3)),
+              clamp(x, 0, 1), signbit(x), signbit(-x^2))
+        @test_throws ArgumentError expand_series(f, x, 3)
+    end
+    @test expand_series(clamp(1//2 + x, 0, 1), x, 3).coeffs == Dict(0//1 => 1//2, 1//1 => 1)
+    @test isempty(expand_series(signbit(x^2), x, 3))
+    @test expand_series(signbit(-1 + x), x, 3).coeffs == Dict(0//1 => 1)
+    @test expand_series(signbit(-Num(π) + x), x, 3).coeffs == Dict(0//1 => 1)
+end
+
+@testset "exact values at 0 and certified signs give poles" begin
+    SF = Symbolics.SpecialFunctions
+    lead(f) = minimum(keys(expand_series(f, x, 1).coeffs))
+    s2 = Num(Symbolics.term(sqrt, 2))
+    for f in (1 / (exp2(x) - 1), 1 / (exp10(x) - 1), 1 / (exp2(1 + x) - 2), 1 / sind(x),
+              1 / tand(x), 1 / SF.erf(x), 1 / (SF.erfc(x) - 1),
+              1 / (abs(Num(π) + x) - Num(π)), 1 / (abs(s2 + x) - s2),
+              1 / (sign(Num(π) + x) - 1 + x))
+        @test lead(f) == -1
+    end
+    @test lead(1 / (cosd(x) - 1)) == -2
+    @test nc(exp2(-1 + x), 0, 2) == 1//2
+    # 100^160 / 160! times log(2)^160, without overflow in (100x)^160
+    c = expand_series(exp2(100.0x), x, 161).coeffs[160//1]
+    @test c isa Float64 && isapprox(c, Float64((100log(big(2)))^160 / factorial(big(160)));
+        rtol = 200eps())
+    s = expand_series(abs(-Num(π) + x), x, 2)
+    @test fval(s.coeffs[0//1]) ≈ π && s.coeffs[1//1] == -1
+end
+
+@testset "a nonzero expansion point keeps held constants" begin
+    @test isequal(expand_series(sin(x), x, 3; x0 = Symbolics.unwrap(a)).coeffs,
+        expand_series(sin(x), x, 3; x0 = a).coeffs)
+    @test expand_series(Symbolics.term(^, 10, 20) + x, x, 2; x0 = 1).coeffs[0//1] ==
+          big(10)^20 + 1
+    @test expand_series(Symbolics.term(^, 2, 64) + x, x, 2; x0 = 1).coeffs[0//1] ==
+          big(2)^64 + 1
+    @test_throws ArgumentError expand_series(Symbolics.term(^, -4, 1//2) + x, x, 2; x0 = 1)
+    c = expand_series((2 + x)^(1//3), x, 2).coeffs[0//1]
+    @test expand_series(Num(c) + x, x, 2; x0 = 1).coeffs[0//1] isa Symbolics.SymbolicT
+    for x0 in (im, NaN)
+        @test_throws ArgumentError expand_series(1, x, 3; x0)
+    end
+end
+
+@testset "SpecialFunctions at exact centers" begin
+    SF = Symbolics.SpecialFunctions
+    for f in (SF.gamma(1 + x), SF.loggamma(1 + x), SF.digamma(1 + x), SF.trigamma(1 + x),
+              SF.besseli(0, 1 + x), SF.besseli(0, 1.0 + x), SF.besselk(0, 1 + x))
+        s = expand_series(f, x, 3)
+        tc = Symbolics.taylor_coeff(f, x, 0:2; rationalize = false)
+        @test all(isapprox(fval(get(s.coeffs, k // 1, 0)), fval(tc[k + 1]); rtol = 1e-12)
+                  for k in 0:2)
+    end
+    @test_throws ArgumentError expand_series(SF.gamma(x), x, 3)
+    @test_throws ArgumentError expand_series(SF.loggamma(x), x, 3)
+    # finite in BigFloat, although `cosh(1000.0)` is `Inf`
+    s = expand_series(cosh(1000 + x), x, 2)
+    @test string(s) == "cosh(1000) + (sinh(1000))*x + O(x^2)"
+end
+
+@testset "constants: irrationals, complex numbers, float factors" begin
+    @test isequal(expand_series(π, x, 3).coeffs[0//1], Symbolics.unwrap(Num(π)))
+    @test_throws ArgumentError expand_series(1 + 0im, x, 3)
+    # no BigFloat digits from `deg2rad(1.0)` times `1 // k!`
+    for f in (sind(x), cosd(x), tand(x))
+        cs = values(expand_series(f, x, 4).coeffs)
+        @test !any(c -> occursin(r"\d{25}", string(c)), cs)
+    end
+end
