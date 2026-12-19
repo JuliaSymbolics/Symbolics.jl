@@ -637,7 +637,6 @@ function __init__()
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
     SymbolicUtils.hashcons(IIP_ALLOCATOR, true)
     _init_laplace_rulesets()
-    _init_inverse_laplace_ruleset()
 end
 
 export inverse, left_inverse, right_inverse, @register_inverse, has_inverse, has_left_inverse, has_right_inverse
