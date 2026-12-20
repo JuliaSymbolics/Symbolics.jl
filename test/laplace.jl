@@ -38,6 +38,19 @@ import Nemo, Groebner
 @test isequal(laplace(t^(-1//2)*exp(2t), f, t, F, s), Symbolics.term(Symbolics.gamma, 1//2)/(s - 2)^(1//2))
 @test isequal(laplace(t^(-1//2)*exp(t), f, t, F, s), Symbolics.term(Symbolics.gamma, 1//2)/(s - 1)^(1//2))
 @test Symbolics._has_integral(laplace(t^(-3//2)*exp(2t), f, t, F, s))
+# t-shift rule: a delay f(t - a) is exp(-as)F(s) (f = 0 for t < 0), but an advance
+# f(t + a) with a > 0 needs the correction term -exp(as)∫₀ᵃ f(u)e^(-su)du (#2210)
+@test isequal(laplace(f(t-4), f, t, F, s), exp(-4s)*F(s))
+@test isequal(laplace(5f(t-4), f, t, F, s), 5exp(-4s)*F(s))
+let u = Symbolics.variable(:𝑢)
+    advance = exp(2s)*(F(s) - Integral(u in Symbolics.ClosedInterval(Num(0), Num(2)))(f(u)*exp(-s*u)))
+    @test isequal(laplace(f(t+2), f, t, F, s), advance)
+    @test isequal(laplace(5f(t+2) + f(t), f, t, F, s), F(s) + 5*advance)
+end
+# a shift of symbolic sign cannot apply the rule: fall back to the integral definition
+@variables aa
+@test Symbolics._has_integral(laplace(f(t+aa), f, t, F, s))
+
 # s-derivative rule
 @test isequal(laplace(t^2*f(t), f, t, F, s), (Differential(s)^2)(F(s)))
 # fractional or symbolic powers without a closed-form rule fall back to the integral definition

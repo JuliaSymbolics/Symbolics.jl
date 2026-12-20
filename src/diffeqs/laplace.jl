@@ -158,10 +158,25 @@ function _build_laplace_ruleset(trig_reduce::Bool)
         sv = MatchMaker.getparam(v, LAP_S);
         _has_integral(G) ? nothing : unwrap(expand_derivatives(-(Differential(sv))(G)))
     ))),
-    MatchMaker.mmrule(f(optional(a) + t) => (v -> let # t-shift rule (a = 0 covers f(t))
+    # t-shift rule (a = 0 covers f(t)). L{f(t+a)} = exp(as)F(s) assumes f(u) = 0
+    # for u < 0, so it holds only for a <= 0. For a > 0 the advance needs the
+    # correction exp(as)*(F(s) - ∫₀ᵃ f(u)e^(-su)du); a shift of unknown sign
+    # must not fire.
+    MatchMaker.mmrule(f(optional(a) + t) => (v -> let
         sv = MatchMaker.getparam(v, LAP_S)
         Fv = MatchMaker.getparam(v, LAP_F)
-        SU._iszero(v[a]) ? Fv(sv) : exp(v[a] * sv) * Fv(sv)
+        av = v[a]
+        SU._iszero(av) && return Fv(sv)
+        ua = unwrap_const(av)
+        ua isa Real || return nothing
+        if ua <= 0
+            exp(av * sv) * Fv(sv)
+        else
+            fv = MatchMaker.getparam(v, LAP_FUN)
+            uv = Symbolics.variable(:𝑢)
+            I = Integral(uv in ClosedInterval(Num(0), Num(av)))
+            exp(av * sv) * (Fv(sv) - I(fv(uv) * exp(-sv * uv)))
+        end
     end); vars = vs_shift_a, constraints = cons_a),
 ], MatchMaker.DiscrimNet)
 end
