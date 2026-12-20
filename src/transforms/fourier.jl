@@ -178,18 +178,12 @@ end
 (te::TransformExpander)(ex::AbstractArray) = map(te, ex)
 (te::TransformExpander)(ex) = ex
 
+# `_depends_on(ex, x)`, with both answers cached: `query` would walk each subexpression again
+# for every enclosing one the rules ask about.
 function _depends_on(te::TransformExpander, ex::SymbolicT, x::SymbolicT)
     _dependence_node(ex, x) && return true
     iscall(ex) || return false
-    key = (ex, x)
-    cached = get(te.depends, key, nothing)
-    cached === nothing || return cached
-    deps = false
-    for a in arguments(ex)
-        deps = _depends_on(te, a, x)
-        deps && break
-    end
-    return te.depends[key] = deps
+    return get!(() -> any(a -> _depends_on(te, a, x), arguments(ex)), te.depends, (ex, x))
 end
 
 # The index of the only element of `args` that depends on `x`, or 0
@@ -208,9 +202,7 @@ end
 function _affine_parts(te::TransformExpander, u::SymbolicT, x::SymbolicT)::AffinePartsT
     isequal(u, x) && return COMMON_ONE, COMMON_ZERO
     _depends_on(te, u, x) || return COMMON_ZERO, u
-    key = (u, x)
-    haskey(te.affine, key) && return te.affine[key]
-    return te.affine[key] = _affine_parts_call(te, u, x)
+    return get!(() -> _affine_parts_call(te, u, x), te.affine, (u, x))
 end
 
 function _affine_parts_call(te::TransformExpander, u::SymbolicT, x::SymbolicT)::AffinePartsT
@@ -261,10 +253,7 @@ function _transform(te::TransformExpander, op::FourierOperator, g::SymbolicT)::C
         re, im = _term_parts(op, COMMON_ONE)
         return g * re, g * im
     end
-    key = (op, g)
-    cached = get(te.transformed, key, nothing)
-    cached === nothing || return cached
-    return te.transformed[key] = _transform_call(te, op, g)
+    return get!(() -> _transform_call(te, op, g), te.transformed, (op, g))
 end
 
 function _transform_call(te::TransformExpander, op::FourierOperator, g::SymbolicT)::ComplexPartsT
@@ -427,9 +416,7 @@ end
 
 function _expand_transforms(te::TransformExpander, ex::SymbolicT)::SymbolicT
     iscall(ex) || return ex
-    cached = get(te.expanded, ex, nothing)
-    cached === nothing || return cached
-    return te.expanded[ex] = _expand_transforms_call(te, ex)
+    return get!(() -> _expand_transforms_call(te, ex), te.expanded, ex)
 end
 
 function _expand_transforms_call(te::TransformExpander, ex::SymbolicT)::SymbolicT
