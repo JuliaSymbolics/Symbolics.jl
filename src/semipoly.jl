@@ -110,12 +110,16 @@ function semipolynomial_form(expr, vars, degree::Real; consts = true)
     for t in MP.terms(poly)
         is_monomial_in_vars = true
         monomial_degree = 0
-        true_monomial = SymbolicUtils.MonomialT()
-        coeff_monomial = SymbolicUtils.MonomialT()
+        true_monomial = MP.constant_monomial(SymbolicUtils.MonomialT)
+        coeff_monomial = MP.constant_monomial(SymbolicUtils.MonomialT)
         for (i, exp) in enumerate(MP.exponents(t))
             iszero(exp) && continue
             monomial_degree += in_vars_mask[i] * exp
-            MA.operate!(*, in_vars_mask[i] ? true_monomial : coeff_monomial, MP.variables(t)[i] ^ exp)
+            if in_vars_mask[i]
+                true_monomial = MA.operate!!(*, true_monomial, MP.variables(t)[i] ^ exp)
+            else
+                coeff_monomial = MA.operate!!(*, coeff_monomial, MP.variables(t)[i] ^ exp)
+            end
             is_monomial_in_vars &= !nonpoly_mask[i]
         end
         if is_monomial_in_vars && monomial_degree <= degree

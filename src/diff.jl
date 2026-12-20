@@ -1029,20 +1029,38 @@ end
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]
+    nested = Set{SymbolicT}() # every subexpression of array variable arguments
+    expanded = nothing # array variables whose arguments are already in `nested`
     for s in vs
         SymbolicUtils.iscall(s) || continue
-        for arg in SymbolicUtils.arguments(s)
-            push!(extra, arg)
+        args = SymbolicUtils.arguments(s)
+        # A literal element `arr[1]` of a variable is not an occurrence of the whole of
+        # `arr`; only what `arr` depends on is, such as `t` in `arr(t + 1)[1]`.
+        if is_scalar_indexed(s) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(args, 1))
+            arr = args[1]
+            SymbolicUtils.issym(arr) && continue
+            if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
+                expanded === nothing && (expanded = Set{SymbolicT}())
+                arr in expanded && continue
+                push!(expanded, arr)
+                for arg in SymbolicUtils.arguments(arr)
+                    arg in nested && continue
+                    # Record every subexpression. One recorded earlier is reported as atomic,
+                    # to walk it only once; `arg` itself may be asked about more than once.
+                    record = x -> x !== arg && x in nested || (push!(nested, x); false)
+                    SymbolicUtils.search_variables!(nested, arg; is_atomic = record)
+                end
+                continue
+            end
         end
+        append!(extra, args)
     end
-    for e in extra
-        push!(vs, e)
-    end
-    return vs
+    return union!(vs, extra, nested)
 end
 
 function jacobian(ops, vars; simplify=false, kwargs...)
     ops = vec(scalarize(ops))
+    ops isa Vector || (ops = collect(ops))
     if ops isa Vector{Num}
         ops = unwrap.(ops)::Vector{SymbolicT}
     elseif ops isa Vector{SymbolicT}
@@ -1051,6 +1069,7 @@ function jacobian(ops, vars; simplify=false, kwargs...)
     end
     # Suboptimal, but prevents wrong results on Arr for now. Arr resulting from a symbolic function will fail on this due to unknown size.
     vars = vec(scalarize(vars))
+    vars isa Vector || (vars = collect(vars))
     if vars isa Vector{Num}
         vars = unwrap.(vars)::Vector{SymbolicT}
     elseif vars isa Vector{SymbolicT}
@@ -1291,60 +1310,16 @@ end
 
 hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
 
-isidx(x) = unwrap_const(x) isa TermCombination
+# For an indexed `x`, `occursin_info(x, ex)` can only throw if it reaches an array
+# expression or the limits of an `Integral`.
+_is_array_or_integral(ex) = SymbolicUtils.is_array_shape(shape(ex)) || iscall(ex) && operation(ex) isa Integral
 
-basic_mkterm(t, g, args, m) = metadata(Term{VartypeT}(g, args; type = Any), m)
-
-const _scalar = one(TermCombination)
-
-const linearity_rules = (
-      (@rule +(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-      (@rule *(~~xs) => reduce(*, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-
-      (@rule (~f)(~x) => isidx(~x) ? combine_terms_1(linearity_1(~f), ~x) : _scalar),
-      (@rule (^)(~x::isidx, ~y) => ~y isa Number && isone(~y) ? ~x : (~x) * (~x)),
-      (@rule (~f)(~x, ~y) => combine_terms_2(linearity_2(~f), isidx(~x) ? ~x : _scalar, isidx(~y) ? ~y : _scalar)),
-
-      (@rule ~x::issym => 0),
-
-      # `ifelse(cond, x, y)` can be written as cond * x + (1 - cond) * y
-      # where condition `cond` is considered constant in differentiation
-      (@rule ifelse(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-      (@rule ifelse_eager(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-      (@rule ifelse_branching(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-
-      # Fallback: Unknown functions with arbitrary number of arguments have non-zero partial derivatives
-      # Functions with 1 and 2 arguments are already handled above
-      (@rule (~f)(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)); init=_scalar)^2),
-)
-const linearity_rules_affine = (
-      (@rule +(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-      (@rule *(~~xs) => reduce(*, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-
-      (@rule (~f)(~x) => isidx(~x) ? combine_terms_1(linearity_1(~f), ~x) : _scalar),
-      (@rule (^)(~x::isidx, ~y) => ~y isa Number && isone(~y) ? unwrap_const(~x) : unwrap_const(~x) * unwrap_const(~x)),
-      (@rule (~f)(~x, ~y) => combine_terms_2(linearity_2(~f), isidx(~x) ? unwrap_const(~x) : _scalar, isidx(~y) ? unwrap_const(~y) : _scalar)),
-
-      (@rule ~x::issym => 0),
-      # if the condition is dependent on the variable, do not consider this as affine
-      (@rule ifelse(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      (@rule ifelse_eager(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      (@rule ifelse_branching(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      # Fallback: Unknown functions with arbitrary number of arguments have non-zero partial derivatives
-      # Functions with 1 and 2 arguments are already handled above
-      (@rule (~f)(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)); init=_scalar)^2),
-)
-const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
-const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
+# `arr[i]` or `arr(t)[i]`, which `occursin_info` never looks inside
+function _is_array_element(ex)
+    is_scalar_indexed(ex) || return false
+    arr = arguments(ex)[1]
+    return issym(arr) || iscall(arr) && issym(operation(arr))
+end
 
 """
 $(TYPEDSIGNATURES)
@@ -1355,6 +1330,12 @@ an array of variable expressions.
 # Arguments
 - `expr`: a symbolic expression.
 - `vars`: a vector of symbolic variables.
+
+# Keyword Arguments
+- `full=true`: whether to return the full symmetric pattern or only the
+  lower-triangular part.
+- `affine=false`: with `affine=true`, an `ifelse` condition that depends on the
+  variables makes the pattern non-empty.
 
 # Examples
 ```jldoctest
@@ -1370,19 +1351,22 @@ julia> Symbolics.hessian_sparsity(expr, vars)
  1  ⋅
 ```
 """
-function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity_propagator = linearity_propagator)
+function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, affine::Bool=false)
     @assert !(expr isa AbstractArray)
     expr = value(expr)
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
-    # silently wrong pattern
-    for ui in u
-        ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+    # silently wrong pattern. Each call walks all of `expr`, so first check once
+    # whether any of them could throw.
+    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+        for ui in u
+            ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+        end
     end
-    dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
-    lp = unwrap_const(linearity_propagator(f))
+    seeds = Dict{SymbolicT, TermCombination}(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u) if ui isa SymbolicT)
+    lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing
+    lp = lp === nothing ? zero(TermCombination) : lp
     S = _sparse(lp, length(u))
     S = full ? S : tril(S)
 end
@@ -1422,7 +1406,7 @@ $(SIGNATURES)
 Check if an expression is affine with respect to a list of variable expressions.
 """
 function isaffine(ex, u)
-    isempty(hessian_sparsity(ex, u; linearity_propagator = affine_linearity_propagator).nzval)
+    isempty(hessian_sparsity(ex, u; affine = true).nzval)
 end
 
 """
