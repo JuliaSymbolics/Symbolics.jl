@@ -142,6 +142,12 @@ end
 @test Symbolics._has_integral(laplace(exp(t)^2*sin(t), f, t, F, s))
 @test isequal(laplace(exp(t)^2*sin(t), f, t, F, s; trig_reduce=true), 1/((s-2)^2 + 1))
 
+# powers above 20/21: factorial must be computed exactly, not overflow an Int (#2209)
+@test isequal(laplace(t^21, f, t, F, s), factorial(big(21)) / s^22)
+@test isequal(laplace(t^21*exp(2t), f, t, F, s), factorial(big(21)) / (s - 2)^22)
+@test isequal(inverse_laplace(1/s^22, F, s, f, t), t^21 / factorial(big(21)))
+@test isequal(inverse_laplace(1/(s+1)^22, F, s, f, t; warns=false), t^21 * exp(-t) / factorial(big(21)))
+
 # https://www.math.lsu.edu/~adkins/m2065/2065s08review2a.pdf
 @test isequal(inverse_laplace(7/(s+3)^3, F, s, f, t), (7//2)t^2 * exp(-3t))
 @test isequal(inverse_laplace((s-9)/(s^2 + 9), F, s, f, t), cos(3t) - 3sin(3t))

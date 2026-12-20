@@ -20,6 +20,9 @@ function _is_pos_frac(@nospecialize(x))
     x = unwrap_const(x)
     return x isa Real && !(x isa Integer) && (x > 0)::Bool
 end
+# factorial(n) on Int overflows for n > 20; BigInt keeps the result exact
+_exact_factorial(n::Integer) = n <= 20 ? factorial(n) : factorial(big(n))
+
 # whether a transform result still contains an unevaluated integral-definition fallback
 _has_integral(x) = (y = unwrap(x); y isa SymbolicT && SU.query(z -> iscall(z) && operation(z) isa Integral, y))
 
@@ -103,7 +106,7 @@ function _build_laplace_ruleset(trig_reduce::Bool)
     return MatchMaker.RuleSet(MatchMaker.CompiledRule[
     MatchMaker.mmrule(SConst(1) => 1/s),
     MatchMaker.mmrule(t => 1/s^2),
-    MatchMaker.mmrule(t^slot(n) => (v -> factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
+    MatchMaker.mmrule(t^slot(n) => (v -> _exact_factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
     # `sqrt(t)` and `t^(1//2)` are distinct stored forms — both are listed
     MatchMaker.mmrule(t^(1//2) => term(sqrt, pi)/(2 * s^(3/2))),
@@ -427,7 +430,7 @@ function _build_inverse_laplace_ruleset()
         MatchMaker.mmrule(1 / (s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
             nn = unwrap_const(v[n])
-            tv^(nn - 1) * _lp_exp_shift(v[a], tv) / factorial(nn - 1)
+            tv^(nn - 1) * _lp_exp_shift(v[a], tv) / _exact_factorial(nn - 1)
         end); vars = vs_power, constraints = cons_a),
         MatchMaker.mmrule(1 / (s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
