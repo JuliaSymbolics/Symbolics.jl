@@ -156,28 +156,21 @@ the rules treat the two differently.
 # Fields
 $(FIELDS)
 """
-struct TransformExpander
+Base.@kwdef struct TransformExpander
     """Subexpressions with their transform terms expanded."""
-    expanded::IdDict{SymbolicT, SymbolicT}
+    expanded::IdDict{SymbolicT, SymbolicT} = IdDict{SymbolicT, SymbolicT}()
     """The real and imaginary parts of `op(g)` with the rules applied, by `(op, g)`."""
-    transformed::IdDict{Tuple{FourierOperator, SymbolicT}, ComplexPartsT}
+    transformed::IdDict{Tuple{FourierOperator, SymbolicT}, ComplexPartsT} = IdDict{Tuple{FourierOperator, SymbolicT}, ComplexPartsT}()
     """Whether `ex` may depend on `x`, by `(ex, x)`."""
-    depends::IdDict{Tuple{SymbolicT, SymbolicT}, Bool}
+    depends::IdDict{Tuple{SymbolicT, SymbolicT}, Bool} = IdDict{Tuple{SymbolicT, SymbolicT}, Bool}()
     """`(c, d)` with `u = c*x + d` and `c`, `d` free of `x`, or `nothing`, by `(u, x)`."""
-    affine::IdDict{Tuple{SymbolicT, SymbolicT}, AffinePartsT}
+    affine::IdDict{Tuple{SymbolicT, SymbolicT}, AffinePartsT} = IdDict{Tuple{SymbolicT, SymbolicT}, AffinePartsT}()
     """Whether a subexpression holds a `BigFloat` constant."""
-    hasbigfloat::IdDict{SymbolicT, Bool}
+    hasbigfloat::IdDict{SymbolicT, Bool} = IdDict{SymbolicT, Bool}()
     """Subexpressions with their numeric constants widened to `BigInt` and `BigFloat`."""
-    widened::IdDict{SymbolicT, SymbolicT}
+    widened::IdDict{SymbolicT, SymbolicT} = IdDict{SymbolicT, SymbolicT}()
     """Subexpressions with their numeric constants converted to exact rationals."""
-    exact::IdDict{SymbolicT, SymbolicT}
-end
-function TransformExpander()
-    return TransformExpander(
-        IdDict{SymbolicT, SymbolicT}(), IdDict{Tuple{FourierOperator, SymbolicT}, ComplexPartsT}(),
-        IdDict{Tuple{SymbolicT, SymbolicT}, Bool}(), IdDict{Tuple{SymbolicT, SymbolicT}, AffinePartsT}(),
-        IdDict{SymbolicT, Bool}(), IdDict{SymbolicT, SymbolicT}(), IdDict{SymbolicT, SymbolicT}()
-    )
+    exact::IdDict{SymbolicT, SymbolicT} = IdDict{SymbolicT, SymbolicT}()
 end
 
 (te::TransformExpander)(ex::Num) = Num(_expand_transforms(te, unwrap(ex)))
