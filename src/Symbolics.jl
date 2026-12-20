@@ -21,6 +21,8 @@ using LinearAlgebra: Adjoint, Eigen, I, LU, LowerTriangular, SingularException,
 
 import Primes
 
+import EnumX
+
 import Setfield
 
     import DomainSets: Domain, DomainSets
@@ -320,8 +322,8 @@ include("diffeqs/laplace.jl")
 export SymbolicLinearODE, symbolic_solve_ode, solve_linear_ode_system, solve_symbolic_IVP, laplace, inverse_laplace, laplace_solve_ode
 
 include("transforms/fourier.jl")
-export FourierTransform, fourier, inverse_fourier, expand_transforms
-@public InverseFourierTransform
+export FourierTransform, FourierConvention, fourier, inverse_fourier, expand_transforms
+@public InverseFourierTransform, TransformExpander
 
 # Sympy Functions
 

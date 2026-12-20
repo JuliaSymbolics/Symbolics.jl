@@ -22,13 +22,20 @@ shift applied only at a numeric frequency, where its phase is exact (see
 [`expand_transforms`](@ref)). Anything else
 stays an exact, unevaluated transform term. Results are `Complex{Num}` in Cartesian form, so a
 transform term appears through `real(FourierTransform(t => ω)(f(t)))` and
-`imag(FourierTransform(t => ω)(f(t)))`. The `convention` keyword selects `:angular` (the
-default), `:ordinary` or `:unitary`.
+`imag(FourierTransform(t => ω)(f(t)))`. The `convention` keyword selects a
+[`FourierConvention`](@ref): `FourierConvention.Angular` (the default),
+`FourierConvention.Ordinary` or `FourierConvention.Unitary`.
+
+[`expand_transforms`](@ref) caches its intermediate results in a
+[`Symbolics.TransformExpander`](@ref), so a subexpression shared within an expression is
+processed once. Reusing one expander shares that work between calls.
 
 ```@docs
 FourierTransform
 Symbolics.InverseFourierTransform
+FourierConvention
 fourier
 inverse_fourier
 expand_transforms
+Symbolics.TransformExpander
 ```

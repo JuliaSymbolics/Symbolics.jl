@@ -17,9 +17,9 @@ end
 
 # `(N, β)` with the transform N ∫ g(u) exp(iβku) du evaluated at k.
 function kernel(::Type{T}, convention) where {T}
-    N, β = Dict(:angular => (1.0, -1.0), :ordinary => (1.0, -2π), :unitary => (1 / sqrt(2π), -1.0))[convention]
+    N, β = Dict(FourierConvention.Angular => (1.0, -1.0), FourierConvention.Ordinary => (1.0, -2π), FourierConvention.Unitary => (1 / sqrt(2π), -1.0))[convention]
     T === FourierTransform && return N, β
-    return (convention === :angular ? 1 / 2π : N), -β
+    return (convention === FourierConvention.Angular ? 1 / 2π : N), -β
 end
 transform_num(T, convention, g, k) = ((N, β) = kernel(T, convention); N * quad(u -> g(u) * cis(β * k * u)))
 
@@ -53,7 +53,7 @@ cis_ref(θ; halfturns = false) = setprecision(() -> ComplexF64(cis((halfturns ? 
 @testset "rules agree with quadrature of the definition" begin
     # forward in `t`, evaluated at `w`; inverse in `w`, evaluated at `t`
     for (T, x, k) in ((FourierTransform, t, w), (InverseFourierTransform, w, t)),
-            convention in (:angular, :ordinary, :unitary)
+            convention in (FourierConvention.Angular, FourierConvention.Ordinary, FourierConvention.Unitary)
         transform = T === FourierTransform ? fourier : inverse_fourier
         cases = [
             (f(x), u -> h(u)),
@@ -118,11 +118,11 @@ end
     for (ex, k) in ((f(t + 1.0e-200), 1.0e-200), (f(1.0e200t + 1.0e-200a), w))
         @test isequal(fourier(ex, t => k), FourierTransform(t => k)(ex))
     end
-    @test Symbolics._hasbigfloat(real(fourier(f(t + big(1) / 3), t => 1)))
+    @test Symbolics._hasbigfloat(Symbolics.TransformExpander(), unwrap(real(fourier(f(t + big(1) / 3), t => 1))))
     # a nonfinite point or shift leaves the term unevaluated
     nonfinite = (1 // 0, -1 // 0, Inf, -Inf, NaN)
     for (T, x) in ((FourierTransform, t), (InverseFourierTransform, w)),
-            convention in (:angular, :ordinary, :unitary)
+            convention in (FourierConvention.Angular, FourierConvention.Ordinary, FourierConvention.Unitary)
         transform = T === FourierTransform ? fourier : inverse_fourier
         for (s, k) in ([(1, v) for v in nonfinite]..., [(v, 1) for v in nonfinite]..., (1 // 0, 0))
             @test isequal(transform(f(x + s), x => k; convention), T(x => k; convention)(f(x + s)))
@@ -138,9 +138,9 @@ end
     for (T, x, k) in ((FourierTransform, t, w), (InverseFourierTransform, w, t))
         transform = T === FourierTransform ? fourier : inverse_fourier
         sgn = T === FourierTransform ? 1 : -1  # f(x + s) has the phase e^{sgn iβ ks}
-        shifted(s, p; convention = :ordinary) = transform(f(x + s), x => p; convention)
-        opaque(s, p; convention = :ordinary) = isequal(shifted(s, p; convention), T(x => p; convention)(f(x + s)))
-        F(p; convention = :ordinary) = T(x => p; convention)(f(x))
+        shifted(s, p; convention = FourierConvention.Ordinary) = transform(f(x + s), x => p; convention)
+        opaque(s, p; convention = FourierConvention.Ordinary) = isequal(shifted(s, p; convention), T(x => p; convention)(f(x + s)))
+        F(p; convention = FourierConvention.Ordinary) = T(x => p; convention)(f(x))
         for s in (1 // 2, -1 // 2, 1, 1 // 4, 3 // 2, 1 // 3, d, Int64(2)^20 + 1 // 2, (Int64(2)^51 + 1) // 2, Float64(Int64(2)^50) + 0.5, Int64(2)^55 + 1, big(2)^1000 + 12345)
             @test opaque(s, k)
         end
@@ -162,8 +162,8 @@ end
         @test imag(z) ≈ -sgn * π * 2.0^-103
         # an irrational scale or frequency would be rounded before the reduction
         @test opaque(1, π)
-        @test isequal(transform(f(π * x + 1), x => k; convention = :ordinary), T(x => k; convention = :ordinary)(f(π * x + 1)))
-        for convention in (:angular, :unitary)
+        @test isequal(transform(f(π * x + 1), x => k; convention = FourierConvention.Ordinary), T(x => k; convention = FourierConvention.Ordinary)(f(π * x + 1)))
+        for convention in (FourierConvention.Angular, FourierConvention.Unitary)
             # `3k` or `τk`, or `cos(k)` of a rational `k`, could be rounded by more than a radian
             for s in (1, -1, 3, 1 // 2, d, Int64(2)^60, (Int64(2)^51 + 1) // 2, big(2)^1000 + 12345)
                 @test opaque(s, k; convention)
@@ -177,17 +177,27 @@ end
     @test isequal(FourierTransform(t => w), FourierTransform(t => w))
     @test hash(FourierTransform(t => w)) == hash(FourierTransform(t => w))
     @test FourierTransform(t => w) != InverseFourierTransform(t => w)
-    @test !isequal(FourierTransform(t => w), FourierTransform(t => w; convention = :unitary))
+    @test !isequal(FourierTransform(t => w), FourierTransform(t => w; convention = FourierConvention.Unitary))
     @test isequal(FourierTransform(t => w)(f(t)), FourierTransform(t => w)(f(t)))
     @test hash(FourierTransform(t => w)(f(t))) == hash(FourierTransform(t => w)(f(t)))
     @test repr(FourierTransform(t => w)) == "FourierTransform(t => w)"
-    @test repr(InverseFourierTransform(w => t; convention = :ordinary)) == "InverseFourierTransform(w => t; convention = :ordinary)"
+    @test repr(InverseFourierTransform(w => t; convention = FourierConvention.Ordinary)) == "InverseFourierTransform(w => t; convention = FourierConvention.Ordinary)"
     @syms z
     for p in (t => t, t => 2t + w, t => im, t => z, 2t => w, t => real(FourierTransform(d => w)(f(d))))
         @test_throws ArgumentError FourierTransform(p)
     end
-    @test_throws ArgumentError FourierTransform(t => w; convention = (1, -1))
+    # a convention is a `FourierConvention`, so a misspelled one cannot be passed
+    @test_throws TypeError FourierTransform(t => w; convention = :ordinary)
+    @test_throws TypeError fourier(f(t), t => w; convention = :ordinary)
     @test_throws ArgumentError FourierTransform(t => w)(1)
+    # a transform term rebuilt from new arguments, as a substitution entering it would, keeps its type and shape
+    F = FourierTransform(t => w)
+    z = unwrap(F(f(t)).re).args[1]
+    rebuilt = Symbolics.maketerm(typeof(z), F, [unwrap(f(2t))], nothing)
+    @test isequal(rebuilt, unwrap(F(f(2t)).re).args[1])
+    @test Symbolics.symtype(rebuilt) == Complex{Real} && !Symbolics.SymbolicUtils.is_array_shape(Symbolics.SymbolicUtils.shape(rebuilt))
+    @variables V[1:2]
+    @test_throws ArgumentError Symbolics.maketerm(typeof(z), F, [unwrap(V)], nothing)
 end
 
 @testset "safety of unevaluated terms" begin
@@ -328,6 +338,50 @@ end
     run(shared(2)) # compile
     elapsed = @elapsed run(shared(26))
     @test elapsed < 10
+    # shared subexpressions in the integrand and in the argument of a shifted function
+    function integrand(n)
+        s = f(t)
+        for _ in 1:n
+            s = a * s + d * s
+        end
+        return s
+    end
+    function argument(n)
+        u = t
+        for _ in 1:n
+            u = u / a + u / d
+        end
+        return f(u)
+    end
+    F = FourierTransform(t => w)
+    fourier(integrand(2), t => w), fourier(argument(2), t => w) # compile
+    elapsed = @elapsed (Fi = fourier(integrand(40), t => w); Fa = fourier(argument(40), t => w))
+    @test elapsed < 10
+    vals = Dict(a => 0.5, d => 0.6, real(F(f(t))) => 1, imag(F(f(t))) => 0)
+    @test Symbolics.value(substitute(real(Fi), vals)) ≈ 1.1^40
+    @test Symbolics.value(substitute(imag(Fi), vals)) == 0
+    @test isequal(Fa, F(argument(40)))
+    # the shared evaluation point of a transform, in the sparsity checks
+    @variables A[1:2]
+    z = unwrap(real(FourierTransform(t => shared(26) + A[1])(f(t)))).args[1]
+    elapsed = @elapsed (arrays = Symbolics._unindexed_arrays(z); dep = Symbolics._transform_depends_on(z, unwrap(A[2])))
+    @test isempty(arrays) && !dep
+    @test elapsed < 1
+end
+
+@testset "a `TransformExpander` shares its caches between calls" begin
+    te = Symbolics.TransformExpander()
+    F = FourierTransform(t => 2)
+    ex = 3f(2t + 1) + a * f(t)
+    first = te(F(ex))
+    @test isequal(first, fourier(ex, t => 2))
+    sizes = map(length, (te.expanded, te.transformed, te.depends, te.affine))
+    @test isequal(te(F(ex)), first)
+    @test map(length, (te.expanded, te.transformed, te.depends, te.affine)) == sizes
+    # the caches tell apart expressions that are `isequal` but not identical
+    hasbig(x) = Symbolics._hasbigfloat(Symbolics.TransformExpander(), unwrap(real(x)))
+    @test hasbig(te(F(f(big(2.0) * t)))) && !hasbig(te(F(f(2.0t))))
+    @test !hasbig(te(F(f(2.0t + 1)))) && hasbig(te(F(f(big(2.0) * t + 1))))
 end
 
 @testset "finding transform terms visits a shared subexpression once" begin
