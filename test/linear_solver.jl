@@ -190,6 +190,7 @@ end
     @test !Symbolics.linear_expansion([a * sin(b)], [a, b])[3]
     @test !Symbolics.linear_expansion([a * c + b], [a, b, c])[3]
     @test !Symbolics.linear_expansion([u[1] * u[2]], [u[1], u[2]])[3]
+    @test !Symbolics.linear_expansion([u[1] * u[2]], u)[3]
 
     # Products with symbols that are not in `xs` are still linear
     A, bvec, islin = Symbolics.linear_expansion([a * c + b ~ 1, a - c * b ~ 0], [a, b])

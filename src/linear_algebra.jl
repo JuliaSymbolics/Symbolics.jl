@@ -293,23 +293,24 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
             return t
         end
     end
-    # Indices of the non-constant coefficients found so far
-    symidxs = CartesianIndex{2}[]
-    for (j, x) in enumerate(xs)
-        lex = LinearExpander(unwrap(x))
-        # Each variable is expanded on its own, so the coefficients of the earlier ones can
-        # still contain `x` (`a * b` gives `b` as the coefficient of `a`). Then `ts` is not
-        # linear in `xs` jointly.
-        for idx in symidxs
-            c, _, islin = lex(A[idx])
-            (islin && _iszero(c)) || return A, bvec, false
-        end
+    # Expanders of the variables that are not expanded yet
+    lexes = map(LinearExpander, collect(xs))
+    for j in axes(A, 2)
+        lex = popfirst!(lexes)
         for (i, t) in enumerate(bvec)
             a, resid, islin = lex(t)
             islin || return A, bvec, false
+            # The variables are expanded one at a time, so `a` can still contain the ones
+            # not expanded yet (`x * y` gives `y` as the coefficient of `x`). Then `ts` is
+            # not linear in `xs` jointly.
+            if !SymbolicUtils.isconst(a)
+                for later in lexes
+                    c, _, islin = later(a)
+                    (islin && _iszero(c)) || return A, bvec, false
+                end
+            end
             A[i, j] = a
             bvec[i] = resid
-            SymbolicUtils.isconst(a) || push!(symidxs, CartesianIndex(i, j))
         end
     end
     return A, bvec, true
