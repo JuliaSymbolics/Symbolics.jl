@@ -384,6 +384,18 @@ end
     @test !hasbig(te(F(f(2.0t + 1)))) && hasbig(te(F(f(big(2.0) * t + 1))))
 end
 
+@testset "expanding only some operator types" begin
+    F, Fi = FourierTransform(t => w), InverseFourierTransform(w => t)
+    ex = F(3f(t)) + Fi(3f(w))
+    @test isequal(expand_transforms(ex; operators = FourierTransform), 3F(f(t)) + Fi(3f(w)))
+    @test isequal(expand_transforms(ex; operators = InverseFourierTransform), F(3f(t)) + 3Fi(f(w)))
+    @test isequal(expand_transforms(ex; operators = Union{}), ex)
+    # a selected term inside the integrand of another operator's term is expanded
+    @test isequal(expand_transforms(Fi(F(3f(t))); operators = FourierTransform), Fi(3F(f(t))))
+    te = Symbolics.TransformExpander(; operators = FourierTransform)
+    @test isequal(te(ex), expand_transforms(ex; operators = FourierTransform))
+end
+
 @testset "finding transform terms visits a shared subexpression once" begin
     @variables x
     y = x

@@ -28,7 +28,9 @@ transform term appears through `real(FourierTransform(t => ω)(f(t)))` and
 
 [`expand_transforms`](@ref) caches its intermediate results in a
 [`Symbolics.TransformExpander`](@ref), so a subexpression shared within an expression is
-processed once. Reusing one expander shares that work between calls.
+processed once. Reusing one expander shares that work between calls. The `operators` keyword
+of both limits the expansion to some operator types, for example `operators = FourierTransform`
+leaves the inverse transforms unevaluated.
 
 ```@docs
 FourierTransform

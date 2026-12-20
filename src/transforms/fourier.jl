@@ -150,6 +150,9 @@ F = FourierTransform(t => ω)
 results = [te(F(ex)) for ex in exs]
 ```
 
+It expands the terms of every transform operator, or with `TransformExpander(; operators = T)`
+only those of operators of type `T`, such as `FourierTransform`; the others stay unevaluated.
+
 The caches compare expressions by identity (`===`): `isequal(2.0t, big(2.0) * t)` holds, but
 the rules treat the two differently.
 
@@ -157,6 +160,8 @@ the rules treat the two differently.
 $(FIELDS)
 """
 Base.@kwdef struct TransformExpander
+    """The operator types to expand; terms of other operators stay unevaluated."""
+    operators::Type = Any
     """Subexpressions with their transform terms expanded."""
     expanded::IdDict{SymbolicT, SymbolicT} = IdDict{SymbolicT, SymbolicT}()
     """The real and imaginary parts of `op(g)` with the rules applied, by `(op, g)`."""
@@ -422,8 +427,7 @@ end
 function _expand_transforms_call(te::TransformExpander, ex::SymbolicT)::SymbolicT
     f = operation(ex)
     args = arguments(ex)
-    f isa FourierOperator && return ex
-    if (f === real || f === imag) && is_fourier_term(only(args))
+    if (f === real || f === imag) && is_fourier_term(only(args)) && operation(only(args)) isa te.operators
         z = only(args)
         re, im = _transform(te, operation(z), _expand_transforms(te, only(arguments(z))))
         return f === real ? re : im
@@ -439,7 +443,7 @@ function _expand_transforms_call(te::TransformExpander, ex::SymbolicT)::Symbolic
 end
 
 """
-    expand_transforms(ex)
+    expand_transforms(ex; operators = Any)
 
 Apply the Fourier transform rules to every [`FourierTransform`](@ref) and
 [`Symbolics.InverseFourierTransform`](@ref) term in `ex`, innermost first. This is to
@@ -455,11 +459,12 @@ transforms what [`expand_derivatives`](@ref) is to `Differential`. The rules are
     could round its phase by more than a turn (``cos(ω)`` of a rational or large integer ``ω``
     already does).
 
-A term no rule applies to stays unevaluated, so the result is exact. `ex` may be a `Num`, a
-`Complex{Num}` or an array of them. To share the work between calls, use a
-[`Symbolics.TransformExpander`](@ref).
+A term no rule applies to stays unevaluated, so the result is exact. Only the terms of
+operators of type `operators` are expanded, for example `operators = FourierTransform` leaves
+the inverse transforms unevaluated. `ex` may be a `Num`, a `Complex{Num}` or an array of them.
+To share the work between calls, use a [`Symbolics.TransformExpander`](@ref).
 """
-expand_transforms(ex) = TransformExpander()(ex)
+expand_transforms(ex; operators::Type = Any) = TransformExpander(; operators)(ex)
 
 _transform_input(ex::Union{Num, Complex{Num}}) = ex
 _transform_input(ex::Real) = Num(ex)
