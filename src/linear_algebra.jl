@@ -293,7 +293,6 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
             return t
         end
     end
-    # Expanders of the variables that are not expanded yet
     lexes = map(LinearExpander, collect(xs))
     # What the expanders look for: the variables, and the array `u` of an element `u[i]`
     vars = Set{SymbolicT}()
@@ -301,17 +300,15 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
         push!(vars, lex.x)
         lex.arr isa SymbolicT && push!(vars, lex.arr)
     end
-    occursin_cache = Dict{SymbolicT, Bool}()
-    for j in axes(A, 2)
-        lex = popfirst!(lexes)
+    for (j, lex) in enumerate(lexes)
         for (i, t) in enumerate(bvec)
             a, resid, islin = lex(t)
             islin || return A, bvec, false
             # The variables are expanded one at a time, so `a` can still contain the ones
             # not expanded yet (`x * y` gives `y` as the coefficient of `x`). Then `ts` is
             # not linear in `xs` jointly.
-            if !SymbolicUtils.isconst(a) && _occursin_any(vars, occursin_cache, a)
-                for later in lexes
+            if !SymbolicUtils.isconst(a) && SymbolicUtils.query(in(vars), a)
+                for later in @view lexes[(j + 1):end]
                     c, _, islin = later(a)
                     (islin && _iszero(c)) || return A, bvec, false
                 end
@@ -376,15 +373,6 @@ function _linear_expansion_occursin(lex::LinearExpander, t::SymbolicT)
     _linear_expansion_predicate(lex, t) && return true
     iscall(t) || return false
     return occursin_cache[t] = any(Base.Fix1(_linear_expansion_occursin, lex), arguments(t))
-end
-
-# Whether `t` contains any of `vars`, searched like in `_linear_expansion_occursin`
-function _occursin_any(vars::Set{SymbolicT}, cache::Dict{SymbolicT, Bool}, t::SymbolicT)
-    t in vars && return true
-    iscall(t) || return false
-    cached = get(cache, t, nothing)
-    cached isa Bool && return cached
-    return cache[t] = any(arg -> _occursin_any(vars, cache, arg), arguments(t))
 end
 
 function _linear_expansion_recurse(lex::LinearExpander, t::SymbolicT)
