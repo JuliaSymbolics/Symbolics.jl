@@ -548,7 +548,7 @@ function toexpr(p::SpawnFetch{ShardedForm{false}}, st)
 end
 
 function nzmap(f, x::Union{Base.ReshapedArray, LinearAlgebra.Transpose})
-    Setfield.@set x.parent = nzmap(f, x.parent)
+    Accessors.@set x.parent = nzmap(f, x.parent)
 end
 
 function nzmap(f, x::SubArray)
@@ -564,7 +564,7 @@ function nzmap(f, x::SubArray)
 end
 
 function nzmap(f, x::AbstractSparseArray)
-    Setfield.@set x.nzval = nzmap(f, x.nzval)
+    Accessors.@set x.nzval = nzmap(f, x.nzval)
 end
 
 function nzmap(f, x::UpperTriangular)
@@ -581,11 +581,11 @@ _issparse(x::AbstractArray) = issparse(x)
 _issparse(x::Union{SubArray, Base.ReshapedArray, LinearAlgebra.Transpose}) = _issparse(parent(x))
 
 function setparent(arr, val)
-    Setfield.@set arr.parent = val
+    Accessors.@set arr.parent = val
 end
 
 function set_nzval(arr, val)
-    Setfield.@set arr.nzval = val
+    Accessors.@set arr.nzval = val
 end
 
 function _make_sparse_array(arr, similarto)

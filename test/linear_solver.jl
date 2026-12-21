@@ -177,3 +177,29 @@ end
     ex = matmulwrapper(p, x)
     @test !Symbolics.linear_expansion(ex[1], x[1])[3]
 end
+
+@testset "array `linear_expansion` is linear in all of `xs` jointly" begin
+    @variables a b c u[1:2]
+    eqs = [a * b ~ 2, a + b ~ 3]
+    @test !Symbolics.linear_expansion(eqs, [a, b])[3]
+    @test !Symbolics.linear_expansion(eqs, [b, a])[3]
+    @test_throws AssertionError Symbolics.symbolic_linear_solve(eqs, [a, b])
+    @test Symbolics.symbolic_linear_solve(eqs, [a, b]; check = false) === nothing
+    @test !Symbolics.linear_expansion([(a + 1) * (b + 2)], [a, b])[3]
+    @test !Symbolics.linear_expansion([a / b], [a, b])[3]
+    @test !Symbolics.linear_expansion([a * sin(b)], [a, b])[3]
+    @test !Symbolics.linear_expansion([a * c + b], [a, b, c])[3]
+    @test !Symbolics.linear_expansion([u[1] * u[2]], [u[1], u[2]])[3]
+    @test !Symbolics.linear_expansion([u[1] * u[2]], u)[3]
+    @test !Symbolics.linear_expansion([a * sum(u)], [a, u[1]])[3]
+
+    # Products with symbols that are not in `xs` are still linear
+    A, bvec, islin = Symbolics.linear_expansion([a * c + b ~ 1, a - c * b ~ 0], [a, b])
+    @test islin
+    @test isequal(A, [-c -1; -1 c])
+    @test isequal(unwrap_const.(bvec), [1, 0])
+    A, bvec, islin = Symbolics.linear_expansion([a * u[2] + u[1]], [a, u[1]])
+    @test islin
+    @test isequal(A, [u[2] 1])
+    @test isequal(unwrap_const.(bvec), [0])
+end
