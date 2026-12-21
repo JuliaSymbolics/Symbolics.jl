@@ -166,8 +166,8 @@ Base.@kwdef struct TransformExpander
     expanded::IdDict{SymbolicT, SymbolicT} = IdDict{SymbolicT, SymbolicT}()
     """The real and imaginary parts of `op(g)` with the rules applied, by `(op, g)`."""
     transformed::IdDict{Tuple{FourierOperator, SymbolicT}, ComplexPartsT} = IdDict{Tuple{FourierOperator, SymbolicT}, ComplexPartsT}()
-    """Whether `ex` may depend on `x`, by `(ex, x)`."""
-    depends::IdDict{Tuple{SymbolicT, SymbolicT}, Bool} = IdDict{Tuple{SymbolicT, SymbolicT}, Bool}()
+    """The `query` cache of the dependence check, by `x`."""
+    depends::IdDict{SymbolicT, SU.QueryCacheT{VartypeT}} = IdDict{SymbolicT, SU.QueryCacheT{VartypeT}}()
     """`(c, d)` with `u = c*x + d` and `c`, `d` free of `x`, or `nothing`, by `(u, x)`."""
     affine::IdDict{Tuple{SymbolicT, SymbolicT}, AffinePartsT} = IdDict{Tuple{SymbolicT, SymbolicT}, AffinePartsT}()
     """Whether a subexpression holds a `BigFloat` constant."""
@@ -183,12 +183,11 @@ end
 (te::TransformExpander)(ex::AbstractArray) = map(te, ex)
 (te::TransformExpander)(ex) = ex
 
-# `_depends_on(ex, x)`, with both answers cached: `query` would walk each subexpression again
-# for every enclosing one the rules ask about.
+# `_depends_on(ex, x)`, with the answers for every subexpression cached per `x`: `query` would
+# walk each subexpression again for every enclosing one the rules ask about.
 function _depends_on(te::TransformExpander, ex::SymbolicT, x::SymbolicT)
-    _dependence_node(ex, x) && return true
-    iscall(ex) || return false
-    return get!(() -> any(a -> _depends_on(te, a, x), arguments(ex)), te.depends, (ex, x))
+    cache = get!(() -> SU.QueryCacheT{VartypeT}(), te.depends, x)
+    return SU.query(Base.Fix2(_dependence_node, x), ex; cache)
 end
 
 # The index of the only element of `args` that depends on `x`, or 0
