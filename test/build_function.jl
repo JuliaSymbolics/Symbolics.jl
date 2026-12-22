@@ -1,7 +1,7 @@
 using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
-using StaticArrays: SArray
+using StaticArrays: SArray, SVector, MVector
 using Symbolics: value
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
 @variables a b c1 c2 c3 d e g
@@ -490,8 +490,11 @@ end
 end
 
 @testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
-    leaf_lengths(f) = f.body isa Symbolics.SpawnFetch ?
-        mapreduce(leaf_lengths, vcat, f.body.exprs) : [length(f.body.elems)]
+    function leaf_lengths(f)
+        body = f.body isa Symbolics.ShardBranch ? f.body.split : f.body
+        return body isa Symbolics.SpawnFetch ?
+            mapreduce(leaf_lengths, vcat, body.exprs) : [length(body.elems)]
+    end
     @variables x
     # (length, cutoff, ncalls), including lengths that do not divide evenly
     for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))
@@ -567,6 +570,44 @@ end
             out = Base.invokelatest(f, x, y, z)
             @test typeof(out) == typeof(reference) && isequal(out, reference)
         end
+    end
+end
+
+# measured in a specialized function, like `_allocs` below
+_allocated(f::F, x) where {F} = (f(x); @allocated f(x))
+
+@testset "Out-of-place ShardedForm costs no more for wrapped and static inputs" begin
+    @variables u[1:32]
+    exprs = [u[mod1(i, 32)] + i for i in 1:1501]
+    sharded(; kwargs...) = build_function(
+        exprs, collect(u); parallel = Symbolics.ShardedForm(), expression = Val(false),
+        iip_config = (true, false), kwargs...
+    )[1]
+    default = sharded()
+    control = sharded(; similarto = Array)
+    big = collect(1.0:100.0)
+    expected = [big[mod1(i, 32) + 1] + i for i in 1:1501]
+    row = reshape(big[2:33], 1, 32)
+    # every input type whose outputs `create_array` builds as a plain `Array`
+    for input in (
+            big[2:33], view(big, 2:33), reshape(view(big, 2:33), 4, 8), transpose(row),
+            adjoint(row), PermutedDimsArray(row, (2, 1)),
+            reshape(view(transpose(big), 1, 2:33), 4, 8),
+        )
+        @test default(input)::Vector{Float64} == expected
+        # a few KiB for boxing the wrapper in nested calls
+        @test _allocated(default, input) <= _allocated(control, input) + 4096
+    end
+
+    # other array types are built by one `create_array` call, as without a cutoff
+    unsplit = build_function(
+        exprs, collect(u); parallel = Symbolics.ShardedForm(nothing, 4), expression = Val(false),
+        iip_config = (true, false)
+    )[1]
+    for input in (SVector{32}(big[2:33]), MVector{32}(big[2:33]))
+        out = default(input)
+        @test out isa AbstractVector{Float64} && out == expected
+        @test _allocated(default, input) <= _allocated(unsplit, input) + 256
     end
 end
 

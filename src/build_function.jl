@@ -503,14 +503,15 @@ function _shard_func(s::ShardedForm, closed_args, arr, similarto)
 end
 
 function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
+    whole = _make_array(arr, similarto)
     if !_splits(s, arr)
-        return Func(closed_args, [], _make_array(arr, similarto))
+        return Func(closed_args, [], whole)
     end
     # The parts return their raw elements, so that the group promotes its element type
     # exactly like the single array literal it replaces: promotion is not associative.
     fs = _shard_parts(s, closed_args, arr, similarto)
-    group = ShardGroup(similarto, length(arr))
-    return Func(closed_args, [], SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], group))
+    split = SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], ShardGroupArray{length(arr)}())
+    return Func(closed_args, [], ShardBranch(similarto, split, whole))
 end
 
 # splitting only makes progress with at least two parts of at least one element
@@ -536,33 +537,44 @@ struct ShardParts
     ShardParts(parts...) = new(Any[parts...])
 end
 
-# codegen for the combine step of a split group, typed like `MakeArray` types its output
-struct ShardGroup
+# Only `Array` outputs are assembled from parts. The type of `similarto` may only be known
+# at run time, so both forms of a split group are generated.
+struct ShardBranch
     similarto::Any
-    len::Int
+    split::Any
+    whole::Any
 end
 
-function toexpr(g::ShardGroup, st)
-    similarto = toexpr(g.similarto, st)
+function toexpr(b::ShardBranch, st)
+    similarto = toexpr(b.similarto, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
-    return :($ShardGroupArray{$T, $(g.len)}())
+    return :(
+        if $_builds_array($T)
+            $(toexpr(b.split, st))
+        else
+            $(toexpr(b.whole, st))
+        end
+    )
 end
 
-struct ShardGroupArray{A, N} end
+# whether `create_array` builds a plain `Array` for this type; it forwards wrappers to their parent
+_builds_array(::Type) = false
+_builds_array(::Type{<:Union{Array, Base.ReinterpretArray}}) = true
+_builds_array(::Type{<:SubArray{<:Any, <:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:Base.ReshapedArray{<:Any, <:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:PermutedDimsArray{<:Any, <:Any, <:Any, <:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:Transpose{<:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:Adjoint{<:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:UpperTriangular{<:Any, P}}) where {P} = _builds_array(P)
 
-function (::ShardGroupArray{A, N})(parts...) where {A, N}
-    return _shard_group_array(A, Val(N), ShardParts(parts...))
-end
+# same result as the array literal `[elems...]` of all the elements of the parts
+struct ShardGroupArray{N} end
 
-# same result as `create_array(A, nothing, Val(1), Val((N,)), elems...)`, which for `Array` is `[elems...]`
-function _shard_group_array(::Type{<:Array}, ::Val{N}, parts::ShardParts) where {N}
-    out = Vector{_promote_part(Union{}, parts)}(undef, N)
-    _fill_part!(out, 0, parts)
+function (::ShardGroupArray{N})(parts...) where {N}
+    group = ShardParts(parts...)
+    out = Vector{_promote_part(Union{}, group)}(undef, N)
+    _fill_part!(out, 0, group)
     return out
-end
-
-function _shard_group_array(A, ::Val{N}, parts::ShardParts) where {N}
-    return Code.create_array(A, nothing, Val(1), Val((N,)), _flatten_part(parts)...)
 end
 
 # `[elems...]` promotes with `Base.promote_typeof`, which folds from the left since Julia
@@ -606,9 +618,6 @@ function _fill_part!(out, i, p::ShardParts)
     end
     return i
 end
-
-_flatten_part(elems::Tuple) = elems
-_flatten_part(p::ShardParts) = reduce((xs, ys) -> (xs..., ys...), map(_flatten_part, p.parts))
 
 struct Funcall{F, T}
     f::F
