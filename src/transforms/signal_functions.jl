@@ -206,11 +206,17 @@ function diraccomb(t::Real, T::Real)
     return convert(float(promote_type(typeof(t), typeof(T))), value)
 end
 
-_exact_rational(x) = Rational{BigInt}(x)
-# Base's conversion rounds a `BigFloat` to the current precision first.
-function _exact_rational(x::BigFloat)
-    num, pow, den = Base.decompose(x)  # `x == num * 2^pow / den`
-    return (num * big(2)^max(pow, 0)) // (den * big(2)^max(-pow, 0))
+# `(n, d, e)` with `x == n // d * 2^e` for a nonzero `x`, where `n` and `d` are odd.
+function _odd_parts(x::Real)
+    q = Rational{BigInt}(x)
+    n, d = trailing_zeros(numerator(q)), trailing_zeros(denominator(q))
+    return numerator(q) >> n, denominator(q) >> d, n - d
+end
+# Converting a `BigFloat` would round it to the current precision, and expand a huge exponent.
+function _odd_parts(x::BigFloat)
+    num, pow, den = Base.decompose(x)  # `x == num * 2^pow / den`, where `den` is the sign
+    zeros = trailing_zeros(num)
+    return den * (num >> zeros), big(1), pow + zeros
 end
 
 # Zero exactly when `t` is a multiple of `T`.
@@ -223,7 +229,9 @@ function _comb_remainder(t::Real, T::Real)
         T isa AbstractIrrational && return float(t)  # only `0` is a multiple of an irrational
         if T isa rational && isfinite(T)
             Float64(t) == t && Float64(T) == T && return rem(Float64(t), Float64(T))
-            return iszero(rem(_exact_rational(t), _exact_rational(T))) ? 0.0 : 1.0
+            iszero(t) && return 0.0
+            (n, d, e), (N, D, E) = _odd_parts(t), _odd_parts(T)
+            return e >= E && iszero(rem(n * D, d * N)) ? 0.0 : 1.0
         end
     end
     return rem(float(t), float(T))

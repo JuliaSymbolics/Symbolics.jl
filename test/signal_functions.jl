@@ -133,6 +133,14 @@ end
             @test_throws DomainError diraccomb(3 * grid, wide)
         end
     end
+    # exponents too large to expand into an integer
+    tiny, huge = floatmin(BigFloat), floatmax(BigFloat)
+    for (x, T) in ((tiny, 1), (-tiny, 1 // 3), (1 // 3, tiny), (tiny, huge), (huge, 7 // 1), (nextfloat(tiny), tiny))
+        @test diraccomb(x, T) == 0
+    end
+    for (x, T) in ((huge, 1), (huge, 3 // 1), (huge, 1 // 3), (1, tiny), (0.75, tiny), (huge, tiny), (3 * tiny, tiny), (0, tiny), (big(0.0), huge))
+        @test_throws DomainError diraccomb(x, T)
+    end
     # a nonzero float is never a multiple of an irrational period
     @test diraccomb(Float64(π), π) == diraccomb(2.0, π) == diraccomb(-3, π) == 0
     @test_throws DomainError diraccomb(0.0, π)
