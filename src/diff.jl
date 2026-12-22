@@ -796,30 +796,43 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 # We know `D.x` is in `arg`, so the derivative is not identically zero.
                 # `arg` cannot be `D.x` since, that would have also early exited.
                 for (i, a) in enumerate(inner_args)
-                    der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
                     if isequal(a, D.x)
+                        der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
                         if der === nothing
                             throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
                             return D(arg)
                         end
                         push!(summed_args, der[idx])
                         continue
-                    elseif SymbolicUtils.is_array_shape(shape(a))
-                        # there is no chain rule through an array-valued argument, with or
-                        # without a partial derivative, so it must not depend on `D.x`
-                        _has_zero_tangent(D, a; throw_no_derivative) && continue
+                    end
+                    # The partial of an argument which contributes nothing is never needed, and
+                    # its rule may not even be defined for it.
+                    isarray = SymbolicUtils.is_array_shape(shape(a))
+                    (isarray ? _occurs_in(D.x, a) : occursin_info(D.x, a, false)) || continue
+                    # `nothing` for an array-valued argument which depends on `D.x`
+                    t2 = try
+                        if isarray
+                            _has_zero_tangent(D, a; throw_no_derivative) ? COMMON_ZERO : nothing
+                        else
+                            executediff(D, a; throw_no_derivative)
+                        end
+                    catch err
+                        err isa DerivativeNotDefinedError && _is_zero_partial_at(arr, i, arg) || rethrow()
+                        continue
+                    end
+                    t2 === nothing || !_iszero_derivative(t2) || continue
+                    _is_zero_partial_at(arr, i, arg) && continue
+                    if t2 === nothing
+                        # there is no chain rule through an array-valued argument
                         throw_no_derivative && throw(DerivativeNotDefinedError(arr, i))
                         return D(arg)
+                    end
+                    der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
+                    if der === nothing
+                        throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
+                        push!(summed_args, Differential(a)(arg) * t2)
                     else
-                        occursin_info(D.x, a, false) || continue
-                        t2 = executediff(D, a; throw_no_derivative)
-                        _iszero_derivative(t2) && continue
-                        if der === nothing
-                            throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
-                            push!(summed_args, Differential(a)(arg) * t2)
-                        else
-                            push!(summed_args, der[idx] * t2)
-                        end
+                        push!(summed_args, der[idx] * t2)
                     end
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
@@ -956,6 +969,24 @@ function _has_zero_tangent(D::Differential, a::SymbolicT; throw_no_derivative = 
     end
     return all(SU.stable_eachindex(a)) do i
         _iszero_derivative(executediff(D, a[i]; throw_no_derivative))
+    end
+end
+
+# Whether the registered partial of the array call `arr` wrt its `i`th argument is exactly zero
+# for the element `arg = arr[idx...]`: as a whole, or in the row of that element.
+function _is_zero_partial_at(arr::SymbolicT, i::Int, arg::SymbolicT)
+    try
+        der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
+        der === nothing && return false
+        _iszero_derivative(der) && return true
+        val = unwrap_const(der)
+        val isa AbstractArray || return false
+        idxs = map(unwrap_const, @view arguments(arg)[2:end])
+        all(k -> k isa Integer, idxs) && ndims(val) >= length(idxs) || return false
+        row = view(val, idxs..., ntuple(Returns(Colon()), ndims(val) - length(idxs))...)
+        return all(v -> _iszero_derivative(Const{VartypeT}(v)), row)
+    catch
+        return false
     end
 end
 
@@ -1246,13 +1277,21 @@ end
 _is_opaque_array(a::SymbolicT) =
     symtype(a) <: AbstractArray && !SymbolicUtils.is_array_shape(shape(a))
 
-# Whether `a` is, or is built by scalar arithmetic from, an array-typed symbol with a scalar
-# shape. The scalar-typed `2Mp` carries `Mp`.
+# Operations whose value is as opaque as that of their operands.
+const _OPAQUE_PRESERVING = (+, -, *, /, ^, max, min, abs, sqrt, exp, log, sin, cos, tan, tanh, inv)
+
+# Whether `a` is, or is built by scalar arithmetic, conditionals or integration from, an
+# array-typed symbol with a scalar shape. The scalar-typed `2Mp` carries `Mp`.
 function _carries_array_symbol(a::SymbolicT, cache::Dict{SymbolicT, Bool})
     _is_opaque_array(a) && return true
-    iscall(a) && operation(a) in (+, -, *, /, ^) || return false
+    iscall(a) || return false
+    op = operation(a)
+    op in _OPAQUE_PRESERVING || _is_conditional(op) || _is_interval_integral(op) || return false
     return get!(cache, a) do
-        any(b -> b isa SymbolicT && _carries_array_symbol(b, cache), arguments(a))
+        args = arguments(a)
+        # the condition of a conditional is not part of its value
+        values = _is_conditional(op) ? Iterators.drop(args, 1) : args
+        any(b -> b isa SymbolicT && _carries_array_symbol(b, cache), values)
     end
 end
 
@@ -1272,6 +1311,9 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
                 res = _depends_checking_array_symbols(a, scope, scopes, carry)
                 res isa Bool || return res
                 depends |= res
+                # `executediff` multiplies the integrand by the derivative of a moving limit
+                res && _carries_array_symbol(args[1], carry) && _depends_pruned(a, scope, scopes) &&
+                    return (args[1], ex)
             end
             inner = _integral_scope(ex, scope, scopes, depends)
             res = _depends_checking_array_symbols(args[1], inner, scopes, carry)

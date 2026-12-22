@@ -449,3 +449,90 @@ end
         @test findall(!iszero, vec(any(!iszero, J; dims = 1))) == columns
     end
 end
+
+@testset "opaque coefficients behind conditionals, elementary functions and integrals" begin
+    I01 = Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))
+    for ex in (
+        ifelse(x > 0, 2Mp, 3Mp) * y, max(2Mp, 3Mp) * y, min(2Mp, 3Mp) * y,
+        y / ifelse(x > 0, 2Mp, 3Mp), (1 + ifelse(x > 0, 2Mp, 1)) * y, abs(2Mp) * y,
+        sin(2Mp) * y, I01(Mp * x) * y,
+    )
+        @test_throws ArgumentError Symbolics.jacobian([ex], [y])
+        @test_throws ArgumentError Symbolics.sparsejacobian([ex], [y])
+        @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], [y])
+    end
+    check_entry(ifelse(x > 0, 2Mp, 3Mp) * p + y, y, 1)
+end
+
+@testset "a moving integration limit multiplies the integrand" begin
+    upper = Integral(t in Symbolics.DomainSets.ClosedInterval(0, x))
+    lower = Integral(t in Symbolics.DomainSets.ClosedInterval(x, 1))
+    for ex in (x + upper(Mp * y), upper(Mp * y), lower(Mp * y), upper(Mp), upper(upper(Mp * y)))
+        @test_throws ArgumentError Symbolics.jacobian([ex], [x])
+        @test_throws ArgumentError Symbolics.sparsejacobian([ex], [x])
+        @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], [x])
+    end
+    # limits with a zero derivative do not move
+    fixed = Integral(t in Symbolics.DomainSets.ClosedInterval(0, constant_kernel(x)))
+    @test iszero(Symbolics.jacobian([fixed(Mp * y)], [x])[1, 1])
+end
+
+@register_array_symbolic picky(a, b) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+picky(a, b) = [b, b]
+@register_derivative picky(a, b) 1 error("unsupported partial")
+@register_derivative picky(a, b) 2 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}([1, 1])
+
+@testset "the partial of an argument which contributes nothing is not evaluated" begin
+    for a in (y, constant_kernel(u[1]))
+        ex = picky(a, u[1])[1]
+        for strict in (false, true)
+            # the registered partial is indexed, not folded, so the entry reads `[1, 1][1]`
+            J = Symbolics.jacobian([ex], collect(u); throw_no_derivative = strict)
+            @test !iszero(J[1, 1]) && !is_derivative(unwrap(J[1, 1])) && all(iszero, J[1, 2:end])
+            Jsp = Symbolics.sparsejacobian([ex], collect(u); throw_no_derivative = strict)
+            @test isequal(Jsp[1, 1], J[1, 1])
+        end
+    end
+end
+
+@register_array_symbolic zero_partial(v::AbstractVector) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+zero_partial(v::AbstractVector) = [1, 2]
+@register_derivative zero_partial(v) 1 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}(zeros(2, 4))
+@register_array_symbolic zero_row(v::AbstractVector) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+zero_row(v::AbstractVector) = [1, sum(v)]
+@register_derivative zero_row(v) 1 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}([0 0 0 0; 1 1 1 1])
+@register_array_symbolic zero_scalar_partial(z) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+zero_scalar_partial(z) = [1, 2]
+@register_derivative zero_scalar_partial(z) 1 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}([0, 0])
+
+@testset "a registered zero partial of an array call" begin
+    for ex in (
+        zero_partial(u)[1], zero_partial(u[1:4])[1], zero_row(u)[1],
+        zero_scalar_partial(no_rule(u[1]))[1],
+    )
+        for strict in (false, true)
+            J = Symbolics.jacobian([ex], collect(u); throw_no_derivative = strict)
+            @test all(iszero, J)
+            Jsp = Symbolics.sparsejacobian([ex], collect(u); throw_no_derivative = strict)
+            @test all(iszero, Jsp)
+        end
+    end
+    # the other row is not zero, and there is no chain rule for it
+    @test is_derivative(unwrap(Symbolics.jacobian([zero_row(u)[2]], [u[1]])[1, 1]))
+end
