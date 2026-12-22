@@ -6,10 +6,10 @@ project_hash = "5990b87b7c31caeb2b2660a2006bb9fb6aed7225"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
-git-tree-sha1 = "019c53d956dbcded3fd425d05f923dd126e41778"
+git-tree-sha1 = "638d5d2fa3d2daaf8c4fce91b728f488b8321ba0"
 registries = "General"
 uuid = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
-version = "1.25.0"
+version = "1.25.1"
 
     [deps.ADTypes.extensions]
     ADTypesChainRulesCoreExt = "ChainRulesCore"
@@ -280,10 +280,10 @@ version = "0.2.14"
 
 [[deps.CommonWorldInvalidations]]
 deps = ["PrecompileTools"]
-git-tree-sha1 = "7c4ea0adfb7238bf4678aa36325863fab6163f6f"
+git-tree-sha1 = "f04d13a8f9bfbb670c46bfe66d2af051d79f16a0"
 registries = "General"
 uuid = "f70d9fcc-98c5-4d4a-abd7-e4cdeebd8ca8"
-version = "1.2.2"
+version = "1.2.3"
 
 [[deps.Compat]]
 deps = ["TOML", "UUIDs"]
@@ -1589,10 +1589,10 @@ weakdeps = ["SymbolicUtils"]
 
 [[deps.SymbolicIndexingInterface]]
 deps = ["Accessors", "ArrayInterface", "PrecompileTools", "RuntimeGeneratedFunctions", "StaticArraysCore"]
-git-tree-sha1 = "eb4fd91034c45dd05a5074eb1e36527788d3882f"
+git-tree-sha1 = "be0e039e282d1edd669b7503afb064dcff5aa10d"
 registries = "General"
 uuid = "2efcf032-c050-4f8e-a9bb-153293bab1f5"
-version = "0.3.57"
+version = "0.3.58"
 weakdeps = ["PrettyTables"]
 
     [deps.SymbolicIndexingInterface.extensions]
@@ -1600,10 +1600,10 @@ weakdeps = ["PrettyTables"]
 
 [[deps.SymbolicLimits]]
 deps = ["PrecompileTools", "ScopedValues", "SpecialFunctions", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "4ce65b7da0dbcfcd60dd3c88b7b535e14f95143a"
+git-tree-sha1 = "daf7e9d5707bf76a5a57a2bf45110f316c4cf815"
 registries = "General"
 uuid = "19f23fe9-fdab-4a78-91af-e7b7767979c3"
-version = "1.3.0"
+version = "1.3.2"
 
 [[deps.SymbolicSMT]]
 deps = ["PrecompileTools", "SymbolicUtils", "Symbolics", "Z3"]
