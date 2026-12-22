@@ -310,6 +310,7 @@ end
     @test dsinc(0.0, 22) ≈ -π^22 / 23
     @test dsinc(nextfloat(0.0), 5) ≈ -big(π)^6 * nextfloat(0.0) / 7 atol = 2 * nextfloat(0.0)
     @test dsinc(complex(Inf, 1.0), 2) == dsinc(complex(-Inf, -1.0), 3) == 0
+    @test isnan(dsinc(complex(Inf, Inf), 1)) && isnan(dsinc(complex(0.0, Inf), 1))
 end
 
 @testset "high-order sinc derivatives do not depend on the BigFloat precision" begin
@@ -331,10 +332,35 @@ end
         @test dsinc(x, n) ≈ expected rtol = 1.0e-12
         @test setprecision(() -> dsinc(x, n), BigFloat, 24) ≈ expected rtol = 1.0e-12
     end
+    # both sides of the switch from the series to the recurrence at `|πx| = n + 1`
+    for n in (1, 2, 5, 21, 100), side in (0.999, 1.001), direction in (1, cispi(0.25), im)
+        x = side * (n + 1) / π * direction
+        @test dsinc(x, n) ≈ reference(x, n) atol = 1.0e-13 * π^n / (n + 1) * cosh(π * imag(x))
+    end
     # `π^n` overflows `Float64` here although the derivative fits
     @test dsinc(1000.0, 625) ≈ reference(1000.0, 625) rtol = 1.0e-12
-    @test_throws ArgumentError setprecision(() -> dsinc(1000.0, 625), BigFloat, 24)
-    @test_throws ArgumentError setprecision(() -> dsinc(226.0im, 1), BigFloat, 24)
+    @test setprecision(() -> dsinc(1000.0, 625), BigFloat, 24) ≈ reference(1000.0, 625) rtol = 1.0e-12
+    generated(n) = build_function(
+        expand_derivatives(Differential(t, n)(sinc(t))), t; expression = Val{false}
+    )
+    # `π^n` and the complex sine fit on their own, their product does not
+    for (x, n) in ((100.0im, 348), (200.0 + 100.0im, 350))
+        expected = ComplexF64(reference(x, n))
+        @test isfinite(expected)
+        @test generated(n)(x) ≈ expected rtol = 1.0e-12
+        @test at(expand_derivatives(Differential(t, n)(sinc(t))), t => x) ≈ expected rtol = 1.0e-12
+    end
+    # terms far below the leading one survive where `π^n` lifts them back into range
+    for (x, n) in ((1.0e200, 600), (1.0e300, 1200))
+        @test dsinc(x, n) ≈ reference(x, n) rtol = 1.0e-12
+    end
+    # results that do not fit
+    @test dsinc(500.0im, 1) == complex(0.0, -Inf)
+    @test dsinc(0.0, 1300) == Inf
+    @test dsinc(0.0, 1301) == 0
+    # dual numbers get the same range
+    @test ForwardDiff.derivative(generated(625), 1000.0) ≈ reference(1000.0, 626) rtol = 1.0e-12
+    @test ForwardDiff.derivative(generated(21), 1000.0) ≈ reference(1000.0, 22) rtol = 1.0e-12
 end
 
 @testset "first derivative of sinc at large imaginary arguments" begin
@@ -343,11 +369,30 @@ end
         b = big(y)
         -im * (cosh(big(π) * b) / b - sinh(big(π) * b) / (big(π) * b^2))
     end
-    for y in (225.0, 226.0, -226.0)
+    for y in (100.0, 115.0, 150.0, 225.0, 226.0, -226.0)
         @test isfinite(f(y * im))
         @test f(y * im) ≈ reference(y) rtol = 1.0e-12
+        @test setprecision(() -> f(y * im), BigFloat, 64) == f(y * im)
     end
     @test isequal(d(d(sinc(t))), Symbolics.dsinc(t, 2))
+end
+
+@testset "first derivative of sinc on both sides of its switches" begin
+    f = build_function(d(sinc(t)), t; expression = Val{false})
+    reference(x) = setprecision(() -> Float64(cosc(big(x))), BigFloat, 512)
+    for b in (0.5, 2 / π), x in (prevfloat(b), b, nextfloat(b), b - 0.01, b + 0.01)
+        @test f(x) ≈ reference(x) rtol = 8 * eps()
+        @test f(-x) == -f(x)
+    end
+end
+
+@testset "nested dual numbers in the sinc derivatives" begin
+    f = build_function(d(sinc(t)), t; expression = Val{false})
+    derivative(g) = x -> ForwardDiff.derivative(g, x)
+    f4 = derivative(derivative(derivative(f)))
+    @test f4(0.0) ≈ π^4 / 5
+    @test f4(0.1) ≈ Symbolics.dsinc(0.1, 4)
+    @test f4(0.6) ≈ Symbolics.dsinc(0.6, 4)
 end
 
 @testset "exact complex arguments of the sinc second derivative" begin

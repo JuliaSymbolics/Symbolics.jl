@@ -33,9 +33,8 @@ At its kinks the derivative of `tri` takes the mean of the two sides.
 `dsinc(t, n)`, which evaluates every order, including at `t = 0`, where the second is
 `-π^2/3`, and stays finite where Base's `cosc` overflows. It evaluates in the precision of
 its argument without cancellation, so a `Float64` result is accurate to about `1e-14`
-relative even at order 600. Only where `π^n`, or `sinpi` of a complex argument, would
-overflow does it use `BigFloat`, for its range; it then throws an `ArgumentError` if the
-`BigFloat` precision is below 106 bits.
+relative even at order 600. The growth of `π^n`, and of `sinpi` at a complex argument, is
+kept apart until the end, so a result that fits in the argument's type does not overflow.
 
 The shifted impulses in the derivatives of `rect` and `tri` are held as the internal
 function `_dirac_at(t, a, n)`, the `n`-th derivative of `dirac(t - a)`. It compares `t`

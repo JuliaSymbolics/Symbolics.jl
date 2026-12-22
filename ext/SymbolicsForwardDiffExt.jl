@@ -288,6 +288,11 @@ function Symbolics.tri(x::Dual{T}) where {T}
     v = value(x)
     return Dual{T}(Symbolics.tri(v), Symbolics.dtri(v) * partials(x))
 end
+# The kernel stops its series, and splits off overflowing factors, by the value alone.
+function Symbolics.dsinc(x::Dual{T}, n::Integer) where {T}
+    v = value(x)
+    return Dual{T}(Symbolics.dsinc(v, n), Symbolics.dsinc(v, n + 1) * partials(x))
+end
 
 # promotion #
 #-----------#

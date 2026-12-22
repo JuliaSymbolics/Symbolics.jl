@@ -48,13 +48,6 @@ _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 
 # `(sinpi(x), cospi(x))`, without rounding an exact `x` first.
 _exact_sincospi(x) = (sinpi(x), cospi(x))
-# `sinpi` of exact complex parts overflows, and rounding the real part can move its zeros
-function _exact_sincospi(x::Complex{<:ExactReal})
-    s, c = _exact_sincospi(real(x))
-    πb = oftype(s, π) * float(imag(x))
-    sh, ch = sinh(πb), cosh(πb)
-    return (complex(s * ch, c * sh), complex(c * ch, -s * sh))
-end
 function _exact_sincospi(x::Integer)
     unit = one(float(x))
     return (zero(unit), isodd(x) ? -unit : unit)
@@ -68,26 +61,38 @@ function _exact_sincospi(x::Rational)
     return (F(sinpi(b)), F(cospi(b)))
 end
 
+# `(s, c, h)` with `sinpi(x) = s * h^4` and `cospi(x) = c * h^4`, where `s` and `c` are at most 1:
+# for complex `x` the sine and cosine overflow before the derivatives of `sinc` do.
+_scaled_sincospi(x::Real) = (_exact_sincospi(x)..., one(float(x)))
+function _scaled_sincospi(x::Complex)
+    s, c = _exact_sincospi(real(x))
+    b = float(imag(x))
+    πb = oftype(b, π) * abs(b)
+    ch, sh = (1 + exp(-2 * πb)) / 2, copysign(expm1(-2 * πb), b) / 2
+    # clamped so that a zero times `h` stays zero; past the clamp every other result overflows
+    h = min(exp(πb / 4) * (1 + _πb_error(abs(b), πb) / 4), isfinite(b) ? floatmax(πb) : πb)
+    return (complex(s * ch, c * sh), complex(c * ch, -s * sh), h)
+end
+# Rounding error of `πb`, which the exponential would magnify by `πb`.
+_πb_error(b, πb) = zero(πb)
+_πb_error(b::Float64, πb::Float64) = isfinite(πb) ? fma(Float64(π), b, -πb) + 1.2246467991473532e-16 * b : 0.0
+
 # `n`-th derivative of `sinc`.
 function dsinc(x::Number, n::Integer)
     y = float(x)
-    isinf(real(y)) && isfinite(imag(y)) && return zero(y)
+    isinf(real(y)) && return isfinite(imag(y)) ? zero(y) : oftype(y, NaN)
     # narrow floats cannot hold the intermediates
     if real(y) isa Union{Float16, Float32}
         return oftype(y, dsinc(convert(promote_type(typeof(y), Float64), y), n))
     end
     # `-π` or `π^2` alone would be a `Float64`, whatever the type of `y`
     πy = oftype(real(y), π)
-    # `π^n`, and `sinpi` and `cospi` of a complex argument, overflow before the result does.
-    # The branches below lose only a few bits, so `BigFloat` is needed for its range, not for
-    # its precision, which must not be changed here: `setprecision` is global on Julia 1.10.
-    if real(y) isa Float64 && (!isfinite(πy^n) || abs(imag(y)) > log(floatmax(Float64)) / 2π)
-        bits = 2 * precision(Float64)
-        precision(BigFloat) >= bits || throw(ArgumentError(
-            "dsinc(x, $n) at $x needs a BigFloat precision of at least $bits bits; raise it with setprecision"
-        ))
-        return oftype(y, dsinc(big(x), n))
-    end
+    # `π^n` and the size `h^4` of the sine and cosine overflow before the result does. The
+    # `n`-th derivative is at most `π^n h^4 / (n + 1)`, so compute it with only a part of `π^n`
+    # that fits, and apply the other factors last: all are at least 1, so nothing overflows
+    # on the way unless the result does.
+    partial = min(n, 619)
+    r = n > partial ? min(πy^((n - partial) / 2), floatmax(πy)) : one(πy)  # `π^n = πy^partial * r^2`
     # The closed form cancels near the origin, so sum the Taylor series there.
     if abs(y) < 0.5  # false for NaN, on which the series would not terminate
         u = πy * y
@@ -100,27 +105,30 @@ function dsinc(x::Number, n::Integer)
             power *= -u^2 / ((m + 1) * (m + 2))
             m += 2
             next = total + power / (n + m + 1)
-            isequal(next, total) && return πy^n * total * lead  # also stops on NaN
+            isequal(next, total) && return πy^partial * total * lead * r * r  # also stops on NaN
             total = next
         end
     end
-    s, c = _exact_sincospi(x)
+    s, c, h = _scaled_sincospi(x)
     # `sinc(y)` is the mean of `exp(±iπyσ)` over `σ` in `[0, 1]`. Up to the factor `π^n / (n + 1)`
     # its `n`-th derivative is the mean of `(±i)^n exp(±iπy) M(1, n + 2, ∓iπy)`, whose series
-    # does not cancel while `|πy| < n + 1`, where the recurrence below is unstable.
-    if abs(πy * y) < n + 1
+    # does not cancel while `|πy| < n + 1`, where the recurrence below is unstable. The real
+    # first derivative does not need it: both terms of its closed form have the same sign there.
+    if abs(πy * y) < n + 1 && !(n == 1 && y isa Real)
         u = im * πy * y
         a = im^n * (c + im * s) * _kummer(u, n)
         mean = y isa Real ? real(a) : (a + (-im)^n * (c - im * s) * _kummer(-u, n)) / 2
-        return πy^n * mean / (n + 1)
+        return πy^partial * (mean / (n + 1)) * r * r * h * h * h * h
     end
-    # differentiate `π * y * sinc(y) = sinpi(y)` repeatedly, dividing as early as possible
-    value, scale = s / πy / y, one(πy)
+    # differentiate `π * y * sinc(y) = sinpi(y)` repeatedly, with `π^(k - 1)` factored out of
+    # the `k`-th derivative and `scale` put back in, so that small terms do not underflow
+    scale = πy^(partial - 1)
+    s, c = scale * s, scale * c
+    value, invπ = s / y, inv(πy)
     for k in 1:n
-        value = (scale * (c, -s, -c, s)[mod1(k, 4)] - k * value) / y
-        scale *= πy
+        value = ((c, -s, -c, s)[mod1(k, 4)] - k * value * invπ) / y
     end
-    return value
+    return value * r * r * h * h * h * h
 end
 
 # Kummer's `M(1, n + 2, -z) = Σ (-z)^k / ((n + 2) ⋯ (n + k + 1))`, whose terms shrink from
@@ -203,6 +211,7 @@ function _comb_remainder(t::Real, T::Real)
     # Integers, rationals and floats are all rationals, so decide exactly. `rem` of `Float64`s is
     # exact; other types could overflow, or round at a lower precision.
     rational = Union{ExactReal, AbstractFloat}
+    t isa AbstractIrrational && T isa rational && return float(t)  # never a multiple of a rational
     if t isa rational && isfinite(t)
         T isa AbstractIrrational && return float(t)  # only `0` is a multiple of an irrational
         if T isa rational && isfinite(T)
@@ -211,7 +220,6 @@ function _comb_remainder(t::Real, T::Real)
         end
     end
     return rem(float(t), float(T))
-    t isa AbstractIrrational && T isa rational && return float(t)  # never a multiple of a rational
 end
 
 @register_symbolic heaviside(t)
