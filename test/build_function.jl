@@ -573,6 +573,7 @@ end
 
 # measured in a specialized function, like `_allocs` below
 _allocated(f::F, x) where {F} = (f(x); @allocated f(x))
+_allocated2(f::F, x, y) where {F} = (f(x, y); @allocated f(x, y))
 
 # the same `ncalls` groups, each built as one array
 sharded_without_cutoff(exprs, u) = build_function(
@@ -642,6 +643,33 @@ _counted_sin(x) = (COUNTED_CALLS[] += 1; sin(x))
     @test calls([1.0], 2) == 2
     @test calls([1.0], 4) == 2
     @test calls(SVector(1.0), 2) == 2
+end
+
+@testset "Out-of-place ShardedForm handles large cutoffs, any variable names and abstract inputs" begin
+    sharded(exprs, args...; cutoff = 1) = build_function(
+        exprs, args...; parallel = Symbolics.ShardedForm(cutoff, 2), expression = Val(false),
+        iip_config = (true, false)
+    )[1]
+
+    # parts stay small whatever the cutoff, so that they can be compiled
+    @variables x
+    f = sharded(fill(x, 40000), x; cutoff = 10000)
+    @test f(2) == fill(2, 40000)
+
+    # names that the generated code uses itself
+    vars = @variables Vector undef Union typeof
+    f = sharded(fill(sum(vars), 4), vars...)
+    @test f(1, 2, 3, 4) == fill(10, 4)
+
+    # abstractly typed inputs run each group as one array
+    @variables u[1:32] p[1:2]
+    exprs = [u[mod1(i, 32)] * p[mod1(i, 2)] for i in 1:400]
+    split = sharded(exprs, collect(u), collect(p); cutoff = 80)
+    unsplit = sharded(exprs, collect(u), collect(p); cutoff = nothing)
+    for (a, b) in ((Real[1:32;], [2, 3]), (collect(1.0:32.0), Real[2, 3]))
+        @test split(a, b) == unsplit(a, b)
+        @test _allocated2(split, a, b) <= _allocated2(unsplit, a, b)
+    end
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin

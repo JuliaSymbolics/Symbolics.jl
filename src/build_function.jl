@@ -523,11 +523,20 @@ end
 # splitting only makes progress with at least two parts of at least one element
 _splits(s, arr) = s.cutoff !== nothing && s.ncalls >= 2 && length(arr) > max(s.cutoff, 1)
 
-# the slices left after splitting recursively until none has more than `cutoff` elements
+# Longest tuple a part returns. A large `cutoff` splits further than it asks, since Julia
+# takes very long to compile, or fails on, functions returning tuples of thousands.
+const _MAX_SHARD_PART = 128
+
+# the slices of a split group: split recursively until none is longer than `cutoff`
 function _shard_slices(s, arr)
-    _splits(s, arr) || return [arr]
     per_part = ceil(Int, length(arr) / s.ncalls)
-    return reduce(vcat, [_shard_slices(s, slice) for slice in Iterators.partition(arr, per_part)])
+    limit = clamp(s.cutoff, 1, _MAX_SHARD_PART)
+    return reduce(
+        vcat, [
+            length(slice) > limit ? _shard_slices(s, slice) : [slice]
+                for slice in Iterators.partition(arr, per_part)
+        ]
+    )
 end
 
 # A group with more than `cutoff` elements is a `SpawnFetch{ShardGroup}` of the group as
@@ -547,20 +556,23 @@ const _PROMOTE_FROM_LEFT = VERSION >= v"1.11.0-beta2"
 
 function toexpr(p::SpawnFetch{ShardGroup}, st)
     similarto = toexpr(p.combine.similarto, st)
-    T = similarto isa Type ? similarto : :(typeof($similarto))
+    T = similarto isa Type ? similarto : :($typeof($similarto))
+    args = toexpr.(first(p.args), (st,))
     whole, parts... = map((f, a) -> _shard_call(f, a, st), p.exprs, p.args)
     lengths = p.combine.lengths
     names = [Symbol("##shard_part#", i) for i in eachindex(parts)]
     eltype_name, out = Symbol("##shard_eltype"), Symbol("##shard_out")
     order = _PROMOTE_FROM_LEFT ? names : reverse(names)
-    # only `Array` outputs are filled from the parts; the type may only be known at run time
+    # Only `Array` outputs of concretely typed inputs are filled from the parts; the types
+    # may only be known at run time. Arguments named like a function here would shadow it,
+    # so the objects themselves are spliced in.
     return :(
-        if $_builds_array($T)
+        if $_builds_array($T) && $_concrete_eltypes($(args...))
             let
                 $((:($name = $part) for (name, part) in zip(names, parts))...)
-                $eltype_name = Union{}
+                $eltype_name = $(Union{})
                 $((:($eltype_name = $_promote_tuple($eltype_name, $name)) for name in order)...)
-                $out = Vector{$eltype_name}(undef, $(sum(lengths)))
+                $out = $(Vector){$eltype_name}($undef, $(sum(lengths)))
                 $((:($_fill_tuple!($out, $offset, $name)) for (name, offset) in zip(names, cumsum(lengths) .- lengths))...)
                 $out
             end
@@ -568,6 +580,13 @@ function toexpr(p::SpawnFetch{ShardGroup}, st)
             $whole
         end
     )
+end
+
+# parts of an abstractly typed array are boxed, which costs more than one array literal
+_concrete_eltypes() = true
+_concrete_eltypes(x, xs...) = _concrete_eltypes(xs...)
+function _concrete_eltypes(x::AbstractArray, xs...)
+    return isconcretetype(eltype(x)) && _concrete_eltypes(xs...)
 end
 
 # whether `create_array` builds a plain `Array` for this type; it forwards wrappers to their parent
@@ -582,12 +601,12 @@ _builds_array(::Type{<:UpperTriangular{<:Any, P}}) where {P} = _builds_array(P)
 
 # `promote_type` folded over the element types of a tuple, unrolled so that it infers
 @generated function _promote_tuple(::Type{S}, elems::Tuple) where {S}
-    ex = :S
     types = fieldtypes(elems)
-    for T in (_PROMOTE_FROM_LEFT ? types : reverse(types))
-        ex = _PROMOTE_FROM_LEFT ? :(promote_type($ex, $T)) : :(promote_type($T, $ex))
+    # one assignment per element: nested calls this deep cannot be lowered
+    steps = map(_PROMOTE_FROM_LEFT ? types : reverse(types)) do T
+        _PROMOTE_FROM_LEFT ? :(P = promote_type(P, $T)) : :(P = promote_type($T, P))
     end
-    return ex
+    return Expr(:block, :(P = S), steps..., :P)
 end
 
 # unrolled so that tuples with mixed element types are stored without dynamic dispatch
