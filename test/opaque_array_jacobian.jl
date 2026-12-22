@@ -454,7 +454,7 @@ end
     I01 = Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))
     for ex in (
         ifelse(x > 0, 2Mp, 3Mp) * y, max(2Mp, 3Mp) * y, min(2Mp, 3Mp) * y,
-        y / ifelse(x > 0, 2Mp, 3Mp), (1 + ifelse(x > 0, 2Mp, 1)) * y, abs(2Mp) * y,
+        y / ifelse(x > 0, 2Mp, 3Mp), (1 + ifelse(x > 0, 2Mp, 1)) * y,
         sin(2Mp) * y, I01(Mp * x) * y,
     )
         @test_throws ArgumentError Symbolics.jacobian([ex], [y])
@@ -535,4 +535,74 @@ zero_scalar_partial(z) = [1, 2]
     end
     # the other row is not zero, and there is no chain rule for it
     @test is_derivative(unwrap(Symbolics.jacobian([zero_row(u)[2]], [u[1]])[1, 1]))
+end
+
+@testset "every elementary function defined on matrices keeps a value opaque" begin
+    for f in (cosh, sinh, tanh, asin, acos, atan, asinh, cos, exp, sqrt, inv)
+        @test_throws ArgumentError Symbolics.jacobian([f(2Mp) * y], [y])
+        @test_throws ArgumentError Symbolics.jacobian_sparsity([f(2Mp) * y], [y])
+    end
+end
+
+@register_array_symbolic pair_arr(a, b) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+pair_arr(a, b) = [a + b, 2a]
+
+@testset "repeated or nested arguments without partials keep the original differential" begin
+    for (a, b) in ((u[1], u[1]), (2u[1], 2u[1]), (u[1], sin(u[1])))
+        ex = pair_arr(a, b)[1]
+        @test isequal(Symbolics.jacobian([ex], [u[1]])[1, 1], Differential(u[1])(ex))
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(
+            Differential(u[1])(ex); throw_no_derivative = true
+        )
+    end
+end
+
+@testset "a limit with a zero derivative does not move in the operand guard" begin
+    fixed = Integral(t in Symbolics.DomainSets.ClosedInterval(0, constant_kernel(x)))
+    # the integral of the zero integrand is left unfolded, as for a scalar integrand
+    check_entry(fixed(Mp * t) + x, x, 1 + unwrap(fixed(0 * t)))
+    @test_throws ArgumentError Symbolics.jacobian([fixed(Mp * x * y)], [y])
+end
+
+@testset "the operand guard follows the selected element" begin
+    for ex in (Mp * zero_row(u)[1], Mp * [y, u[1]][1], Mp * zero_partial(u)[1])
+        @test all(iszero, Symbolics.jacobian([ex], collect(u)))
+        @test all(iszero, Symbolics.sparsejacobian([ex], collect(u)))
+    end
+    for ex in (Mp * zero_row(u)[2], Mp * [y, u[1]][2])
+        @test_throws ArgumentError Symbolics.jacobian([ex], collect(u))
+        @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], collect(u))
+    end
+end
+
+@testset "a zero partial of the differentiation variable itself" begin
+    ex = zero_scalar_partial(u[1])[1]
+    @test iszero(Symbolics.jacobian([ex], [u[1]])[1, 1])
+    @test iszero(Symbolics.derivative(ex, u[1]; throw_no_derivative = true))
+    @test iszero(Symbolics.jacobian([foo(ex)[1]], [u[1]]; throw_no_derivative = true)[1, 1])
+end
+
+@testset "a constant integral as an argument of an array call" begin
+    fixed = Integral(t in Symbolics.DomainSets.ClosedInterval(0, constant_kernel(x)))
+    for ex in (foo(fixed(t))[1], Mp * foo(fixed(t))[1])
+        @test iszero(Symbolics.derivative(ex, x; throw_no_derivative = true))
+        @test iszero(Symbolics.jacobian([ex], [x]; throw_no_derivative = true)[1, 1])
+    end
+end
+
+@testset "a zero row of a partial is not an operand dependence" begin
+    for ex in (Mp * foo(zero_row(u)[1])[1], Mp * zero_row(u[1:4])[1])
+        @test all(iszero, Symbolics.jacobian([ex], collect(u)))
+        @test all(iszero, Symbolics.sparsejacobian([ex], collect(u)))
+    end
+end
+
+@testset "a dynamic lookup into a dependent array still depends on it" begin
+    @variables w(t)[1:2] i::Int
+    ex = [Mp * w[i]]
+    @test_throws ArgumentError Symbolics.jacobian_sparsity(ex, [w[1]])
 end

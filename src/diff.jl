@@ -797,6 +797,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 # `arg` cannot be `D.x` since, that would have also early exited.
                 for (i, a) in enumerate(inner_args)
                     if isequal(a, D.x)
+                        _is_zero_partial_at(arr, i, arg) && continue
                         der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
                         if der === nothing
                             throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
@@ -820,7 +821,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                         err isa DerivativeNotDefinedError && _is_zero_partial_at(arr, i, arg) || rethrow()
                         continue
                     end
-                    t2 === nothing || !_iszero_derivative(t2) || continue
+                    t2 === nothing || !_vanishes(t2) || continue
                     _is_zero_partial_at(arr, i, arg) && continue
                     if t2 === nothing
                         # there is no chain rule through an array-valued argument
@@ -830,6 +831,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
                     if der === nothing
                         throw_no_derivative && !issym(operation(arr)) && throw(DerivativeNotDefinedError(arr, i))
+                        # `Differential(a)(arg)` also covers the other positions through which
+                        # `a` enters the call, so these cannot be chained one at a time
+                        _overlaps_other_argument(D.x, inner_args, i) && return D(arg)
                         push!(summed_args, Differential(a)(arg) * t2)
                     else
                         push!(summed_args, der[idx] * t2)
@@ -968,7 +972,24 @@ function _has_zero_tangent(D::Differential, a::SymbolicT; throw_no_derivative = 
             _is_literal_access(a) && _selects(a, x) && return false
     end
     return all(SU.stable_eachindex(a)) do i
-        _iszero_derivative(executediff(D, a[i]; throw_no_derivative))
+        _vanishes(executediff(D, a[i]; throw_no_derivative))
+    end
+end
+
+# Whether the derivative `t` is exactly zero. `executediff` of an integral whose integrand and
+# limits do not depend on the variable is an unfolded integral of zero.
+function _vanishes(t::SymbolicT)
+    _iszero_derivative(t) && return true
+    return iscall(t) && operation(t) isa Integral && _vanishes(arguments(t)[1])
+end
+
+# Whether the `i`th argument is repeated in, or nested with, another argument which depends
+# on `x`.
+function _overlaps_other_argument(x::SymbolicT, args, i::Int)
+    a = args[i]
+    return any(eachindex(args)) do j
+        j != i && occursin_info(x, args[j], false) &&
+            (_occurs_in(a, args[j]) || _occurs_in(args[j], a))
     end
 end
 
@@ -1261,6 +1282,15 @@ function _depends_pruned(ex::SymbolicT, scope::_DependencyScope, scopes)
                     any(a -> _depends_pruned(a, scope, scopes), elems)
             end
         end
+        if _is_indexed_literal(ex)
+            return any(a -> a isa SymbolicT && _depends_pruned(a, scope, scopes), _selected_literal(ex))
+        end
+        if _is_indexed_call(ex, scope.arrset)
+            arr = args[1]
+            return any(enumerate(arguments(arr))) do (k, a)
+                !_is_zero_partial_at(arr, k, ex) && _depends_pruned(a, scope, scopes)
+            end
+        end
         is_call = !(op in (+, -, *, /, ^, getindex))
         conditional = _is_conditional(op)
         for (k, a) in enumerate(args)
@@ -1274,11 +1304,42 @@ function _depends_pruned(ex::SymbolicT, scope::_DependencyScope, scopes)
     end
 end
 
+function _is_indexed_literal(ex::SymbolicT)
+    operation(ex) === getindex || return false
+    arr = arguments(ex)[1]
+    return iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+end
+
+_selected_literal(ex::SymbolicT) =
+    (slice = indexed_literal_slice(arguments(ex)[1], @view arguments(ex)[2:end])[1];
+     slice isa AbstractArray ? slice : (slice,))
+
+# Whether `ex` is an element of a registered call chained through its partials by
+# `executediff`. Dependent variables, and arrays with an element in `arrset`, are read as
+# themselves.
+function _is_indexed_call(ex::SymbolicT, arrset)
+    operation(ex) === getindex || return false
+    arr = arguments(ex)[1]
+    return iscall(arr) && !(arr in arrset) && !(operation(arr) isa SymbolicT) &&
+        !(operation(arr) in (+, -, *, /, ^, getindex)) &&
+        !_is_conditional(operation(arr)) && operation(arr) !== SymbolicUtils.array_literal
+end
+
 _is_opaque_array(a::SymbolicT) =
     symtype(a) <: AbstractArray && !SymbolicUtils.is_array_shape(shape(a))
 
-# Operations whose value is as opaque as that of their operands.
-const _OPAQUE_PRESERVING = (+, -, *, /, ^, max, min, abs, sqrt, exp, log, sin, cos, tan, tanh, inv)
+# Operations whose value is as opaque as that of their operands: the scalar arithmetic and
+# functions of SymbolicUtils which are also defined on matrices.
+const _OPAQUE_PRESERVING = let M = Matrix{Float64}
+    unary = (SU.monadic..., inv, adjoint, transpose, conj, real, imag, identity)
+    Set{Any}(
+        (
+            SU.basic_diadic...,
+            (f for f in unary if hasmethod(f, Tuple{M}))...,
+            (f for f in SU.diadic if hasmethod(f, Tuple{M, M}))...,
+        )
+    )
+end
 
 # Whether `a` is, or is built by scalar arithmetic, conditionals or integration from, an
 # array-typed symbol with a scalar shape. The scalar-typed `2Mp` carries `Mp`.
@@ -1307,15 +1368,17 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
         args = arguments(ex)
         op = operation(ex)
         if _is_interval_integral(op)
+            moving = false
             for a in _integral_limits(ex)
                 res = _depends_checking_array_symbols(a, scope, scopes, carry)
                 res isa Bool || return res
                 depends |= res
-                # `executediff` multiplies the integrand by the derivative of a moving limit
-                res && _carries_array_symbol(args[1], carry) && _depends_pruned(a, scope, scopes) &&
-                    return (args[1], ex)
+                # a limit whose derivative is zero does not move
+                moving |= res && _depends_pruned(a, scope, scopes)
             end
-            inner = _integral_scope(ex, scope, scopes, depends)
+            # `executediff` multiplies the integrand by the derivative of a moving limit
+            moving && _carries_array_symbol(args[1], carry) && return (args[1], ex)
+            inner = _integral_scope(ex, scope, scopes, moving)
             res = _depends_checking_array_symbols(args[1], inner, scopes, carry)
             return res isa Bool ? depends | res : res
         end
@@ -1331,9 +1394,23 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
                 return depends
             end
         end
-        is_call = !(op in (+, -, *, /, ^, getindex))
+        # `executediff` of an indexed literal reads only the selected elements
+        if _is_indexed_literal(ex)
+            for a in _selected_literal(ex)
+                a isa SymbolicT || continue
+                res = _depends_checking_array_symbols(a, scope, scopes, carry)
+                res isa Bool || return res
+                depends |= res
+            end
+            return depends
+        end
+        # The arguments of an indexed call are read here, so that their partials can be
+        # consulted for the selected element alone.
+        indexed_call = _is_indexed_call(ex, scope.arrset)
+        call = indexed_call ? args[1] : ex
+        is_call = indexed_call || !(op in (+, -, *, /, ^, getindex))
         conditional = _is_conditional(op)
-        for (k, a) in enumerate(args)
+        for (k, a) in enumerate(arguments(call))
             # `executediff` of a conditional ignores the condition
             conditional && k == 1 && continue
             a isa SymbolicT || continue
@@ -1343,7 +1420,7 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
             # An argument whose registered partial is zero contributes nothing to the
             # derivative (as in `executediff`), so a rejection inside it is dropped. The
             # partial is only consulted once a rejection happens.
-            elseif !(is_call && _is_zero_partial(ex, k))
+            elseif !(is_call && (indexed_call ? _is_zero_partial_at(call, k, ex) : _is_zero_partial(ex, k)))
                 return res
             end
         end
