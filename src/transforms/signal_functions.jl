@@ -17,7 +17,7 @@ const ExactReal = Union{Integer, Rational}
 
 Rectangular pulse: `1` for `|t| < 1/2`, `1/2` at `|t| = 1/2` and `0` otherwise.
 """
-rect(t::Real) = heaviside(one(t) / 2 - abs(t))
+rect(t::Real) = heaviside(-_rect_root(t))
 function rect(t::ExactReal)
     value = one(float(t))
     -0.5 < t < 0.5 && return value
@@ -31,15 +31,18 @@ Triangular pulse `max(1 - |t|, 0)`.
 """
 function tri(t::Real)
     # Subtract only inside the pulse: unsigned and `typemin` arguments would wrap.
-    return isnan(t) || -1 < t < 1 ? one(t) - abs(t) : zero(t)
+    isnan(t) || -1 < t < 1 || return zero(t)
+    return t < 0 ? one(t) + t : one(t) - t
 end
 
 # Root and side functions of the discontinuities. The `ExactReal` methods only need the
-# sign of the root, and subtract only where the result cannot wrap or overflow.
-_rect_root(t) = abs(t) - 1 // 2
+# sign of the root, and subtract only where the result cannot wrap or overflow. The generic
+# methods add or subtract the boundary first: `abs`, `-` or `^` alone would round a `BigFloat`
+# wider than the current precision onto it.
+_rect_root(t) = t < 0 ? -1 // 2 - t : t - 1 // 2
 _rect_root(t::ExactReal) = (t < -0.5 || t > 0.5) - (-0.5 < t < 0.5)
 # changes sign at each of the kinks -1, 0 and 1
-_tri_root(t) = t * (t^2 - 1)
+_tri_root(t) = (t - 1) * t * (t + 1)
 _tri_root(t::ExactReal) = (t > 1) - (t < -1) + (-1 < t < 0) - (0 < t < 1)
 _tri_left(t) = ifelse(t < 0, 0, 1 - t)
 _tri_left(t::ExactReal) = 0 <= t < 1 ? one(t) - t : zero(t)
@@ -153,7 +156,8 @@ dirac(t::Num, n::Integer) = Num(dirac(unwrap(t), n))
 @register_symbolic _dirac_at(t, a, n::Integer)
 
 @register_derivative heaviside(t) 1 dirac(t)
-@register_derivative rect(t) 1 _dirac_at(t, -1 // 2, 0) - _dirac_at(t, 1 // 2, 0)
+# not `1 // 2`: comparing a `BigFloat` with a rational rounds, with a `Float64` it is exact
+@register_derivative rect(t) 1 _dirac_at(t, -0.5, 0) - _dirac_at(t, 0.5, 0)
 @register_derivative tri(t) 1 dtri(t)
 @register_derivative dtri(t) 1 _dirac_at(t, -1, 0) - 2 * dirac(t) + _dirac_at(t, 1, 0)
 @register_derivative dirac(t) 1 dirac(t, 1)

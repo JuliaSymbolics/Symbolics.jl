@@ -138,6 +138,39 @@ end
     @test allocated(0.25, 1) == 0
 end
 
+@testset "BigFloats wider than the current precision next to the boundaries" begin
+    dt, dr, d2t = (build_function(ex, t; expression = Val{false}) for ex in (d(tri(t)), d(rect(t)), d(d(tri(t)))))
+    wide(x) = BigFloat(x; precision = 512)
+    for bits in (24, 256)
+        setprecision(BigFloat, bits) do
+            for b in (-0.5, 0.5), x in (prevfloat(wide(b)), nextfloat(wide(b)))
+                inside = -0.5 < x < 0.5
+                @test rect(x) == inside
+                @test (rootfunction(rect)(x) < 0) == inside
+                @test rootfunction(rect)(x) != 0
+                @test dr(x) == 0
+            end
+            for b in (-1, 0, 1), x in (prevfloat(wide(b)), nextfloat(wide(b)))
+                inside = -1 < x < 1
+                @test (tri(x) > 0) == inside
+                @test dt(x) == inside * (x < 0 ? 1 : -1)
+                @test heaviside(x) == (x > 0)
+                @test dirac(x) == d2t(x) == 0
+                root = rootfunction(tri)(x)
+                @test sign(root) == (x > 0 ? 1 : -1) * (inside ? -1 : 1)
+                side = root < 0 ? left_continuous_function(tri) : right_continuous_function(tri)
+                @test side(x) == tri(x)
+            end
+            for x in (wide(-0.5), wide(0.5))
+                @test rect(x) == 0.5
+                @test rootfunction(rect)(x) == 0
+                @test_throws DomainError dr(x)
+            end
+            @test_throws DomainError d2t(wide(1))
+        end
+    end
+end
+
 @testset "derivative of tri near its kinks" begin
     f = build_function(d(tri(t)), t; expression = Val{false})
     @test f.([-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]) == [0, 0.5, 1, 0, -1, -0.5, 0]
@@ -232,9 +265,9 @@ end
     @test isequal(d(heaviside(t)), dirac(t))
     @test isequal(d(heaviside(2t - a)), 2dirac(2t - a))
     δ = Symbolics._dirac_at  # `δ(t, a, n)` is `dirac(t - a, n)`
-    @test isequal(d(rect(t)), δ(t, -1 // 2, 0) - δ(t, 1 // 2, 0))
-    @test isequal(d(d(rect(t))), δ(t, -1 // 2, 1) - δ(t, 1 // 2, 1))
-    @test isequal(d(rect(a * t)), a * (δ(a * t, -1 // 2, 0) - δ(a * t, 1 // 2, 0)))
+    @test isequal(d(rect(t)), δ(t, -0.5, 0) - δ(t, 0.5, 0))
+    @test isequal(d(d(rect(t))), δ(t, -0.5, 1) - δ(t, 0.5, 1))
+    @test isequal(d(rect(a * t)), a * (δ(a * t, -0.5, 0) - δ(a * t, 0.5, 0)))
     @test isequal(d(tri(t)), Symbolics.dtri(t))
     @test isequal(d(d(tri(t))), δ(t, -1, 0) - 2dirac(t) + δ(t, 1, 0))
     for x in (-2.0, -1.5, -0.5, 0.25, 0.75, 1.5)
