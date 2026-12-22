@@ -34,7 +34,8 @@ makedocs(
         "Tutorials" => Any[
             "tutorials/auto_parallel.md",
             "tutorials/converting_to_C.md",
-            "tutorials/perturbation.md"
+            "tutorials/perturbation.md",
+            "tutorials/transfer_functions.md"
         ],
         "Manual" => Any[
             "Basics" => [
