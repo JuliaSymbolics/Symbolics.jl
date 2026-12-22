@@ -58,7 +58,7 @@ struct DerivativeGraph{T <: Integer}
     resolved_differentials::Dict{SymbolicT, SymbolicT}
     roots::Vector{SymbolicT} # root index -> root symbolic expression
     vars::Vector{SymbolicT} # variable index -> variable symbolic expression
-    varset::Set{SymbolicT} # for fast checking if an expression is a variable
+    varset::Set{SymbolicT}
     var_idx_to_postorder::Dict{Int, T}
     postorder_to_var_idx::Dict{T, T}
     root_idx_to_postorder::Dict{Int, T}
@@ -378,6 +378,9 @@ function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::I
     if operation(expr) isa Differential
         return _populate_differential!(dg, expr, root_idx)
     end
+    if operation(expr) isa LazyVectorOperator
+        return _populate_lazy_vector_op!(dg, expr, root_idx)
+    end
     if operation(expr) isa Integral || operation(expr) isa SymbolicUtils.Operator
         return _populate_operator_leaf!(dg, expr, root_idx)
     end
@@ -470,6 +473,23 @@ function _populate_differential!(dg::DerivativeGraph{T}, expr::SymbolicT, root_i
     end
 
     return post_idx
+end
+
+function _populate_lazy_vector_op!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::Integer) where {T}
+    is_var = expr in dg.varset
+    expanded = _resolve_dstar_primals(expr, nothing, dg.resolved_differentials, IdDict{SymbolicT, SymbolicT}())
+    if !isequal(expanded, expr)
+        expanded_post = _populate_dispatch(dg, expanded, root_idx)
+        if !isnothing(expanded_post)
+            is_var && return _populate_var_alias!(dg, expr, expanded_post, root_idx)
+            dg.definitions[expr] = expanded_post
+            return expanded_post
+        end
+        leaf_post = _new_node!(dg, expr)
+        is_var && _register_var!(dg, expr, leaf_post)
+        return leaf_post
+    end
+    return _populate_operator_leaf!(dg, expr, root_idx)
 end
 
 # `Operator` applications (`Integral`, user-defined `Operator`s): the
@@ -673,7 +693,7 @@ function get_dominators(dg::DerivativeGraph{T}, root::Integer) where {T}
         return a
     end
 
-    changed = true # keeps track of when changes stop happening
+    changed = true
     while changed
         changed = false
         for node in reverse(eachindex(dg))
@@ -755,7 +775,7 @@ function get_postdominators(dg::DerivativeGraph{T}, var::Integer) where {T}
         return a
     end
 
-    changed = true # keeps track of when changes stop happening
+    changed = true
     while changed
         changed = false
         for node in eachindex(dg)
@@ -1308,10 +1328,24 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
     return result
 end
 
+const _DStarSelect = Union{typeof(ifelse), typeof(ifelse_eager), typeof(ifelse_branching)}
+
 # A conditional edge encloses the guards and arithmetic below it on the path.
-struct _DStarBranch{F}
+struct _DStarBranch{F <: _DStarSelect}
     select::F
     is_then::Bool
+end
+
+const _DStarBranchOp = Union{
+    _DStarBranch{typeof(ifelse)},
+    _DStarBranch{typeof(ifelse_eager)},
+    _DStarBranch{typeof(ifelse_branching)},
+}
+
+function _dstar_select(select::_DStarSelect, condition::SymbolicT, then_branch::SymbolicT, else_branch::SymbolicT)::SymbolicT
+    select === ifelse && return ifelse(condition, then_branch, else_branch)
+    select === ifelse_eager && return ifelse_eager(condition, then_branch, else_branch)
+    return ifelse_branching(condition, then_branch, else_branch)
 end
 
 function _dstar_branch(op::_DStarBranch, condition::SymbolicT, branch::SymbolicT)
@@ -1324,16 +1358,26 @@ _is_dstar_branch(ex) = iscall(ex) && operation(ex) isa _DStarBranch
 function _dstar_branch_parts(ex)
     if _is_dstar_branch(ex)
         condition, branch = arguments(ex)
-        return (operation(ex), condition, branch)
+        return (operation(ex)::_DStarBranchOp, condition, branch)
     end
     return @match ex begin
         BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.MUL && length(dict) == 1 end => begin
             term, power = first(dict)
             power == 1 && _is_dstar_branch(term) || return nothing
             condition, branch = arguments(term)
-            return (operation(term), condition, coeff * branch)
+            return (operation(term)::_DStarBranchOp, condition, coeff * branch)
         end
         _ => nothing
+    end
+end
+
+function _dstar_reaches_unconditionally(ex::SymbolicT)::Bool
+    recursive_hasoperator(_DStarBranch, ex) || return !_iszero(ex)
+    return @match ex begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD end => begin
+            !_iszero(coeff) || any(_dstar_reaches_unconditionally, keys(dict))
+        end
+        _ => false
     end
 end
 
@@ -1342,19 +1386,24 @@ function _dstar_path_sum(terms)
     length(terms) == 1 && return only(terms)
     any(_is_dstar_branch, terms) || return SymbolicUtils.add_worker(VartypeT, terms)
 
-    unpaired = Dict{Tuple{Function, SymbolicT, Bool}, Int}()
+    unpaired = Dict{Tuple{_DStarSelect, SymbolicT, Bool}, Int}()
     merged = SymbolicT[]
     for term in terms
         if _is_dstar_branch(term)
-            op = operation(term)
+            op = operation(term)::_DStarBranchOp
             condition, branch = arguments(term)
-            # Both arms must reach the continuation without any further path guards.
-            if !recursive_hasoperator(_DStarBranch, branch)
+            # Both arms must unconditionally reach the continuation; fold any
+            # optional guarded addends inside an arm before embedding it in
+            # `select` so no raw `_DStarBranch` escapes inside a call node.
+            if _dstar_reaches_unconditionally(branch)
                 key = (op.select, condition, !op.is_then)
                 idx = pop!(unpaired, key, 0)
                 if idx != 0
                     other = arguments(merged[idx])[2]
-                    merged[idx] = op.is_then ? op.select(condition, branch, other) : op.select(condition, other, branch)
+                    branch_folded = recursive_hasoperator(_DStarBranch, branch) ? _fold_ifelse_guards(branch) : branch
+                    other_folded = recursive_hasoperator(_DStarBranch, other) ? _fold_ifelse_guards(other) : other
+                    then_arm, else_arm = op.is_then ? (branch_folded, other_folded) : (other_folded, branch_folded)
+                    merged[idx] = _dstar_select(op.select, condition, then_arm, else_arm)
                     continue
                 end
                 unpaired[(op.select, condition, op.is_then)] = length(merged) + 1
@@ -1514,16 +1563,36 @@ function _fold_ifelse_guards(ex)
     end
 end
 
+function _expand_dstar_child(op::Differential, child, expansions)
+    child isa SymbolicT && !SymbolicUtils.isconst(child) || return COMMON_ZERO
+    return _expand_dstar_differential(op(child), expansions)
+end
+
 function _expand_dstar_differential(expr, expansions)
     return get!(expansions, expr) do
         op = operation(expr)
         inner = only(arguments(expr))
         isequal(inner, op.x) && return executediff(op, inner)
-        resolved_inner = if recursive_hasoperator(Differential, inner)
+        if isinteger(op.order) && floor(Int, op.order) > 1
+            order = floor(Int, op.order)
+            step = Differential(op.x)
+            cur = inner
+            for k in 1:order
+                if SymbolicUtils.isconst(cur)
+                    return COMMON_ZERO
+                elseif iscall(cur) && operation(cur) isa Differential && isequal(operation(cur).x, op.x)
+                    return Differential(op.x, operation(cur).order + (order - k + 1))(only(arguments(cur)))
+                end
+                cur = _expand_dstar_differential(step(cur), expansions)
+            end
+            return cur
+        end
+        resolved_inner = if hasderiv(inner)
             _resolve_dstar_primals(inner, op.x, expansions, IdDict{SymbolicT, SymbolicT}())
         else
             inner
         end
+        fallback = resolved_inner === inner ? expr : op(resolved_inner)
         if iscall(resolved_inner) && operation(resolved_inner) isa BasicSymbolic
             args = arguments(resolved_inner)
             # A formal partial binds the argument, even if it can be expanded.
@@ -1531,19 +1600,49 @@ function _expand_dstar_differential(expr, expansions)
             # inside the argument (e.g. a power in a guard) stays expanded in
             # the residual the same way it does elsewhere.
             if any(i -> isequal(args[i], op.x) && isnothing(derivative_idx(resolved_inner, i)), eachindex(args))
-                return resolved_inner === inner ? expr : op(resolved_inner)
+                return fallback
             end
         end
         inner = resolved_inner
-        @match inner begin
-            BSImpl.AddMul() || BSImpl.Div() => return executediff(op, inner)
-            _ => nothing
+        if isinteger(op.order) && floor(Int, op.order) == 1
+            @match inner begin
+                BSImpl.AddMul(; variant) => begin
+                    if variant == SymbolicUtils.AddMulVariant.ADD
+                        summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                        for iarg in arguments(inner)
+                            t2 = _expand_dstar_child(op, iarg, expansions)
+                            _iszero_derivative(t2) && continue
+                            push!(summed_args, t2)
+                        end
+                        return SymbolicUtils.add_worker(VartypeT, summed_args)
+                    else
+                        inner_args = collect(SymbolicT, arguments(inner))
+                        summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                        for (i, iarg) in enumerate(inner_args)
+                            t2 = _expand_dstar_child(op, iarg, expansions)
+                            _iszero_derivative(t2) && continue
+                            inner_args[i] = t2
+                            push!(summed_args, SymbolicUtils.mul_worker(VartypeT, inner_args))
+                            inner_args[i] = iarg
+                        end
+                        return SymbolicUtils.add_worker(VartypeT, summed_args)
+                    end
+                end
+                BSImpl.Div(; num, den) => begin
+                    dnum = _expand_dstar_child(op, num, expansions)
+                    dden = _expand_dstar_child(op, den, expansions)
+                    _iszero_derivative(dnum) && _iszero_derivative(dden) && return COMMON_ZERO
+                    _iszero_derivative(dden) && return dnum / den
+                    return dnum / den - num * dden / den^2
+                end
+                _ => nothing
+            end
         end
         try
             return executediff(op, inner; throw_no_derivative = true)
         catch err
             err isa DerivativeNotDefinedError || rethrow()
-            return expr
+            return fallback
         end
     end
 end
@@ -1557,6 +1656,16 @@ function _resolve_dstar_primals(expr::SymbolicT, target, expansions, resolved)::
             isequal(expanded, expr) && return expr
             resolved[expr] = expr
             return _resolve_dstar_primals(expanded, target, expansions, resolved)
+        end
+        if op isa LazyVectorOperator
+            resolved[expr] = expr
+            arg = _resolve_dstar_primals(only(arguments(expr)), target, expansions, resolved)
+            res = _expanded_der_op(op)(arg)
+            return if res isa AbstractVector
+                SConst(SymbolicT[_resolve_dstar_primals(r, target, expansions, resolved) for r in res])
+            else
+                _resolve_dstar_primals(res, target, expansions, resolved)
+            end
         end
 
         args = arguments(expr)
@@ -1638,7 +1747,7 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
         for root in eachindex(unique_roots)
             r = evaluate_path(dg, root, var, cache)
             r = has_ifelse ? _fold_ifelse_guards(r) : r
-            if recursive_hasoperator(Differential, r)
+            if hasderiv(r)
                 r = _resolve_dstar_primals(r, target, dg.resolved_differentials, resolved)
             end
             result[root, var] = r

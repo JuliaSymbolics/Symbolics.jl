@@ -480,17 +480,45 @@ domainlog(t) = t > 0 ? log(t) : throw(DomainError(t))
 end
 
 @testset "shared conditional continuations" begin
-    @variables x z
+    @variables x z w
     count_conditionals(ex) = ex isa Expr ? (ex.head === :if) + sum(count_conditionals, ex.args; init = 0) : 0
-    for n in (5, 10)
+    count_eager_calls(ex) = ex isa Expr ? (ex.head === :call && ex.args[1] === Symbolics.ifelse_eager) + sum(count_eager_calls, ex.args; init = 0) : 0
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        for n in (5, 10)
+            root = foldl(1:n; init = x) do continuation, i
+                op(z > i, 2continuation, 3continuation)
+            end
+            for sensitivity in (dstar_derivative(root, x), only(dstar_jacobian([root], [x])))
+                u = Symbolics.unwrap(sensitivity)
+                @test operation(u) === (*)
+                @test length(arguments(u)) == n
+                @test all(a -> operation(a) === op, arguments(u))
+                code = build_function(sensitivity, z; expression = Val{true})
+                if op === Symbolics.ifelse_eager
+                    @test count_conditionals(code) == 0
+                    @test count_eager_calls(code) == n
+                else
+                    @test count_conditionals(code) == n
+                end
+                slope = build_function(sensitivity, z; expression = Val{false})
+                @test slope.(1:(n + 1)) == [2^k * 3^(n - k) for k in 0:n]
+            end
+        end
+    end
+
+    b = Symbolics.ifelse_branching
+    for n in (4, 6, 8)
         root = foldl(1:n; init = x) do continuation, i
-            Symbolics.ifelse_branching(z > i, 2continuation, 3continuation)
+            b(z > i, 2continuation + b(w > i, 4continuation, 0), 3continuation)
         end
         for sensitivity in (dstar_derivative(root, x), only(dstar_jacobian([root], [x])))
-            code = build_function(sensitivity, z; expression = Val{true})
-            @test count_conditionals(code) == n
-            slope = build_function(sensitivity, z; expression = Val{false})
-            @test slope.(1:(n + 1)) == [2^k * 3^(n - k) for k in 0:n]
+            code = build_function(sensitivity, z, w; expression = Val{true})
+            @test count_conditionals(code) <= 2n
+            slope = build_function(sensitivity, z, w; expression = Val{false})
+            for zv in (0.0, 2.5, n + 1.0), wv in (0.0, 2.5, n + 1.0)
+                expected = prod(zv > i ? (wv > i ? 6 : 2) : 3 for i in 1:n)
+                @test slope(zv, wv) == expected
+            end
         end
     end
 end
@@ -608,10 +636,41 @@ end
             @test actual == repeat(expected, length(roots), 1)
         end
     end
+
+    # Mutating returned matrices or caller input vectors must not alias caches or duplicates
+    s = (x + y)^2
+    roots = [s, s * y, s, x]
+    vars = [x, y, x]
+    eval_at_23(M) = value.(substitute.(M, (Dict(x => 2, y => 3),); fold = Val(true)))
+    J = dstar_jacobian(roots, vars)
+    J_vals = eval_at_23(J)
+    @test J_vals[1, 1] == 10
+    @test J_vals[3, 1] == 10
+    @test J_vals[1, 3] == 10
+    @test J_vals[3, 3] == 10
+    J_snapshot = copy(J)
+    J[1, 1] = Num(999)
+    @test isequal(J[3, 1], J_snapshot[3, 1])
+    @test isequal(J[1, 3], J_snapshot[1, 3])
+    @test isequal(J[3, 3], J_snapshot[3, 3])
+
+    reverse!(roots)
+    vars[1] = y
+    for simp in (false, true)
+        J_reused = dstar_jacobian(roots, vars; simplify = simp)
+        J_fresh = dstar_jacobian([x, s, s * y, s], [y, y, x]; simplify = simp)
+        @test eval_at_23(J_reused) == eval_at_23(J_fresh)
+    end
+    @test isequal(J[3, 1], J_snapshot[3, 1])
+    @test isequal(J[1, 3], J_snapshot[1, 3])
+    @test isequal(J[3, 3], J_snapshot[3, 3])
 end
 
 cubic(t) = t^3
 @register_symbolic cubic(t)
+reg_cubic(t) = t^3
+@register_symbolic reg_cubic(t)
+@register_derivative reg_cubic(t) 1 3t^2
 
 @testset "Differentials in conditional guards" begin
     @variables x y f(..)
@@ -655,6 +714,63 @@ cubic(t) = t^3
             f_y = build_function(sensitivity, x, p; expression = Val{false})
             @test map(args -> f_y(args...), ((3, 27), (-1, 3), (-0.25, 0.1875))) == expected
         end
+    end
+
+    # Linearity for a supplied differential of a composed opaque call
+    for (q, pval) in ((2x, 24.0), (x^2, -6.0), (x, 3.0))
+        pq = D(cubic(q))
+        eq = D(x + cubic(q)) - pq
+        for simp in (false, true)
+            for (root, expected) in ((y * eq, 1), (Symbolics.ifelse_branching(eq > 2, y, 2y), 2))
+                for sensitivity in (
+                        dstar_derivative(root, y; simplify = simp),
+                        only(dstar_jacobian([root], [y]; simplify = simp)),
+                        dstar_jacobian([root, eq], [y]; simplify = simp)[1, 1],
+                        dstar_jacobian([eq, root], [y]; simplify = simp)[2, 1],
+                    )
+                    fn = build_function(sensitivity, x, pq; expression = Val{false})
+                    @test fn(-1.0, pval) == expected
+                end
+            end
+        end
+    end
+
+    # Control: registered derivative for composed call
+    pr = D(reg_cubic(2x))
+    er = D(x + reg_cubic(2x)) - pr
+    @test build_function(dstar_derivative(y * er, y), x; expression = Val{false})(-1.0) == 1
+    @test build_function(dstar_derivative(Symbolics.ifelse_branching(er > 2, y, 2y), y), x; expression = Val{false})(-1.0) == 2
+end
+
+@testset "nested lazy vector operators" begin
+    @variables x z
+    for a in (Laplacian([x])(x^3), Divergence([x])([3x^2]), Laplacian{true}([x])(x^3), 6x)
+        q = Differential(x)(x * a)
+        for sensitivity in (
+                dstar_derivative(z * q, z),
+                only(dstar_jacobian([z * q], [z])),
+                dstar_jacobian([z * q, q], [z])[1, 1],
+                dstar_jacobian([q, z * q], [z])[2, 1],
+                dstar_jacobian([z * q, a], [z])[1, 1],
+                dstar_jacobian([a, z * q], [z])[2, 1],
+            )
+            @test isequal(sensitivity, 12x)
+        end
+        r = Symbolics.ifelse_branching(q > 0, z, 2z)
+        for sensitivity in (
+                dstar_derivative(r, z),
+                only(dstar_jacobian([r], [z])),
+                dstar_jacobian([r, q], [z])[1, 1],
+                dstar_jacobian([q, r], [z])[2, 1],
+                dstar_jacobian([r, a], [z])[1, 1],
+                dstar_jacobian([a, r], [z])[2, 1],
+            )
+            @test build_function(sensitivity, x; expression = Val{false}).((-1.0, 1.0)) == (2, 1)
+        end
+    end
+    for a in (Laplacian([x])(x^3), Divergence([x])([3x^2]))
+        @test isequal(dstar_derivative(z * a, a), z)
+        @test isequal(dstar_derivative(a, a), Num(1))
     end
 end
 
