@@ -403,6 +403,11 @@ end
         @test setprecision(() -> f(y * im), BigFloat, 64) == f(y * im)
     end
     @test isequal(d(d(sinc(t))), Symbolics.dsinc(t, 2))
+    # the smaller component does not underflow
+    small(z) = setprecision(() -> Float64(imag(cospi(big(z)) / big(z) - sinpi(big(z)) / (big(π) * big(z)^2))), BigFloat, 2048)
+    for z in (1.0e200 + 100im, 1.0e200 + 200im, 1.0e200 + 290im, 1.0e200 + 300im)
+        @test imag(f(z)) ≈ small(z) rtol = 1.0e-12
+    end
 end
 
 @testset "first derivative of sinc on both sides of its switches" begin

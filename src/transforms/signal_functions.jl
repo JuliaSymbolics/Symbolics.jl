@@ -121,14 +121,23 @@ function dsinc(x::Number, n::Integer)
         return πy^partial * (mean / (n + 1)) * r * r * h * h * h * h
     end
     # differentiate `π * y * sinc(y) = sinpi(y)` repeatedly, with `π^(k - 1)` factored out of
-    # the `k`-th derivative and `scale` put back in, so that small terms do not underflow
-    scale = πy^(partial - 1)
+    # the `k`-th derivative and `scale` put back in, with as many `h` as fit, so that small
+    # terms do not underflow
+    scale, left = πy^(partial - 1), y isa Real ? 0 : 4
+    while left > 0 && isfinite(8 * scale * h)
+        scale *= h
+        left -= 1
+    end
     s, c = scale * s, scale * c
     value, invπ = s / y, inv(πy)
     for k in 1:n
         value = ((c, -s, -c, s)[mod1(k, 4)] - k * value * invπ) / y
     end
-    return value * r * r * h * h * h * h
+    value = value * r * r
+    for _ in 1:left
+        value *= h
+    end
+    return value
 end
 
 # Kummer's `M(1, n + 2, -z) = Σ (-z)^k / ((n + 2) ⋯ (n + k + 1))`, whose terms shrink from
