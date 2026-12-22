@@ -326,6 +326,11 @@ for (A, B) in ((Dual, Dual), (Dual, Real), (Real, Dual), (Dual, Num), (Num, Dual
     end
 end
 
+# `iszero` on partials and duals holding a `Num` returns a symbolic condition, not a `Bool`
+provably_zero(x) = iszero(x)
+provably_zero(x::ForwardDiff.Partials) = all(provably_zero, x.values)
+provably_zero(x::Dual) = provably_zero(value(x)) && provably_zero(partials(x))
+
 # The comb differentiated `i` times by `t` and `j` times by `T`, as an unevaluated term.
 function comb_derivative(t, T, i, j)
     if !(t isa Dual || T isa Dual)
@@ -350,10 +355,10 @@ function comb_derivative(t, T, i, j)
     end
     vt, vT = t isa Dual{tag} ? value(t) : t, T isa Dual{tag} ? value(T) : T
     slope = zero(partials(t isa Dual{tag} ? t : T))
-    if t isa Dual{tag} && !iszero(partials(t))
+    if t isa Dual{tag} && !provably_zero(partials(t))
         slope += comb_derivative(vt, vT, i + 1, j) * partials(t)
     end
-    if T isa Dual{tag} && !iszero(partials(T))
+    if T isa Dual{tag} && !provably_zero(partials(T))
         slope += comb_derivative(vt, vT, i, j + 1) * partials(T)
     end
     return Dual{tag}(comb_derivative(vt, vT, i, j), slope)

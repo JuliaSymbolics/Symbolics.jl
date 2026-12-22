@@ -245,6 +245,18 @@ end
     @test isequal(fd(u -> diraccomb(a, u), T), DT(diraccomb(a, T)))
     @test isequal(fd(u -> fd(v -> diraccomb(v, 1), u), a), Da(Da(diraccomb(a, 1))))
     @test isequal(fd(u -> fd(v -> diraccomb(u, v), T), a), DT(Da(diraccomb(a, T))))
+    # a symbolic partial is not provably zero: it stays as the chain rule factor
+    x, b = a^2, T
+    Dx = Differential(x)
+    @test same(fd(u -> diraccomb(u^2, 1), a), 2a * Dx(diraccomb(x, 1)))
+    @test same(fd(u -> diraccomb(1, u^2), a), 2a * Dx(diraccomb(1, x)))
+    @test same(fd(u -> diraccomb(u^2, b), a), 2a * Dx(diraccomb(x, b)))
+    @test same(
+        fd(u -> fd(v -> diraccomb(v^2, 1), u), a),
+        2 * Dx(diraccomb(x, 1)) + 4a^2 * Differential(x, 2)(diraccomb(x, 1)),
+    )
+    @test_throws ArgumentError fd(u -> diraccomb(u^2, a), a)
+    @test same(fd(u -> diraccomb(a * u, 1), b), a * Differential(a * b)(diraccomb(a * b, 1)))
     # no term represents these partial derivatives, so they must not come out as zero
     for k in (1, 2)
         @test_throws ArgumentError fd(u -> diraccomb(k * u, 2 - k * u), a)
