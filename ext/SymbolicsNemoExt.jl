@@ -25,15 +25,15 @@ function nemo_crude_evaluate(poly::Nemo.MPolyRingElem, varmap)
         end
         new_poly += new_term
     end
-    new_poly
+    return new_poly
 end
 
 function nemo_crude_evaluate(poly::Nemo.FracElem, varmap)
-    nemo_crude_evaluate(numerator(poly), varmap) // nemo_crude_evaluate(denominator(poly), varmap)
+    return nemo_crude_evaluate(numerator(poly), varmap) // nemo_crude_evaluate(denominator(poly), varmap)
 end
 
 function nemo_crude_evaluate(poly::Nemo.ZZRingElem, varmap)
-    Rational(poly)
+    return Rational(poly)
 end
 
 # factor(x^2*y + b*x*y - a*x - a*b)  ->  (x*y - a)*(x + b)
@@ -49,7 +49,7 @@ function Symbolics.factor_use_nemo(poly::Num)
     nemo_poly = mp_poly(poly_vars => nemo_vars)
     nemo_fac = Nemo.factor(nemo_poly)
     nemo_unit = Nemo.unit(nemo_fac)
-    nemo_factors = collect(keys(nemo_fac.fac)) 
+    nemo_factors = collect(keys(nemo_fac.fac))
     sym_unit = Rational(Nemo.coeff(nemo_unit, 1))
     nemo_to_sym = Dict(nemo_vars .=> vars)
     sym_factors = map(f -> Symbolics.wrap(nemo_crude_evaluate(f, nemo_to_sym)), nemo_factors)

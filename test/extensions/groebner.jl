@@ -8,7 +8,7 @@ using Test
 syms = [
     [1], [1, BigInt(2)], [x], [x^2 + 2], [x + (5 // 8)y],
     [1 - x * y * z], [(x + y + z)^5], [0, BigInt(0)y^2, Rational(1)z^3],
-    [x, sin((44 // 31)y) * z]
+    [x, sin((44 // 31)y) * z],
 ]
 for sym in syms
     polynoms, poly_to_bs = Symbolics.symbol_to_poly(sym)
@@ -41,20 +41,20 @@ system = [
     x1 * x2 + x1 * x3 + x1 * x4 + x1 * x5 + x2 * x3 + x2 * x4 + x2 * x5 + x3 * x4 + x3 * x5 + x4 * x5,
     x1 * x2 * x3 + x1 * x2 * x4 + x1 * x2 * x5 + x1 * x3 * x4 + x1 * x3 * x5 + x1 * x4 * x5 + x2 * x3 * x4 + x2 * x3 * x5 + x2 * x4 * x5 + x3 * x4 * x5,
     x1 * x2 * x3 * x4 + x1 * x2 * x3 * x5 + x1 * x2 * x4 * x5 + x1 * x3 * x4 * x5 + x2 * x3 * x4 * x5,
-    x1 * x2 * x3 * x4 * x5 - 1
+    x1 * x2 * x3 * x4 * x5 - 1,
 ]
 truebasis = [
     x1 + x2 + x3 + x4 + x5,
     x2^2 + x2 * x3 + x2 * x4 + x2 * x5 + x3^2 + x3 * x4 + x3 * x5 + x4^2 + x4 * x5 + x5^2,
     x3^3 + x3 * (x4^2) + x3 * (x5^2) + x4^3 + x4 * (x3^2) + x5 * (x4^2) + x4 * (x5^2) + x5^3 + x5 * (x3^2) + x3 * x4 * x5,
     x4^4 + x4 * (x5^3) + x5^4 + x5 * (x4^3) + (x4^2) * (x5^2),
-    x5^5 - 1
+    x5^5 - 1,
 ]
 basis = expand.(groebner_basis(system))
 @test isequal(basis, truebasis)
 @test Symbolics.is_groebner_basis(basis)
 
-basis = expand.(groebner_basis(system, linalg=:deterministic))
+basis = expand.(groebner_basis(system, linalg = :deterministic))
 @test isequal(basis, truebasis)
 @test Symbolics.is_groebner_basis(basis)
 
@@ -63,13 +63,13 @@ system = [
     x1 + x2 + x3 + x4,
     x1 * x2 + x1 * x3 + x1 * x4 + x2 * x3 + x2 * x4 + x3 * x4,
     x1 * x2 * x3 + x1 * x2 * x4 + x1 * x3 * x4 + x2 * x3 * x4,
-    x1 * x2 * x3 * x4 + N
+    x1 * x2 * x3 * x4 + N,
 ]
 truebasis = [
     x1 + x2 + x3 + x4,
     x2^2 + x2 * x3 + x3^2 + x2 * x4 + x3 * x4 + x4^2,
     x3^3 + x3^2 * x4 + x3 * x4^2 + x4^3,
-    x4^4 - N
+    x4^4 - N,
 ]
 basis = expand.(groebner_basis(system))
 @test isequal(expand.(basis), truebasis)
@@ -78,10 +78,10 @@ basis = expand.(groebner_basis(system))
 # issues/1323
 @variables t S(t) R(t)
 sys = [-12 + 5S, 2 + 5R]
-@test isequal(expand.(groebner_basis(sys, ordering=Lex(S, R))), [2//5 + R, -12//5 + S])
-sys = [S^2 + 2*R^2 - 1, S*R - 1]
-res = [(1//2) - (1//2)*(R^2) + R^4, S - R + (2//1)*(R^3)]
-@test isequal(expand.(groebner_basis(sys, ordering=Lex(S, R))), res)
+@test isequal(expand.(groebner_basis(sys, ordering = Lex(S, R))), [2 // 5 + R, -12 // 5 + S])
+sys = [S^2 + 2 * R^2 - 1, S * R - 1]
+res = [(1 // 2) - (1 // 2) * (R^2) + R^4, S - R + (2 // 1) * (R^3)]
+@test isequal(expand.(groebner_basis(sys, ordering = Lex(S, R))), res)
 
 # Groebner does not yet work with constant ideals
 @test_broken groebner_basis([1])

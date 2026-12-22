@@ -33,7 +33,9 @@ using Symbolics
         @test workspace.set === next_workspace.set
         @test workspace !== next_workspace
         @test workspace.params !== next_workspace.params
-        @test isequal(laplace(t, f, t, F, s; rules = workspace, trig_reduce = mode), 1 /
-                                                                                     s^2)
+        @test isequal(
+            laplace(t, f, t, F, s; rules = workspace, trig_reduce = mode), 1 /
+                s^2
+        )
     end
 end
