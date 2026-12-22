@@ -221,8 +221,7 @@ end
 # The derivative order is a literal integer, so only `t` may be symbolic. Written out because
 # `@register_symbolic` would build the term without checking the order.
 function dirac(t::SymbolicT, n::Integer)
-    args = SymbolicUtils.ArgsT{VartypeT}((t, Const{VartypeT}(_check_order(n))))
-    return Term{VartypeT}(dirac, args; type = Real, shape = SymbolicUtils.ShapeVecT())
+    return term(dirac, t, _check_order(n); type = Real)
 end
 dirac(t::Num, n::Integer) = Num(dirac(unwrap(t), n))
 @register_symbolic diraccomb(t, T)
