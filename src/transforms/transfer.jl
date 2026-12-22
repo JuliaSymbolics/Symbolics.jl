@@ -64,33 +64,35 @@ function transfer_function(
     Cm = C isa AbstractVector ? permutedims(collect(C)) : collect(C)
     Dm = D isa Real ? fill(D, 1, 1) : collect(D)
     ny, nu = size(Cm, 1), size(Bm, 2)
-    size(A, 2) == nx || throw(DimensionMismatch("`A` must be square, got size $(size(A))"))
+    size(A, 2) == nx || throw(DimensionMismatch(lazy"`A` must be square, got size $(size(A))"))
     size(B, 1) == nx ||
-        throw(DimensionMismatch("`B` must have $nx rows, got size $(size(B))"))
+        throw(DimensionMismatch(lazy"`B` must have $nx rows, got size $(size(B))"))
     size(Cm, 2) == nx ||
-        throw(DimensionMismatch("`C` must have $nx columns, got size $(size(C))"))
+        throw(DimensionMismatch(lazy"`C` must have $nx columns, got size $(size(C))"))
     size(Dm) == (ny, nu) ||
-        throw(DimensionMismatch("`D` must have size $((ny, nu)), got $(size(D))"))
+        throw(DimensionMismatch(lazy"`D` must have size $((ny, nu)), got $(size(D))"))
 
     # All arithmetic is done on polynomials with `BigInt`-based coefficients, because
     # `expand` computes in machine integers, which wrap around silently.
     atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
-    fraction(x) = _fraction!(atoms, unwrap(x))
+    fraction(x) = _fraction!(atoms, unwrap(convert(Num, x)))
 
     # Row `i` of `[A B[:, j]]` and of `[C[i, :] D[i, j]]` is multiplied by its common denominator,
     # not that of the other columns, which would add poles to `G[i, j]` that cancel only
     # symbolically. Then `M = s*diagm(E) - A` and
     # `G[i, j] = det([M B[:, j]; -C[i, :]' D[i, j]]) / (F det(M))`.
-    # converted before concatenation, which would promote rationals to floats
     _check_variable(s)
     sp, o = first(fraction(s)), _expand(_Factors())
-    function denominator_matrix(Bcols)
-        E, AB = _clear_denominators(fraction, Matrix{Num}([Num.(collect(A)) Num.(Bcols)]))
+    # lowered once for all columns, and before any concatenation, which would promote
+    # rationals to floats
+    Af, Bf, Cf, Df = map(X -> map(fraction, X), (collect(A), Bm, Cm, Dm))
+    function denominator_matrix(cols)
+        E, AB = _clear_denominators([Af Bf[:, cols]])
         M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
         return M, AB, _determinant(M, o)
     end
-    iszero(denominator_matrix(Num.(Bm[:, 1:0]))[3]) &&
-        throw(ArgumentError("`sI - A` is singular for every `$s`"))
+    iszero(denominator_matrix(1:0)[3]) &&
+        throw(ArgumentError(lazy"`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
         SymbolicUtils.from_poly(
             atoms,
@@ -102,16 +104,16 @@ function transfer_function(
     )
     G = Matrix{Num}(undef, ny, nu)
     for j in 1:nu
-        M, AB, detM = denominator_matrix(Num.(Bm[:, j:j]))
+        M, AB, detM = denominator_matrix(j:j)
         for i in 1:ny
-            F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm[i:i, :]) Num(Dm[i, j])]))
+            F, CD = _clear_denominators([Cf[i:i, :] Df[i:i, j:j]])
             bordered = DP.Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
             num = _determinant(bordered, o)
             den = F[1] * detM
             # `/` divides the coefficients of a monomial denominator and of the numerator in the
             # arithmetic of their types, which could overflow `Int` after narrowing
             lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
-            G[i, j] = iszero(num) ? Num(0) : narrow(num * lead) / narrow(den * lead)
+            G[i, j] = iszero(num) ? zero(Num) : narrow(num * lead) / narrow(den * lead)
         end
     end
     return simplify ? map(simplify_fractions, G) : G
@@ -127,8 +129,33 @@ function _is_variable(x::SymbolicT)
 end
 
 function _check_variable(s::Num)
-    return _is_variable(unwrap(s)) || throw(ArgumentError("`s` must be a variable, got `$s`"))
+    return _is_variable(unwrap(s)) || throw(ArgumentError(lazy"`s` must be a variable, got `$s`"))
 end
+
+# `x` exactly. Neither conversion depends on the ambient precision of `BigFloat`.
+_rational(x::Real) = Rational{BigInt}(x)
+function _rational(x::BigFloat)
+    # `x == m * 2^e / sign`
+    m, e, sign = Base.decompose(x)
+    return (big(m) * sign << max(e, 0)) // (big(1) << max(-e, 0))
+end
+
+# `q` rounded to the nearest `Float64`, ties to even
+function _float64(q::Rational{BigInt})
+    n, d = abs(numerator(q)), denominator(q)
+    iszero(n) && return 0.0
+    iszero(d) && return copysign(Inf, sign(numerator(q)))
+    scaled(e) = (n << max(-e, 0), d << max(e, 0))
+    # `2^e` is the spacing of the `Float64` values next to `q`
+    e = ndigits(n; base = 2) - ndigits(d; base = 2) - 53
+    num, den = scaled(e)
+    num >= den << 53 && (e += 1)
+    e = max(e, -1074)
+    x = ldexp(Float64(div(scaled(e)..., RoundNearest)), e)
+    return numerator(q) < 0 ? -x : x
+end
+
+_complexf64(z::Complex{Rational{BigInt}}) = ComplexF64(_float64(real(z)), _float64(imag(z)))
 
 # The factors of a denominator, as `polynomial => multiplicity`
 const _Factors = Dict{DP.Polynomial, Int}
@@ -139,9 +166,9 @@ function _fraction!(atoms, x::SymbolicT)
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
         v isa Union{AbstractFloat, Rational} && !isfinite(v) &&
-            throw(ArgumentError("the constant $v is not finite"))
+            throw(ArgumentError(lazy"the constant $v is not finite"))
         c = v isa Integer ? BigInt(v) :
-            v isa Union{Rational, AbstractFloat} ? Rational{BigInt}(v) : nothing
+            v isa Union{Rational, AbstractFloat} ? _rational(v) : nothing
         c === nothing || return MP.polynomial(c * one(SymbolicUtils.PolyVarT)), _Factors()
     elseif iscall(x)
         op, args = operation(x), arguments(x)
@@ -164,8 +191,14 @@ end
 
 # If `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that is
 # if `_fraction!` gives a fraction of polynomials in `s`, bounds on the degrees of its
-# numerator and denominator as `(num, den)`, without computing it; otherwise `nothing`
-function _degrees(x::SymbolicT, s::SymbolicT)
+# numerator and denominator as `(num, den)`, without computing it; otherwise `nothing`.
+# Subexpressions can be shared, so each is visited once.
+const _Degrees = Union{Nothing, NTuple{2, BigInt}}
+function _degrees(x::SymbolicT, s::SymbolicT, cache = IdDict{SymbolicT, _Degrees}())::_Degrees
+    return get!(() -> _node_degrees(x, s, cache), cache, x)
+end
+
+function _node_degrees(x::SymbolicT, s::SymbolicT, cache)
     isequal(x, s) && return (big(1), big(0))
     SymbolicUtils.isconst(x) &&
         return unwrap_const(x) isa Union{Integer, Rational, AbstractFloat} ? (big(0), big(0)) :
@@ -176,17 +209,18 @@ function _degrees(x::SymbolicT, s::SymbolicT)
         # not converted to `Int`: `exact = false` also takes exponents too large for it
         n = unwrap_const(args[2])
         _is_integer(n) || return nothing
-        base = _degrees(args[1], s)
+        base = _degrees(args[1], s, cache)
         base === nothing && return nothing
         return n >= 0 ? BigInt(n) .* base : -BigInt(n) .* reverse(base)
     end
     op === (+) || op === (*) || op === (/) || return nothing
-    terms = map(a -> _degrees(a, s), args)
+    terms = map(a -> _degrees(a, s, cache), args)
     any(isnothing, terms) && return nothing
     op === (/) && return terms[1] .+ reverse(terms[2])
     den = sum(last, terms)
-    # the terms of a sum are brought to a common denominator
-    return (op === (+) ? maximum(first, terms) + den : sum(first, terms)), den
+    op === (*) && return sum(first, terms), den
+    # each numerator of a sum is multiplied by the denominators of the other terms
+    return den + maximum(((n, d),) -> n - d, terms), den
 end
 
 # Entries whose degree in `s` can exceed this are not evaluated exactly: expanding and
@@ -215,7 +249,7 @@ end
 
 function _denominator_fraction!(atoms, x)
     num, den = _fraction!(atoms, x)
-    iszero(num) && throw(ArgumentError("the denominator `$x` is identically zero"))
+    iszero(num) && throw(ArgumentError(lazy"the denominator `$x` is identically zero"))
     return num, den
 end
 
@@ -226,7 +260,7 @@ function _integer_exponent(x)
     n = unwrap_const(x)
     _is_integer(n) || return nothing
     -typemax(Int) <= n <= typemax(Int) ||
-        throw(ArgumentError("the exponent `$n` exceeds the polynomial exponent range"))
+        throw(ArgumentError(lazy"the exponent `$n` exceeds the polynomial exponent range"))
     return Int(n)
 end
 
@@ -240,7 +274,7 @@ end
 
 function _polynomial_power(p, n)
     if n > 1 && MP.maxdegree(p) > typemax(Int) ÷ n
-        throw(ArgumentError("the polynomial degree exceeds the exponent range for power `$n`"))
+        throw(ArgumentError(lazy"the polynomial degree exceeds the exponent range for power `$n`"))
     end
     return p^n
 end
@@ -260,13 +294,13 @@ function _narrow(v)
     return fits ? (q isa BigInt ? Int(q) : Rational{Int}(q)) : q
 end
 
-# Returns `(d, P)` with `P == d .* X` row-wise and no fractions left in `P`, so that like
-# terms cancel in the determinants.
-function _clear_denominators(fraction, X::Matrix{Num})
+# Returns `(d, P)` with `P == d .* X` row-wise, for `X` a matrix of `_fraction!` results, and
+# no fractions left in `P`, so that like terms cancel in the determinants.
+function _clear_denominators(X::AbstractMatrix)
     d = Vector{DP.Polynomial}(undef, size(X, 1))
     P = Matrix{DP.Polynomial}(undef, size(X))
     for i in axes(X, 1)
-        fractions = map(fraction, X[i, :])
+        fractions = X[i, :]
         common = mergewith(max, _Factors(), map(last, fractions)...)
         d[i] = _expand(common)
         for j in axes(X, 2)
@@ -312,7 +346,8 @@ entry is built from `s` and integer, rational and floating-point constants by `+
 and integer powers. The expanded polynomials can cancel to far fewer digits than `Float64`
 holds, for example near a lightly damped resonance. This takes tens of microseconds per
 entry and frequency for a system with six states. An `ArgumentError` is thrown for an entry
-whose degree in `s` can exceed 1000, counting the exponents as written, such as `s^1e30`.
+whose degree in `s` can exceed 1000, counting the exponents as written, such as `s^1e30`, and
+multiplying together the denominators of the terms of a sum, also equal ones.
 
 The other entries, for example a delay `exp(-s)`, are evaluated in `ComplexF64` arithmetic,
 with a function generated once by [`build_function`](@ref) and called with
@@ -359,7 +394,7 @@ function frequency_response(
     _check_variable(s)
     free = Set{SymbolicT}()
     for g in G
-        union!(free, get_variables(g))
+        get_variables!(free, g)
     end
     delete!(free, unwrap(s))
     isempty(free) || throw(
@@ -372,7 +407,8 @@ function frequency_response(
         throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
     # `vec` numbers the entries from 1, whatever the axes of `G`
     entries = collect(Num, vec(G))
-    degrees = map(g -> _degrees(unwrap(g), unwrap(s)), entries)
+    cache = IdDict{SymbolicT, _Degrees}()
+    degrees = map(g -> _degrees(unwrap(g), unwrap(s), cache), entries)
     rational = map(!isnothing, degrees)
     response = Array{ComplexF64}(undef, size(G)..., length(ωs))
     columns = reshape(response, length(entries), length(ωs))
@@ -380,9 +416,13 @@ function frequency_response(
     exactly = findall(r -> exact && r, rational)
     for i in exactly
         maximum(degrees[i]) <= _EXACT_DEGREE_LIMIT || throw(
+            # lazy, as printing an entry takes time exponential in the depth of shared terms
             ArgumentError(
-                "the entry `$(entries[i])` can have a degree up to $(maximum(degrees[i])) in \
-                `$s`, above the $_EXACT_DEGREE_LIMIT of the exact evaluation; pass `exact = false`"
+                LazyString(
+                    "the entry `", entries[i], "` can have a degree up to ",
+                    maximum(degrees[i]), " in `", s, "`, above the ", _EXACT_DEGREE_LIMIT,
+                    " of the exact evaluation; pass `exact = false`"
+                )
             )
         )
     end
@@ -397,10 +437,10 @@ function frequency_response(
         end
         for (k, ω) in enumerate(ωs)
             # an irrational frequency, such as `π`, has no exact rational value
-            q = Rational{BigInt}(ω isa AbstractIrrational ? Float64(ω) : ω)
+            q = _rational(ω isa AbstractIrrational ? Float64(ω) : ω)
             for (i, fraction) in zip(exactly, coefficients)
                 num, den = map(c -> _horner(c, q), fraction)
-                columns[i, k] = iszero(den) ? ComplexF64(num) / 0 : ComplexF64(num / den)
+                columns[i, k] = iszero(den) ? _complexf64(num) / 0 : _complexf64(num / den)
             end
         end
     end
@@ -430,7 +470,8 @@ function _float_constants(x::SymbolicT, s::SymbolicT)
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
         v isa Union{BigInt, Rational, BigFloat} || return x
-        return SymbolicUtils.Const{SymbolicUtils.SymReal}(Float64(v))
+        y = v isa Rational ? _float64(Rational{BigInt}(v)) : Float64(v)
+        return SymbolicUtils.Const{SymbolicUtils.SymReal}(y)
     end
     iscall(x) || return x
     op, args = operation(x), arguments(x)

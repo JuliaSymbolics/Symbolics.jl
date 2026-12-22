@@ -193,8 +193,11 @@ end
 @testset "many inputs with their own parameters" begin
     @variables q[1:18]
     B = reshape([1 / (s + q[j]) for j in 1:18], 1, 18)
-    t = @elapsed G = transfer_function([0;;], B, [1], zeros(1, 18), s)
-    @test t < 5
+    build(n) = transfer_function([0;;], B[:, 1:n], [1], zeros(1, n), s)
+    build(2)
+    # linear in the number of inputs; with all of `B` in one determinant it is exponential
+    @test @allocated(build(18)) < 10 * @allocated(build(4))
+    G = build(18)
     @test iszero_expr(G[1, 1] - 1 / (s * (s + q[1])))
     @test iszero_expr(G[1, 18] - 1 / (s * (s + q[18])))
 end
@@ -217,7 +220,7 @@ end
 
     G = transfer_function(A, b, C, 0, s)
     at = Dict(b[1] => 1, b[2] => 2)
-    @test frequency_response(substitute(G, at), s, [1])[1] ≈ reference(A, [1, 2], [1 0], [0], 1)
+    @test frequency_response(substitute(G, at), s, [1])[:] ≈ reference(A, [1, 2], [1 0], [0], 1)
     G = transfer_function(A, a[:, 1:2], C, [0 0], s)
     at = Dict(a[1, 1] => 1, a[2, 1] => 2, a[1, 2] => 3, a[2, 2] => 4)
     @test frequency_response(substitute(G, at), s, [1])[:] ≈ reference(A, [1 3; 2 4], [1 0], [0 0], 1)[:]
@@ -233,6 +236,45 @@ end
     @test same(A, [0, 1], C, view([NaN NaN; NaN 1], one_, one_))
     G = transfer_function(A, [0, 1], C, 0, s)
     @test frequency_response(G, s, view([NaN, 1.0, 2.0], two)) == frequency_response(G, s, [1.0, 2.0])
+end
+
+@testset "degree bound of sums" begin
+    g = 1 + s^600 / (2 + s^600)
+    @test frequency_response(fill(g, 1, 1), s, [1.0])[1] == 4 / 3
+    g = 1 + s^1001 / (2 + s^600)
+    @test_throws ArgumentError frequency_response(fill(g, 1, 1), s, [1.0])
+    # a shared subexpression is visited once: this has `2^40` paths from the root
+    g = foldl((h, _) -> (h + 1) / (h + 2), 1:40; init = s)
+    @test Symbolics._degrees(Symbolics.unwrap(g), Symbolics.unwrap(s)) == (big(2)^39, big(2)^39)
+    @test_throws ArgumentError frequency_response(fill(g, 1, 1), s, [1.0])
+end
+
+@testset "exact evaluation does not depend on the precision of `BigFloat`" begin
+    third = fill(Num(1 // 3), 1, 1)
+    w = setprecision(() -> 1 + big(2.0)^-260, BigFloat, 512)
+    k = setprecision(() -> big(1) / 3, BigFloat, 512)
+    G = setprecision(() -> transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), k, s), BigFloat, 32)
+    @test Symbolics.value(G[1]) == setprecision(() -> Rational{BigInt}(k), BigFloat, 512)
+    for p in (32, 256, 512)
+        setprecision(BigFloat, p) do
+            for exact in (true, false)
+                @test frequency_response(third, s, [1.0]; exact)[1] == 1 / 3
+            end
+            @test frequency_response(fill(1 + s^2, 1, 1), s, [w])[1] == -(2.0^-259)
+        end
+    end
+    # ties go to even, also between subnormals
+    for (q, x) in (
+            (1 + big(1) // big(2)^53, 1.0), (1 + big(3) // big(2)^53, 1 + 2 * eps()),
+            (big(1) // big(2)^1075, 0.0), (big(3) // big(2)^1075, 2 * nextfloat(0.0)),
+            (-big(2) // 3, -2 / 3), (big(2)^1024 // 1, Inf),
+        )
+        @test Symbolics._float64(q) === x
+    end
+    for _ in 1:1000
+        q = rand(Int) // big(rand(1:typemax(Int)))
+        @test Symbolics._float64(q) === setprecision(() -> Float64(BigFloat(q)), BigFloat, 4096)
+    end
 end
 
 @testset "no states" begin
