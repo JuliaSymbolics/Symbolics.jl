@@ -606,3 +606,46 @@ end
     ex = [Mp * w[i]]
     @test_throws ArgumentError Symbolics.jacobian_sparsity(ex, [w[1]])
 end
+
+@testset "opaque coefficients behind indexed conditionals and array literals" begin
+    a = Num(2Mp)
+    b = Num(3Mp)
+    @variables k::Int
+    ex = y * ifelse(x > 0, [a, b], [b, a])[1]
+    @test_throws ArgumentError Symbolics.jacobian([ex], [y])
+    @test_throws ArgumentError Symbolics.sparsejacobian([ex], [y])
+    @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], [y])
+    check_entry(y * p + ifelse(x > 0, [a, b], [b, a])[1], y, p)
+    # `jacobian` cannot scalarize a symbolic index, so only the pattern is checked
+    @test_throws ArgumentError Symbolics.jacobian_sparsity(
+        [y * ifelse(x > 0, [a, b], [b, a])[unwrap(k)]], [y])
+    @test Symbolics.jacobian_sparsity([y * ifelse(x > 0, [p, 1], [1, p])[unwrap(k)]], [y])[1, 1]
+end
+
+@register_array_symbolic mix(a, b::AbstractVector) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+mix(a, b::AbstractVector) = [a, sum(b)]
+
+@testset "a disjoint slice does not overlap a scalar argument" begin
+    ex = mix(2u[1], u[2:3])[1]
+    d = Symbolics.derivative(ex, u[1])
+    @test !iszero(d)
+    @test isequal(Symbolics.jacobian([ex], [u[1]])[1, 1], d)
+    @test isequal(Symbolics.sparsejacobian([ex], [u[1]])[1, 1], d)
+    @test iszero(Symbolics.jacobian([ex], [u[4]])[1, 1])
+    # an overlapping slice still keeps the whole call unevaluated
+    overlapping = mix(2u[1], u[1:2])[1]
+    @test is_derivative(unwrap(Symbolics.derivative(overlapping, u[1])))
+end
+
+@testset "the slice cache follows the derivative cache management" begin
+    @test Symbolics._slice_elements in Symbolics.cached_derivative_functions()
+    Symbolics.toggle_derivative_caching!(false)
+    @test !Symbolics.SU.is_caching_enabled(Symbolics._slice_elements)
+    Symbolics.toggle_derivative_caching!(true)
+    Symbolics.clear_derivative_caches!()
+    @test Symbolics.SU.is_caching_enabled(Symbolics._slice_elements)
+end

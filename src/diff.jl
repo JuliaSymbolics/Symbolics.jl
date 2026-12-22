@@ -202,6 +202,7 @@ Clear caches of all cached functions involved in computing derivatives.
 function clear_derivative_caches!() # public
     SymbolicUtils.clear_cache!(occursin_info)
     SymbolicUtils.clear_cache!(recursive_hasoperator)
+    SymbolicUtils.clear_cache!(_slice_elements)
 end
 
 """
@@ -212,6 +213,7 @@ Toggle caching in derivative related functions.
 function toggle_derivative_caching!(value::Bool) # public
     SymbolicUtils.toggle_caching!(occursin_info, value)
     SymbolicUtils.toggle_caching!(recursive_hasoperator, value)
+    SymbolicUtils.toggle_caching!(_slice_elements, value)
 end
 
 """
@@ -221,7 +223,7 @@ Return a collection of all functions involved in derivative computation
 that are cached.
 """
 function cached_derivative_functions() # public
-    (occursin_info, recursive_hasoperator)
+    (occursin_info, recursive_hasoperator, _slice_elements)
 end
 
 # Apply concrete indices before inspecting literal elements, and retain only the
@@ -988,7 +990,7 @@ end
 function _overlaps_other_argument(x::SymbolicT, args, i::Int)
     a = args[i]
     return any(eachindex(args)) do j
-        j != i && occursin_info(x, args[j], false) &&
+        j != i && _occurs_in(x, args[j]) &&
             (_occurs_in(a, args[j]) || _occurs_in(args[j], a))
     end
 end
@@ -1346,6 +1348,12 @@ end
 function _carries_array_symbol(a::SymbolicT, cache::Dict{SymbolicT, Bool})
     _is_opaque_array(a) && return true
     iscall(a) || return false
+    # an element of an indexed conditional or array literal is its selected scalar values
+    lowered = _index_conditional(a)
+    lowered === a || return _carries_array_symbol(lowered, cache)
+    if _is_indexed_literal(a)
+        return any(b -> b isa SymbolicT && _carries_array_symbol(b, cache), _selected_literal(a))
+    end
     op = operation(a)
     op in _OPAQUE_PRESERVING || _is_conditional(op) || _is_interval_integral(op) || return false
     return get!(cache, a) do
