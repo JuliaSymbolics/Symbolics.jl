@@ -786,6 +786,77 @@ numbered_expr(c::Num,args...;kwargs...) = error("Num found")
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
 
+# The solver writes the first root of a cubic as `∛(R + √D) + ∛(R - √D)`. For `D < 0`
+# (three real roots) Julia evaluates the radicals as complex conjugates, but C's `sqrt`
+# returns NaN, so CTarget uses the trigonometric form there. `symbolics_cardano_sum` is
+# a macro so that the radicals are kept as written, and evaluated only when `D >= 0`.
+function symbolics_cardano_sum end
+
+const c_cardano_sum_source = """
+#ifndef SYMBOLICS_CARDANO_SUM
+#define SYMBOLICS_CARDANO_SUM
+static double symbolics_cardano_trig(double R, double D) {
+  double s = sqrt(-D);
+  return 2 * cbrt(hypot(R, s)) * cos(atan2(s, R) / 3);
+}
+#define symbolics_cardano_sum(R, D, radicals) \\
+  ((D) < 0 ? symbolics_cardano_trig((R), (D)) : (radicals))
+#endif
+"""
+
+# Match `f(arg)` or `c * f(arg)` with a numeric `c`, returning `(c, arg)`
+function _match_scaled_call(x, f)
+    iscall(x) || return nothing
+    operation(x) === f && return (1, only(arguments(x)))
+    operation(x) === (*) && length(arguments(x)) == 2 || return nothing
+    c, y = arguments(x)
+    c = value(c)
+    c isa Number && iscall(y) && operation(y) === f || return nothing
+    return (c, only(arguments(y)))
+end
+
+# Return `(R, D)` if `{u, v} == {R + √D, R - √D}`
+function _match_cardano_radicands(u, v)
+    for t in (iscall(u) && operation(u) === (+) ? arguments(u) : (u,))
+        root = _match_scaled_call(t, ssqrt)
+        root === nothing && continue
+        sign, D = root
+        sign == 1 || sign == -1 || continue
+        R = u - t
+        isequal(v + t, R) && return (R, D)
+    end
+    return nothing
+end
+
+function lower_cardano_for_c(x)
+    x isa BasicSymbolic && iscall(x) || return x
+    args = arguments(x)
+    terms = Any[lower_cardano_for_c(arg) for arg in args]
+    changed = !all(map(===, terms, args))
+    if operation(x) === (+)
+        i = 1
+        while i <= length(terms)
+            S = _match_scaled_call(terms[i], scbrt)
+            for j in (i + 1):length(terms)
+                S === nothing && break
+                T = _match_scaled_call(terms[j], scbrt)
+                T !== nothing && isequal(S[1], T[1]) || continue
+                radicands = _match_cardano_radicands(S[2], T[2])
+                radicands === nothing && continue
+                radicals = term(scbrt, S[2]; type = Real) + term(scbrt, T[2]; type = Real)
+                sum_term = term(symbolics_cardano_sum, radicands..., radicals; type = Real)
+                terms[i] = S[1] * sum_term
+                deleteat!(terms, j)
+                changed = true
+                break
+            end
+            i += 1
+        end
+    end
+    changed || return x
+    return maketerm(typeof(x), operation(x), terms, metadata(x); type = symtype(x))
+end
+
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
 function coperators(expr)
@@ -951,22 +1022,25 @@ function _build_function(target::CTarget, ex::AbstractArray, args...;
 
     varnumbercache = buildvarnumbercache(args...)
     equations = Vector{String}()
-    for col ∈ 1:size(ex,2)
-        for row ∈ 1:size(ex,1)
-            lhs = string(lhsname, "[", (col-1) * size(ex,1) + row-1, "]")
-            rhs = numbered_expr(value(ex[row, col]), varnumbercache, args...;
-                                lhsname  = lhsname,
-                                rhsnames = rhsnames,
-                                offset   = -1) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
+    for col in 1:size(ex, 2)
+        for row in 1:size(ex, 1)
+            lhs = string(lhsname, "[", (col-1) * size(ex, 1) + row-1, "]")
+            rhs = numbered_expr(
+                      lower_cardano_for_c(value(ex[row, col])), varnumbercache, args...;
+                      lhsname = lhsname,
+                      rhsnames = rhsnames,
+                      offset = -1) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
     argstrs = join(vcat("double* $(lhsname)",[typeof(args[i])<:AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]),", ")
 
+    helpers = any(contains("symbolics_cardano_sum("), equations) ? c_cardano_sum_source : ""
+
     ccode = """
     #include <math.h>
-    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn ∈ equations]...)\n}
+    $(helpers)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn ∈ equations]...)\n}
     """
 
     return ccode
