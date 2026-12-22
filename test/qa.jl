@@ -13,6 +13,8 @@ const QUALIFIED_ACCESS_IGNORE = (
     :AbstractCompressedVector, :AbstractSparseMatrixCSC, :AbstractTriangular,
     :Slice, :StaticArray, :TwicePrecision, :TypedEndpointsInterval,
     :sin, :sqrt, :striplines, :tan,
+    # the operations of SymbolicUtils which `_OPAQUE_PRESERVING` is derived from
+    :basic_diadic, :diadic, :monadic,
     # Public on Julia 1.12+; ExplicitImports exception only needed on 1.11.
     (VERSION < v"1.12" ? (:map, :parse, :require_one_based_indexing, :reverse) : ())...,
 )
