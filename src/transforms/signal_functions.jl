@@ -53,12 +53,12 @@ function _exact_sincospi(x::Integer)
     return (zero(unit), isodd(x) ? -unit : unit)
 end
 function _exact_sincospi(x::Rational)
-    r = rem(big(x), 2)  # `sinpi` rounds a rational before reducing it
-    # enough bits to keep `r` apart from the zeros of the sine and cosine
-    bits = precision(BigFloat) + ndigits(denominator(r); base = 2)
-    b = BigFloat(r; precision = bits)
+    # `sinpi` rounds a rational before reducing it, so subtract the nearest multiple of 1/2 first
+    q = round(BigInt, 2 * big(x))
+    r = big(x) - q // 2
     F = typeof(float(x))
-    return (F(sinpi(b)), F(cospi(b)))
+    s, c = _exact_sincospi(F(numerator(r)) / F(denominator(r)))
+    return ((s, c), (c, -s), (-s, -c), (-c, s))[Int(mod(q, 4)) + 1]
 end
 
 # `(s, c, h)` with `sinpi(x) = s * h^4` and `cospi(x) = c * h^4`, where `s` and `c` are at most 1:

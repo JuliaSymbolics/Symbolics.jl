@@ -212,6 +212,16 @@ end
     end
 end
 
+@testset "rational sinc derivatives do not depend on the BigFloat precision" begin
+    # next to a zero of the first derivative, and of the sine and cosine
+    for x in (3575741633 // 2500000000, typemax(Int64) // 2, (typemax(Int64) - 1) // typemax(Int64)), n in 1:3
+        for y in (x, -x, complex(x, 1 // 3))
+            @test setprecision(() -> Symbolics.dsinc(y, n), BigFloat, 24) === Symbolics.dsinc(y, n)
+        end
+    end
+    @test Symbolics.dsinc(3575741633 // 2500000000, 1) ≈ 1.625100432580937e-10 atol = 4 * eps()
+end
+
 @testset "argument types are kept" begin
     for f in (heaviside, rect, tri, x -> Symbolics.dsinc(x, 2)), T in (Float16, Float32, Float64, BigFloat)
         @test f(T(0.25)) isa T
