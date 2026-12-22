@@ -34,6 +34,12 @@ constants, including rational ones such as `1//0`, and for denominators which ex
 zero, such as `(s + 1)^2 - s^2 - 2s - 1`. Constants inside other functions, such as `sin`, are left as given.
 Integer powers must have exponents and resulting polynomial degrees that fit in `Int`.
 
+Other function calls, such as `sqrt(s)` or `exp(a)`, are treated as independent unknowns. The
+tests for a singular `sI - A` and for zero denominators apply only the simplifications made
+when the expression is rebuilt, such as `sqrt(s)^2 == s`. A system which is singular only by
+another identity, such as `exp(s) * exp(-s) == 1`, is not detected, and its result is
+meaningless.
+
 Only the explicit form above is supported, not the descriptor form `Ex' = Ax + Bu`. If the
 matrices come from symbolic differentiation (as with ModelingToolkit's
 `linearize_symbolic`), the model must consist of operations that can be differentiated
@@ -92,7 +98,7 @@ function transfer_function(
         M = DP.Polynomial[(i == j ? _times(E[i], sp) : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
         return M, AB, _determinant(M, o)
     end
-    iszero(denominator_matrix(1:0)[3]) &&
+    _vanishes(atoms, denominator_matrix(1:0)[3]) &&
         throw(ArgumentError(lazy"`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
         SymbolicUtils.from_poly(
@@ -250,8 +256,27 @@ end
 
 function _denominator_fraction!(atoms, x)
     num, den = _fraction!(atoms, x)
-    iszero(num) && throw(ArgumentError(lazy"the denominator `$x` is identically zero"))
+    _vanishes(atoms, num) &&
+        throw(ArgumentError(lazy"the denominator `$x` is identically zero"))
     return num, den
+end
+
+# Whether `p` is zero, also after putting back the expressions its variables stand for, which
+# can simplify, as in `sqrt(s)^2 == s`. Identities that rebuilding does not apply, such as
+# `exp(s) * exp(-s) == 1`, are not found: no test can decide all of them.
+function _vanishes(atoms, p)
+    # rebuilding and expanding can expose further terms to cancel; bounded in case it cycles
+    for _ in 1:4
+        iszero(p) && return true
+        rebuilt = SymbolicUtils.from_poly(
+            atoms,
+            DP.Polynomial(SymbolicUtils.PolyCoeffT[c for c in MP.coefficients(p)], MP.monomials(p))
+        )
+        q = first(_fraction!(atoms, rebuilt))
+        q == p && return false
+        p = q
+    end
+    return iszero(p)
 end
 
 _is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
@@ -259,6 +284,8 @@ _is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
 # An integer-valued constant exponent, such as `2//1`, as an `Integer`
 function _integer_exponent(x)
     n = unwrap_const(x)
+    n isa Union{AbstractFloat, Rational} && !isfinite(n) &&
+        throw(ArgumentError(lazy"the constant $n is not finite"))
     _is_integer(n) || return nothing
     -typemax(Int) <= n <= typemax(Int) ||
         throw(ArgumentError(lazy"the exponent `$n` exceeds the polynomial exponent range"))

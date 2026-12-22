@@ -581,6 +581,41 @@ end
     @test_throws ArgumentError transfer_function(A, B, C, (1 + s^cld(typemax(Int), 2))^2, s)
 end
 
+@testset "singular only once function calls are put back" begin
+    @variables a b
+    q, r = sqrt(s), sqrt(s + 1)
+    for A in ([0 -q; -q s - 1], [s - sqrt(a) -a; -1 s - sqrt(a)], [s - r -1; -s - 1 s - r])
+        for B in ([1, 0], [0, 0], [1 0; 0 1])
+            C = B isa Matrix ? [1 0] : [1, 0]
+            D = B isa Matrix ? [0 0] : 0
+            @test_throws "singular" transfer_function(A, B, C, D, s)
+        end
+    end
+    # `det(s*I - A)` is `r^4 - (s + 1)^2`, which needs expanding after `r^4` is rebuilt
+    M = [r 0 0 -(s + 1)^2; -1 r 0 0; 0 -1 r 0; 0 0 -1 r]
+    A = [(i == j ? s : 0) - M[i, j] for i in 1:4, j in 1:4]
+    @test_throws "singular" transfer_function(A, [1, 0, 0, 0], [1, 0, 0, 0], 0, s)
+    # zero denominators which only show once `sqrt(s)^2` is rebuilt
+    d = s * (s + 1) - s^2 - q^2
+    for (A, B, C, D) in (
+            (fill(1 / d, 1, 1), [1], [1], 0), (fill(-1, 1, 1), [1 / d], [1], 0),
+            (fill(-1, 1, 1), [1], [1 / d], 0), (fill(-1, 1, 1), [1], [1], 1 / d),
+        )
+        @test_throws "identically zero" transfer_function(A, B, C, D, s)
+    end
+    # not singular: the calls stay as unknowns
+    G = transfer_function([0 -q; -q s], [1, 0], [1, 0], 0, s)
+    @test frequency_response(G, s, [1.0])[1] ≈ reference([0 -sqrt(1.0im); -sqrt(1.0im) 1.0im], [1, 0], [1 0], [0], 1)[1]
+end
+
+@testset "exponents which are not finite" begin
+    empty = (zeros(0, 0), zeros(0, 1), zeros(1, 0))
+    for n in (NaN, Inf, -Inf, 1 // 0), g in (s^n, 1 / s^n, (s + 1)^n)
+        @test_throws ArgumentError transfer_function(empty..., g, s)
+        @test_throws ArgumentError transfer_function(fill(g, 1, 1), [1], [1], 0, s)
+    end
+end
+
 @testset "degrees of products beyond the exponent range" begin
     @variables p q
     n = cld(typemax(Int), 2)
