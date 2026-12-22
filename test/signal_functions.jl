@@ -127,6 +127,16 @@ end
     @test diraccomb(Float64(π), π) == diraccomb(2.0, π) == diraccomb(-3, π) == 0
     @test_throws DomainError diraccomb(0.0, π)
     @test isnan(diraccomb(Inf, π))
+    # nor an irrational location of a rational period
+    generated(x, T) = build_function(diraccomb(t, T), t; expression = Val{false})(x)
+    folded(x, T) = at(diraccomb(t, T), t => x)
+    for comb in (diraccomb, generated, folded)
+        for (x, T) in ((π, Float64(π)), (ℯ, Float64(ℯ)), (π, big(π)), (π, 1), (π, 22 // 7))
+            @test comb(x, T) == 0
+        end
+        @test_throws DomainError comb(Float64(π), Float64(π))
+        @test_throws DomainError comb(π, π)
+    end
     allocated(x, T) = @allocated diraccomb(x, T)
     allocated(0.25, 1)
     @test allocated(0.25, 1) == 0

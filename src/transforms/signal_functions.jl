@@ -211,6 +211,7 @@ function _comb_remainder(t::Real, T::Real)
         end
     end
     return rem(float(t), float(T))
+    t isa AbstractIrrational && T isa rational && return float(t)  # never a multiple of a rational
 end
 
 @register_symbolic heaviside(t)
