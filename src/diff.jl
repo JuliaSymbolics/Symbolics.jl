@@ -256,18 +256,18 @@ function _occurs_in(x::SymbolicT, expr::SymbolicT, visited::Union{Nothing, Base.
     args = arguments(expr)
     op = operation(expr)
     if parent !== nothing && op === getindex && isequal(args[1], parent)
-        elems = _literal_access_elements(expr)
-        if elems !== nothing
-            indexee_args = _indexee_args(expr)
-            visited === nothing && !isempty(indexee_args) && (visited = Base.IdSet{SymbolicT}())
-            for a in indexee_args
+        # the elements of an array variable contain `x` only as themselves or in the
+        # parameters of the variable, so they need not be read
+        if _is_array_variable(parent) && _is_literal_access(expr)
+            for a in _indexee_args(expr)
                 _occurs_in(x, a, visited) && return true
             end
-            isempty(elems) && return false
-            # the elements of an array variable contain no `x` other than as themselves
-            _is_array_variable(parent) && return x in _slice_element_set(expr)
+            return _selects(expr, x)
+        end
+        elems = _literal_access_elements(expr)
+        if elems !== nothing
             visited === nothing && (visited = Base.IdSet{SymbolicT}())
-            for a in elems
+            for a in Iterators.flatten((_indexee_args(expr), elems))
                 _occurs_in(x, a, visited) && return true
             end
             return false
@@ -297,27 +297,41 @@ _is_array_variable(x::SymbolicT) = issym(x) || (iscall(x) && operation(x) isa Sy
     SymbolicUtils.isconst(idx) && _is_literal_index(unwrap_const(idx))
 @inline _is_literal_index(idx) = false
 
+# Whether `ex` is `arr[idx...]` with literal indices selecting a known number of elements.
+function _is_literal_access(ex::SymbolicT)
+    iscall(ex) && operation(ex) === getindex || return false
+    args = arguments(ex)
+    return length(args) > 1 && all(_is_literal_index, Iterators.drop(args, 1)) &&
+        !(shape(ex) isa SU.Unknown)
+end
+
+# Whether the element `x = arr[k...]` is read by the literal access `ex = arr[idx...]`.
+function _selects(ex::SymbolicT, x::SymbolicT)
+    exargs = arguments(ex)
+    xargs = arguments(x)
+    length(exargs) == length(xargs) || return false
+    for d in 2:length(exargs)
+        k = unwrap_const(xargs[d])
+        k isa Integer || return false
+        idx = unwrap_const(exargs[d])
+        idx isa Colon || k in idx || return false
+    end
+    return true
+end
+
 # The scalar elements read by `ex = arr[idx...]` when every index is literal: `()` for a
 # scalar access (which is its own element) and the elements of a slice of known shape.
 # `nothing` for a dynamic lookup or a slice of unknown shape, which occurrence checks must
 # treat as an access to the whole of `arr`.
 function _literal_access_elements(ex::SymbolicT)
-    iscall(ex) && operation(ex) === getindex || return nothing
-    args = arguments(ex)
-    length(args) > 1 && all(_is_literal_index, Iterators.drop(args, 1)) || return nothing
-    sh = shape(ex)
-    SymbolicUtils.is_array_shape(sh) || return ()
-    sh isa SU.Unknown && return nothing
+    _is_literal_access(ex) || return nothing
+    SymbolicUtils.is_array_shape(shape(ex)) || return ()
     return _slice_elements(ex)
 end
 
 # Cached, since every occurrence check of every output and variable pair re-reads the slice.
 SymbolicUtils.@cache limit = 10_000 function _slice_elements(ex::SymbolicT)::Vector{SymbolicT}
     return SymbolicT[ex[i] for i in SU.stable_eachindex(ex)]
-end
-
-SymbolicUtils.@cache limit = 10_000 function _slice_element_set(ex::SymbolicT)::Set{SymbolicT}
-    return Set{SymbolicT}(_slice_elements(ex))
 end
 
 # The arguments of the indexee of `ex = arr[idx...]`: the parameters inside `arr`.
@@ -913,7 +927,7 @@ function _has_zero_tangent(D::Differential, a::SymbolicT; throw_no_derivative = 
         parent = arguments(x)[1]
         isequal(a, parent) && return false
         iscall(a) && operation(a) === getindex && isequal(arguments(a)[1], parent) &&
-            _literal_access_elements(a) !== nothing && x in _slice_element_set(a) && return false
+            _is_literal_access(a) && _selects(a, x) && return false
     end
     return all(SU.stable_eachindex(a)) do i
         _iszero_derivative(executediff(D, a[i]; throw_no_derivative))

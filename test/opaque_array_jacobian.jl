@@ -441,3 +441,11 @@ end
     tasks = [Threads.@spawn(patterns()) for _ in 1:2]
     @test all(t -> fetch(t) == expected, tasks)
 end
+
+@testset "matrix slices select by every index" begin
+    @variables mm[1:3, 1:3]
+    for (slice, columns) in ((mm[1:2, 2], [4, 5]), (mm[:, 3], [7, 8, 9]), (mm[2, 2:3], [5, 8]))
+        J = Symbolics.jacobian(collect(takeslice(slice)), vec(collect(mm)))
+        @test findall(!iszero, vec(any(!iszero, J; dims = 1))) == columns
+    end
+end
