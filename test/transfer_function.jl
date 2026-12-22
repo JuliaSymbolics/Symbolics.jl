@@ -199,6 +199,42 @@ end
     @test iszero_expr(G[1, 18] - 1 / (s * (s + q[18])))
 end
 
+@testset "symbolic arrays and other axes" begin
+    @variables a[1:2, 1:2] b[1:2] c[1:2] d[1:1, 1:1] o[0:1]
+    A, C = [0 1; -2 -3], [1, 0]
+    same(args...) = isequal(
+        transfer_function(args..., s), transfer_function(map(x -> x isa Number ? x : collect(x), args)..., s)
+    )
+    for B in (b, o, a, a[:, 1:2], c')
+        size(B, 1) == 2 || continue
+        @test same(A, B, C, zeros(Int, 1, size(B, 2)))
+    end
+    @test same(a, [0, 1], C, 0)
+    @test same(A, [0, 1], b, 0)
+    @test same(A, [0, 1], a, zeros(Int, 2, 1))
+    @test same(A, [0, 1], c', 0)
+    @test same(A, [0, 1], C, d)
+
+    G = transfer_function(A, b, C, 0, s)
+    at = Dict(b[1] => 1, b[2] => 2)
+    @test frequency_response(substitute(G, at), s, [1])[1] ≈ reference(A, [1, 2], [1 0], [0], 1)
+    G = transfer_function(A, a[:, 1:2], C, [0 0], s)
+    at = Dict(a[1, 1] => 1, a[2, 1] => 2, a[1, 2] => 3, a[2, 2] => 4)
+    @test frequency_response(substitute(G, at), s, [1])[:] ≈ reference(A, [1 3; 2 4], [1 0], [0 0], 1)[:]
+
+    two, one_ = Base.IdentityUnitRange(2:3), Base.IdentityUnitRange(2:2)
+    B = view([NaN 1.0 3.0; NaN 2.0 4.0], :, two)
+    @test same(A, B, C, [0 0])
+    @test same(A, view([NaN, 1, 2], two), C, 0)
+    @test same(A, view([NaN NaN; NaN 1; NaN 2], two, one_), C, 0)
+    @test same(view([NaN NaN NaN; NaN 0 1; NaN -2 -3], two, two), [0, 1], C, 0)
+    @test same(A, [0, 1], view([NaN, 1, 0], two), 0)
+    @test same(A, [0, 1], view([NaN NaN NaN; NaN 1 0], one_, two), 0)
+    @test same(A, [0, 1], C, view([NaN NaN; NaN 1], one_, one_))
+    G = transfer_function(A, [0, 1], C, 0, s)
+    @test frequency_response(G, s, view([NaN, 1.0, 2.0], two)) == frequency_response(G, s, [1.0, 2.0])
+end
+
 @testset "no states" begin
     D = Num[1 R; 0 L]
     G = transfer_function(zeros(0, 0), zeros(0, 2), zeros(2, 0), D, s)

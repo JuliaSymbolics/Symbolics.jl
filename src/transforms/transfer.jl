@@ -59,9 +59,11 @@ function transfer_function(
         simplify::Bool = false
     )
     nx = size(A, 1)
+    # positional copies, as symbolic arrays and views with other axes cannot be sliced alike
+    Bm = B isa AbstractVector ? reshape(collect(B), :, 1) : collect(B)
     Cm = C isa AbstractVector ? permutedims(collect(C)) : collect(C)
     Dm = D isa Real ? fill(D, 1, 1) : collect(D)
-    ny, nu = size(Cm, 1), size(B, 2)
+    ny, nu = size(Cm, 1), size(Bm, 2)
     size(A, 2) == nx || throw(DimensionMismatch("`A` must be square, got size $(size(A))"))
     size(B, 1) == nx ||
         throw(DimensionMismatch("`B` must have $nx rows, got size $(size(B))"))
@@ -87,7 +89,7 @@ function transfer_function(
         M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
         return M, AB, _determinant(M, o)
     end
-    iszero(denominator_matrix(Num.(B[:, 1:0]))[3]) &&
+    iszero(denominator_matrix(Num.(Bm[:, 1:0]))[3]) &&
         throw(ArgumentError("`sI - A` is singular for every `$s`"))
     narrow(p) = Num(
         SymbolicUtils.from_poly(
@@ -100,7 +102,7 @@ function transfer_function(
     )
     G = Matrix{Num}(undef, ny, nu)
     for j in 1:nu
-        M, AB, detM = denominator_matrix(Num.(B[:, j:j]))
+        M, AB, detM = denominator_matrix(Num.(Bm[:, j:j]))
         for i in 1:ny
             F, CD = _clear_denominators(fraction, Matrix{Num}([Num.(Cm[i:i, :]) Num(Dm[i, j])]))
             bordered = DP.Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
