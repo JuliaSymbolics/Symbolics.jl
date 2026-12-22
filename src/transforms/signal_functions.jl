@@ -44,9 +44,9 @@ _rect_root(t::ExactReal) = (t < -0.5 || t > 0.5) - (-0.5 < t < 0.5)
 # changes sign at each of the kinks -1, 0 and 1
 _tri_root(t) = (t - 1) * t * (t + 1)
 _tri_root(t::ExactReal) = (t > 1) - (t < -1) + (-1 < t < 0) - (0 < t < 1)
-_tri_left(t) = ifelse(t < 0, 0, 1 - t)
+_tri_left(t) = ifelse(t < 0, zero(t), 1 - t)
 _tri_left(t::ExactReal) = 0 <= t < 1 ? one(t) - t : zero(t)
-_tri_right(t) = ifelse(t <= 0, 1 + t, 0)
+_tri_right(t) = ifelse(t <= 0, 1 + t, zero(t))
 _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 
 # Derivative of `tri`. Only compares, so nothing is rounded away or wraps.

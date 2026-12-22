@@ -351,6 +351,11 @@ end
             @test g(f)(x) isa Symbolics.SymbolicT
         end
     end
+    # both sides of a jump or kink keep the type of the argument
+    for f in (rect, tri, Symbolics.dtri, left_continuous_function(tri), right_continuous_function(tri)),
+            v in (-2.0, -0.5f0, 0.5, big"2.0", Float16(2))
+        @test @inferred(f(v)) isa typeof(v)
+    end
     # generated code must reach the methods for exact arguments
     generated(f, v) = compiled(rootfunction, f)(v) < 0 ?
         compiled(left_continuous_function, f)(v) : compiled(right_continuous_function, f)(v)
