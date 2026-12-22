@@ -220,6 +220,39 @@ end
     @test heaviside(Dual(2, 1)) === Dual(1.0, 0.0)
 end
 
+@testset "ForwardDiff with symbolic values keeps the terms" begin
+    fd = ForwardDiff.derivative
+    order2(u) = dirac(u, 2)
+    shifted(u) = Symbolics._dirac_at(u, -0.5, 1)
+    sides = (left_continuous_function(tri), right_continuous_function(tri))
+    fs = (heaviside, rect, tri, Symbolics.dtri, dirac, order2, shifted, rootfunction(rect), rootfunction(tri), sides...)
+    same(x, y) = Symbolics._iszero(Symbolics.unwrap(simplify(x - y; expand = true)))
+    da(ex) = expand_derivatives(Differential(a)(ex))
+    for f in fs
+        dual = f(ForwardDiff.Dual(a, Num(1)))
+        @test isequal(ForwardDiff.value(dual), f(a))
+        @test same(ForwardDiff.partials(dual, 1), da(f(a)))
+        @test same(fd(u -> f(2u), a), da(f(2a)))
+        f in (rootfunction(rect), sides...) && continue  # their slopes branch on the value
+        @test same(fd(u -> fd(f, u), a), da(da(f(a))))
+    end
+
+    Da, DT = Differential(a), Differential(T)
+    @test isequal(ForwardDiff.value(diraccomb(ForwardDiff.Dual(a, Num(1)), 1)), diraccomb(a, 1))
+    @test isequal(fd(u -> diraccomb(u, 1), a), Da(diraccomb(a, 1)))
+    @test isequal(fd(u -> diraccomb(1, u), a), Da(diraccomb(1, a)))
+    @test isequal(fd(u -> diraccomb(u, T), a), Da(diraccomb(a, T)))
+    @test isequal(fd(u -> diraccomb(a, u), T), DT(diraccomb(a, T)))
+    @test isequal(fd(u -> fd(v -> diraccomb(v, 1), u), a), Da(Da(diraccomb(a, 1))))
+    @test isequal(fd(u -> fd(v -> diraccomb(u, v), T), a), DT(Da(diraccomb(a, T))))
+    # no term represents these partial derivatives, so they must not come out as zero
+    for k in (1, 2)
+        @test_throws ArgumentError fd(u -> diraccomb(k * u, 2 - k * u), a)
+    end
+    @test_throws ArgumentError fd(u -> diraccomb(u, T), 0.3)
+    @test_throws ArgumentError fd(u -> diraccomb(a, u), 0.3)
+end
+
 @testset "expanded pulse derivatives at exact extreme arguments" begin
     m = typemax(Int64)
     exs = (d(rect(t)), d(d(rect(t))), d(d(tri(t))), d(d(d(tri(t)))))

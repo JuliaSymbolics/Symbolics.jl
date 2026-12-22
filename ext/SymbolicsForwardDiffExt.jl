@@ -281,13 +281,84 @@ end
 # ForwardDiff >= 1 breaks ties between equal values with the partials, which would move the
 # point values at jumps, kinks and impulses.
 Symbolics._primal(x::Dual) = Symbolics._primal(value(x))
-for f in (:heaviside, :rect, :dtri)  # piecewise constant
-    @eval Symbolics.$f(x::Dual) = oftype(float(x), Symbolics.$f(value(x)))
+issymbolic(x::Dual) = issymbolic(value(x))
+issymbolic(x) = x isa Num
+
+# Piecewise constant: a number has zero slope even at a jump, where the derivative would throw.
+for (f, slope) in (
+        (:heaviside, :(Symbolics.dirac(v))),
+        (:rect, :(Symbolics._dirac_at(v, -0.5, 0) - Symbolics._dirac_at(v, 0.5, 0))),
+        (
+            :dtri,
+            :(Symbolics._dirac_at(v, -1, 0) - 2 * Symbolics.dirac(v) + Symbolics._dirac_at(v, 1, 0)),
+        ),
+    )
+    @eval function Symbolics.$f(x::Dual{T}) where {T}
+        v = value(x)
+        issymbolic(v) || return oftype(float(x), Symbolics.$f(v))
+        return Dual{T}(Symbolics.$f(v), $slope * partials(x))
+    end
 end
-function Symbolics.tri(x::Dual{T}) where {T}
+for (f, slope) in (
+        (:tri, :(Symbolics.dtri(v))), (:dirac, :(Symbolics.dirac(v, 1))),
+        (:_rect_root, :(sign(v))), (:_tri_root, :(3 * v^2 - 1)), (:_tri_left, :(ifelse(v < 0, zero(v), -one(v)))),
+        (:_tri_right, :(ifelse(v <= 0, one(v), zero(v)))),
+    )
+    @eval function Symbolics.$f(x::Dual{T}) where {T}
+        v = value(x)
+        return Dual{T}(Symbolics.$f(v), $slope * partials(x))
+    end
+end
+function Symbolics.dirac(x::Dual{T}, n::Integer) where {T}
     v = value(x)
-    return Dual{T}(Symbolics.tri(v), Symbolics.dtri(v) * partials(x))
+    return Dual{T}(Symbolics.dirac(v, n), Symbolics.dirac(v, Base.Checked.checked_add(n, 1)) * partials(x))
 end
+function Symbolics._dirac_at(x::Dual{T}, a::Union{Integer, Rational, AbstractFloat}, n::Integer) where {T}
+    v = value(x)
+    slope = Symbolics._dirac_at(v, a, Base.Checked.checked_add(n, 1))
+    return Dual{T}(Symbolics._dirac_at(v, a, n), slope * partials(x))
+end
+
+for (A, B) in ((Dual, Dual), (Dual, Real), (Real, Dual), (Dual, Num), (Num, Dual))
+    @eval function Symbolics.diraccomb(t::$A, T::$B)
+        issymbolic(t) || issymbolic(T) || return invoke(Symbolics.diraccomb, Tuple{Real, Real}, t, T)
+        return comb_derivative(t, T, 0, 0)
+    end
+end
+
+# The comb differentiated `i` times by `t` and `j` times by `T`, as an unevaluated term.
+function comb_derivative(t, T, i, j)
+    if !(t isa Dual || T isa Dual)
+        comb = Symbolics.diraccomb(Num(t), Num(T))
+        for (x, other, order) in ((t, T, i), (T, t, j))
+            order == 0 && continue
+            # `Differential(x)` is the partial derivative only if `other` does not vary with `x`
+            vars = Symbolics.get_variables(Num(x))
+            if isempty(vars) || any(v -> Symbolics.hasnode(v, Num(other)), vars)
+                throw(ArgumentError(COMB_MESSAGE))
+            end
+            comb = Symbolics.Differential(x, order)(comb)
+        end
+        return comb
+    end
+    # strip the outermost tag, as ForwardDiff does for its binary functions
+    tag = if t isa Dual && T isa Dual
+        tt, tT = ForwardDiff.tagtype(t), ForwardDiff.tagtype(T)
+        tt === tT || ForwardDiff.:≺(tT, tt) ? tt : tT
+    else
+        ForwardDiff.tagtype(t isa Dual ? t : T)
+    end
+    vt, vT = t isa Dual{tag} ? value(t) : t, T isa Dual{tag} ? value(T) : T
+    slope = zero(partials(t isa Dual{tag} ? t : T))
+    if t isa Dual{tag} && !iszero(partials(t))
+        slope += comb_derivative(vt, vT, i + 1, j) * partials(t)
+    end
+    if T isa Dual{tag} && !iszero(partials(T))
+        slope += comb_derivative(vt, vT, i, j + 1) * partials(T)
+    end
+    return Dual{tag}(comb_derivative(vt, vT, i, j), slope)
+end
+const COMB_MESSAGE = "a partial derivative of diraccomb(t, T) needs a symbolic argument that shares no variables with the other one"
 
 # promotion #
 #-----------#
