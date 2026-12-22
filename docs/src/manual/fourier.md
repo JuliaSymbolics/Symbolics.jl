@@ -1,8 +1,7 @@
 # Signal Functions
 
-Symbolics provides the elementary signals used in Fourier analysis. Apart from `sinc` and
-`cosc`, which come from Base, they are public but not exported, so refer to them as
-`Symbolics.rect` or import them explicitly.
+Symbolics provides the elementary signals used in Fourier analysis. They are public but not
+exported, so refer to them as `Symbolics.rect` or import them explicitly.
 
 ```@example signals
 using Symbolics
@@ -25,16 +24,8 @@ f.([-0.5, 0.0, 0.5])
 | `tri(t)` | `max(1 - abs(t), 0)` | `1` on `(-1, 0)`, `-1` on `(0, 1)`, `0` outside |
 | `dirac(t)`, `dirac(t, n)` | `0` for `t != 0`, `DomainError` at `0` | `dirac(t, n + 1)` |
 | `diraccomb(t, T)` | `0` away from multiples of `T`, `DomainError` on them | left unevaluated |
-| `sinc(t)` | `sin(π t) / (π t)`, `1` at `t = 0` | `cosc(t)`, held as `dsinc(t, 1)` |
 
 At its kinks the derivative of `tri` takes the mean of the two sides.
-
-`sinc` is Julia's normalized `sinc`. Its derivatives are held as the internal function
-`dsinc(t, n)`, which evaluates every order, including at `t = 0`, where the second is
-`-π^2/3`, and stays finite where Base's `cosc` overflows. It evaluates in the precision of
-its argument without cancellation, so a `Float64` result is accurate to about `1e-14`
-relative even at order 600. The growth of `π^n`, and of `sinpi` at a complex argument, is
-kept apart until the end, so a result that fits in the argument's type does not overflow.
 
 The shifted impulses in the derivatives of `rect` and `tri` are held as the internal
 function `_dirac_at(t, a, n)`, the `n`-th derivative of `dirac(t - a)`. It compares `t`
