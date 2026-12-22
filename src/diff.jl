@@ -1025,6 +1025,10 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
+    if length(vars) > 1
+        addends = _addends_by_var(expand_derivatives(unwrap(O), false; kwargs...), [unwrap(vars[i]) for i in eachindex(vars)])
+        addends === nothing || return Num[Num(_sum_derivatives(Differential(v), addends[unwrap(v)]; simplify, kwargs...)) for v in vars]
+    end
     return Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)), simplify; kwargs...)) for vi in eachindex(vars)]
 end
 
@@ -1052,14 +1056,27 @@ function jacobian(
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
-    for i in eachindex(ops), j in eachindex(vars)
-        v = vars[j]
-        # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
-        (
-            v in op_varsets[i] ||
-                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
-        ) || continue
-        result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
+    js = Int[] # the variables that occur in the current row
+    for i in eachindex(ops)
+        empty!(js)
+        for j in eachindex(vars)
+            v = vars[j]
+            # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
+            (
+                v in op_varsets[i] ||
+                    (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
+            ) || continue
+            push!(js, j)
+        end
+        addends = length(js) > 1 ? _addends_by_var(unwrap(ops[i]), vars[js]) : nothing
+        for j in js
+            v = vars[j]
+            result[i, j] = if addends === nothing
+                executediff(Differential(v), ops[i]; simplify, kwargs...)
+            else
+                _sum_derivatives(Differential(v), addends[v]; simplify, kwargs...)
+            end
+        end
     end
     return result
 end
