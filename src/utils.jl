@@ -108,7 +108,10 @@ function get_variables!(buffer, e; kw...)
 end
 
 function _get_is_atomic(varlist, prev_atomic)
-    let vars = Set(varlist), prev_atomic = prev_atomic
+    # A `Set` is used as is: copying it on every call is quadratic for callers that search
+    # many expressions against the same large set. Other collections are converted, since
+    # their `in` may differ from a `Set`'s (e.g. `Base.IdSet`).
+    return let vars = varlist isa Set ? varlist : Set(varlist), prev_atomic = prev_atomic
         function _is_atomic(ex)
             prev_atomic(ex) && ex in vars
         end
@@ -510,10 +513,10 @@ const DP = DynamicPolynomials
 # extracting underlying polynomial and coefficient type from Polyforms
 underlyingpoly(x::Number) = x
 coefftype(x::Number) = typeof(x)
-coefftype(x::DP.Polynomial) = eltype(MP.coefficients(x))
+coefftype(x::MP.AbstractPolynomial) = eltype(MP.coefficients(x))
 
 as_concrete_polynomial(x::Number) = x
-function as_concrete_polynomial(x::DP.Polynomial)
+function as_concrete_polynomial(x::MP.AbstractPolynomial)
     coeffs = MP.coefficients(x)
     isconcretetype(eltype(coeffs)) && return x
     isempty(coeffs) && return poly_to_coefftype(Int, x)
@@ -525,12 +528,11 @@ function as_concrete_polynomial(x::DP.Polynomial)
 end
 
 function as_concrete_polynomial(x::SymbolicUtils.PolyVarT)
-    mv = DP.MonomialVector{SymbolicUtils.PolyVarOrder, SymbolicUtils.MonomialOrder}([x], [Int[1]])
-    return DP.Polynomial(Int[1], mv)
+    return MP.polynomial(Int[1], [MP.monomial(x)])
 end
 
-function poly_to_coefftype(::Type{T}, x::DP.Polynomial) where {T}
-    DP.Polynomial(Vector{T}(MP.coefficients(x)), MP.monomials(x))
+function poly_to_coefftype(::Type{T}, x::MP.AbstractPolynomial) where {T}
+    MP.polynomial(Vector{T}(MP.coefficients(x)), MP.monomials(x))
 end
 
 #=
@@ -696,7 +698,12 @@ factors(x) = arguments(x, *)
     evaluate(ineq::Inequality, subs)
 
 Evaluate the equation `eq` or inequality `ineq`. `subs` is a dictionary of variable to numerical value substitutions. 
-If both sides of the equation or inequality are numeric, then the result is a boolean. 
+If both sides of the equation or inequality are numeric, then the result is a boolean.
+An array-valued inequality is `true` if it holds for every element.
+                    
+Both inequalities include equality and use `isless` and `isequal` for ordered values.
+Positive and negative zero compare equal for Julia's built-in floating-point types.
+Either inequality returns false when comparable operands include an unordered value such as `NaN`.
 
 # Examples
 ```julia-repl
@@ -722,18 +729,37 @@ function evaluate(eq::Equation, subs)
     return isequal(lhs, rhs)
 end
 
+_unordered_before_promotion(x, other) = false
+
+function _evaluate_leq(a, b)
+    (isunordered(a) || isunordered(b)) && return false
+    # An applicable scalar comparison can require promotion of a wrapped NaN.
+    if _unordered_before_promotion(a, b) || _unordered_before_promotion(b, a)
+        applicable(isless, a, b) && return false
+    end
+    normalize_zero(x) = x
+    normalize_zero(x::Union{Float16, Float32, Float64, BigFloat}) = iszero(x) ? zero(x) : x
+    lhs, rhs = normalize_zero(a), normalize_zero(b)
+    ordered = isless(lhs, rhs) || isequal(lhs, rhs)
+    numeric_nan(x) = x isa Number && isnan(x)
+    return ordered && !numeric_nan(a) && !numeric_nan(b)
+end
+
 function evaluate(ineq::Inequality, subs)
+    if is_array_operand(ineq.lhs) || is_array_operand(ineq.rhs)
+        return all(i -> evaluate(i, subs), scalarize(ineq))
+    end
     lhs = substitute(ineq.lhs, subs)
     rhs = substitute(ineq.rhs, subs)
     if (ineq.relational_op == geq)
         return if SymbolicUtils.isconst(rhs) && SymbolicUtils.isconst(lhs)
-            isless(unwrap_const(rhs), unwrap_const(lhs))::Bool
+            _evaluate_leq(unwrap_const(rhs), unwrap_const(lhs))::Bool
         else
             isless(rhs, lhs)
         end
     elseif (ineq.relational_op == leq)
         return if SymbolicUtils.isconst(lhs) && SymbolicUtils.isconst(rhs)
-            isless(unwrap_const(lhs), unwrap_const(rhs))::Bool
+            _evaluate_leq(unwrap_const(lhs), unwrap_const(rhs))::Bool
         else
             isless(lhs, rhs)
         end

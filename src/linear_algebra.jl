@@ -10,8 +10,23 @@ end
 nterms(t::Num) = nterms(unwrap(t))
 nterms(t::Num, cache) = nterms(unwrap(t), cache)
 
-# Soft pivoted
-function sym_lu(A::AbstractMatrix{Num}; check=true)
+"""
+    sym_lu(A; check = true)
+
+LU factorization of a matrix of [`Num`](@ref) with soft (expression-size) pivoting.
+
+At each column `k`, the pivot row is chosen as the eligible entry with the fewest
+symbolic terms (`nterms`). A pivot that is symbolically nonzero can evaluate to zero
+after substitution, producing nested `0/0`-style fractions and `NaN`.
+
+For a closed-form solve, the Laplace expansion paths `inv(A) * b` and Cramer's rule
+via `det` avoid division by individual symbolic pivots. With defined coefficients
+and `det(A) ≠ 0`, these formulas give the solution in exact arithmetic.
+Floating-point evaluation can lose accuracy or range. Laplace expansion costs grow
+factorially with matrix size. For a numeric result, substitute into `A` and `b`
+first and solve the resulting numeric system with backslash.
+"""
+function sym_lu(A::AbstractMatrix{Num}; check = true)
     nterms_cache = Base.IdDict{SymbolicT, Int}()
     SINGULAR = typemax(Int)
     m, n = size(A)
@@ -250,6 +265,10 @@ end
 When `islinear`, return `a` and `b` such that `a * x + b == t`. Instead of calling
 `linear_expansion` multiple times with the same `x`, prefer using
 [`Symbolics.LinearExpander`](@ref).
+
+`t` and `x` can also be arrays, in which case `a` is a matrix and `b` a vector. `islinear`
+then means that `t` is linear in all of `x` jointly, so a product of two of the variables in
+`x` is not linear.
 """
 function linear_expansion(t, x::Num)
     a, b, islin = linear_expansion(t, unwrap(x))
@@ -274,11 +293,26 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
             return t
         end
     end
-    for (j, x) in enumerate(xs)
-        lex = LinearExpander(unwrap(x))
+    lexes = map(LinearExpander, collect(xs))
+    # What the expanders look for: the variables, and the array `u` of an element `u[i]`
+    vars = Set{SymbolicT}()
+    for lex in lexes
+        push!(vars, lex.x)
+        lex.arr isa SymbolicT && push!(vars, lex.arr)
+    end
+    for (j, lex) in enumerate(lexes)
         for (i, t) in enumerate(bvec)
             a, resid, islin = lex(t)
             islin || return A, bvec, false
+            # The variables are expanded one at a time, so `a` can still contain the ones
+            # not expanded yet (`x * y` gives `y` as the coefficient of `x`). Then `ts` is
+            # not linear in `xs` jointly.
+            if !SymbolicUtils.isconst(a) && SymbolicUtils.query(in(vars), a)
+                for later in @view lexes[(j + 1):end]
+                    c, _, islin = later(a)
+                    (islin && _iszero(c)) || return A, bvec, false
+                end
+            end
             A[i, j] = a
             bvec[i] = resid
         end

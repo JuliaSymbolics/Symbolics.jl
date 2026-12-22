@@ -366,6 +366,31 @@ end
     end
 
     @test isnothing(symbolic_solve([x^2, x*y, y^2], [x,y], warns=false))
+
+    # https://github.com/JuliaSymbolics/Symbolics.jl/issues/1370
+    # variables passed as a tuple dispatch to the same solver as a vector
+    eqs = [x * y + 2x^2, y^2 - 1]
+    arr_calcd_roots = sort_arr(symbolic_solve(eqs, (x, y)), [x, y])
+    arr_known_roots = sort_arr(
+        [
+            Dict(x => -1 // 2, y => 1), Dict(x => 0, y => -1),
+            Dict(x => 0, y => 1), Dict(x => 1 // 2, y => -1),
+        ],
+        [x, y]
+    )
+    @test check_equal(arr_calcd_roots, arr_known_roots)
+    @test isequal(symbolic_solve(eqs, (x, y)), symbolic_solve(eqs, [x, y]))
+    @test isequal(
+        symbolic_solve([x^2 - 1, x + 1], (x,)),
+        symbolic_solve([x^2 - 1, x + 1], [x])
+    )
+end
+
+@testset "Empty solve variables" begin
+    @variables x
+    for vars in ((), [], Num[])
+        @test_throws ArgumentError symbolic_solve([x - 1], vars; warns = false)
+    end
 end
 
 @testset "Multivar parametric" begin
@@ -760,4 +785,43 @@ end
     numeric = sort_roots(eval.(Symbolics.toexpr.(symbolic_solve(x^4 - 3x^2 + 2, x))))
     expected = sort_roots([-sqrt(2.0), -1.0, 1.0, sqrt(2.0)])
     @test all(isapprox.(numeric, expected; atol = 1.0e-6))
+end
+
+@testset "integer factoring for radicands agrees with Primes" begin
+    ext = Base.get_extension(Symbolics, :SymbolicsNemoExt)
+    @test which(Symbolics._factor_integer, (BigInt,)).module === ext
+
+    p, q = big(32416190071), big(32416187567)
+    m89, m107 = big(2)^89 - 1, big(2)^107 - 1 # primes
+    large = [p, p^2, p * q, 4p * q, p^2 * q, p^3 * q^2, (p * q)^2, big(2)^100, big(10)^30,
+        m89, 12m89, m107 * p]
+    for n in [big.(-100:1000); large; -large]
+        @test Dict(Symbolics._factor_integer(n)) == Dict(Symbolics.Primes.factor(n))
+    end
+    @test Dict(Symbolics._factor_integer(360)) == Dict(Symbolics.Primes.factor(360))
+    # small radicands skip FLINT, so compare it on them directly too
+    @test Symbolics._factor_integer(big(360)) isa Symbolics.Primes.Factorization
+    @test all(ext.flint_factor(big(n)) == Dict(Symbolics.Primes.factor(big(n))) for n in 2:1000)
+    # too slow to cross-check with Primes
+    @test Dict(Symbolics._factor_integer(m89^2)) == Dict(m89 => 2)
+
+    root(n) = Symbolics.postprocess_root(Symbolics.term(sqrt, n))
+    @test isequal(root(p^2), p)
+    @test isequal(root(-p^2), im * p)
+    @test isequal(root(p^2 * q), p * Symbolics.term(sqrt, q))
+    @test isequal(root(p^2 // q^2), p // q)
+
+    # a FLINT error falls back to Primes, but an interrupt propagates
+    fails(_) = error("mkstemp failed")
+    @test Dict(ext.factor_with_fallback(p^2 * q, fails)) == Dict(p => 2, q => 1)
+    @test_throws InterruptException ext.factor_with_fallback(p, _ -> throw(InterruptException()))
+    @test ext.factor_with_fallback(p^2 * q) == Dict(p => 2, q => 1)
+
+    # `Nemo.factor` records large primes in an unsynchronised global, which is not
+    # thread safe; solving must not go through it.
+    if isdefined(Nemo, :big_primes)
+        cached = copy(Nemo.big_primes)
+        Symbolics._factor_integer(big(2)^127 - 1)
+        @test Nemo.big_primes == cached
+    end
 end

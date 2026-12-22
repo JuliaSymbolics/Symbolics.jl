@@ -15,7 +15,7 @@ function Symbolics.groebner_basis(polynomials::Vector{Num}; ordering=InputOrderi
     Symbolics.poly_to_symbol(basis, poly_to_bs)
 end
 
-function groebner_basis_poly(polynoms::Vector{<:DP.Polynomial}, poly_to_bs::Bijections.Bijection; ordering=InputOrdering(), kwargs...)
+function groebner_basis_poly(polynoms::Vector{<:MP.AbstractPolynomial}, poly_to_bs::Bijections.Bijection; ordering=InputOrdering(), kwargs...)
     bs_to_poly = Bijections.active_inv(poly_to_bs)
     ordering = Groebner.ordering_transform(ordering, bs_to_poly)
     return Groebner.groebner(polynoms; ordering=ordering, kwargs...)
