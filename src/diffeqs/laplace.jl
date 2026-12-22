@@ -20,6 +20,9 @@ function _is_pos_frac(@nospecialize(x))
     x = unwrap_const(x)
     return x isa Real && !(x isa Integer) && (x > 0)::Bool
 end
+# factorial(n) on Int overflows for n > 20; BigInt keeps the result exact
+_exact_factorial(n::Integer) = n <= 20 ? factorial(n) : factorial(big(n))
+
 # whether a transform result still contains an unevaluated integral-definition fallback
 _has_integral(x) = (y = unwrap(x); y isa SymbolicT && SU.query(z -> iscall(z) && operation(z) isa Integral, y))
 
@@ -103,7 +106,7 @@ function _build_laplace_ruleset(trig_reduce::Bool)
     return MatchMaker.RuleSet(MatchMaker.CompiledRule[
     MatchMaker.mmrule(SConst(1) => 1/s),
     MatchMaker.mmrule(t => 1/s^2),
-    MatchMaker.mmrule(t^slot(n) => (v -> factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
+    MatchMaker.mmrule(t^slot(n) => (v -> _exact_factorial(unwrap_const(v[n])) / MatchMaker.getparam(v, LAP_S)^(v[n] + 1));
                       vars = Dict(n => MatchMaker.slotspec(_is_nonneg_int))),
     # `sqrt(t)` and `t^(1//2)` are distinct stored forms — both are listed
     MatchMaker.mmrule(t^(1//2) => term(sqrt, pi)/(2 * s^(3/2))),
@@ -158,10 +161,25 @@ function _build_laplace_ruleset(trig_reduce::Bool)
         sv = MatchMaker.getparam(v, LAP_S);
         _has_integral(G) ? nothing : unwrap(expand_derivatives(-(Differential(sv))(G)))
     ))),
-    MatchMaker.mmrule(f(optional(a) + t) => (v -> let # t-shift rule (a = 0 covers f(t))
+    # t-shift rule (a = 0 covers f(t)). L{f(t+a)} = exp(as)F(s) assumes f(u) = 0
+    # for u < 0, so it holds only for a <= 0. For a > 0 the advance needs the
+    # correction exp(as)*(F(s) - ∫₀ᵃ f(u)e^(-su)du); a shift of unknown sign
+    # must not fire.
+    MatchMaker.mmrule(f(optional(a) + t) => (v -> let
         sv = MatchMaker.getparam(v, LAP_S)
         Fv = MatchMaker.getparam(v, LAP_F)
-        SU._iszero(v[a]) ? Fv(sv) : exp(v[a] * sv) * Fv(sv)
+        av = v[a]
+        SU._iszero(av) && return Fv(sv)
+        ua = unwrap_const(av)
+        ua isa Real || return nothing
+        if ua <= 0
+            exp(av * sv) * Fv(sv)
+        else
+            fv = MatchMaker.getparam(v, LAP_FUN)
+            uv = Symbolics.variable(:𝑢)
+            I = Integral(uv in ClosedInterval(Num(0), Num(av)))
+            exp(av * sv) * (Fv(sv) - I(fv(uv) * exp(-sv * uv)))
+        end
     end); vars = vs_shift_a, constraints = cons_a),
 ], MatchMaker.DiscrimNet)
 end
@@ -172,24 +190,25 @@ end
 
 const _LAPLACE_RULESET_NOREDUCE = LaplaceRuleSetCache(nothing)
 const _LAPLACE_RULESET_REDUCE = LaplaceRuleSetCache(nothing)
+const _INVERSE_LAPLACE_RULESET = LaplaceRuleSetCache(nothing)
 const _LAPLACE_RULESET_LOCK = ReentrantLock()
 
 function _init_laplace_rulesets()
     # Compiled patterns need the current process's hash-consed symbols.
     @atomic _LAPLACE_RULESET_NOREDUCE.ruleset = nothing
     @atomic _LAPLACE_RULESET_REDUCE.ruleset = nothing
+    @atomic _INVERSE_LAPLACE_RULESET.ruleset = nothing
     return nothing
 end
 
-function _laplace_ruleset(trig_reduce)
-    cache = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+function _laplace_ruleset(cache, build)
     cached = @atomic :acquire cache.ruleset
     cached === nothing || return cached
 
-    return lock(_LAPLACE_RULESET_LOCK) do
+    return @lock _LAPLACE_RULESET_LOCK begin
         ruleset = @atomic :acquire cache.ruleset
         if ruleset === nothing
-            ruleset = _build_laplace_ruleset(trig_reduce)
+            ruleset = build()
             # A downstream precompile workload can call laplace. Keep image caches empty.
             if ccall(:jl_generating_output, Cint, ()) == 0
                 @atomic :release cache.ruleset = ruleset
@@ -197,6 +216,11 @@ function _laplace_ruleset(trig_reduce)
         end
         return ruleset
     end
+end
+
+function _laplace_ruleset(trig_reduce)
+    cache = trig_reduce ? _LAPLACE_RULESET_REDUCE : _LAPLACE_RULESET_NOREDUCE
+    return _laplace_ruleset(cache, () -> _build_laplace_ruleset(trig_reduce))
 end
 
 function transform_rules(f, t, F, s; trig_reduce=false)
@@ -406,7 +430,7 @@ function _build_inverse_laplace_ruleset()
         MatchMaker.mmrule(1 / (s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
             nn = unwrap_const(v[n])
-            tv^(nn - 1) * _lp_exp_shift(v[a], tv) / factorial(nn - 1)
+            tv^(nn - 1) * _lp_exp_shift(v[a], tv) / _exact_factorial(nn - 1)
         end); vars = vs_power, constraints = cons_a),
         MatchMaker.mmrule(1 / (s + optional(a))^slot(n) => (v -> let
             tv = MatchMaker.getparam(v, LAP_T)
@@ -483,21 +507,15 @@ function _build_inverse_laplace_ruleset()
     ], MatchMaker.DiscrimNet)
 end
 
-# typed global populated in `__init__` for the same reason as the forward rule sets
-global _INVERSE_LAPLACE_RULESET::MatchMaker.RuleSet{MatchMaker.DiscrimNet}
-
-function _init_inverse_laplace_ruleset()
-    global _INVERSE_LAPLACE_RULESET = _build_inverse_laplace_ruleset()
-    return nothing
-end
-
 # F and f aren't used here, but are here for future-proofing
 function inverse_transform_rules(F, s, f, t)
     s, t = value(s), value(t)
     params = Dict{Symbol, SymbolicUtils.BasicSymbolic{SymbolicUtils.SymReal}}(
         LAP_T => t, LAP_S => s,
     )
-    return MatchMaker.RuleWorkspace(_INVERSE_LAPLACE_RULESET; params)
+    return MatchMaker.RuleWorkspace(
+        _laplace_ruleset(_INVERSE_LAPLACE_RULESET, _build_inverse_laplace_ruleset); params
+    )
 end
 
 # Inverse transform of a proper rational term (A*s + B)/(a*s^2 + b*s + c) with an
