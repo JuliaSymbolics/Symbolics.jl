@@ -17,3 +17,5 @@ jobs:
     name: "Runic"
     uses: "SciML/.github/.github/workflows/runic.yml@v1"
     secrets: "inherit"
+    with:
+      exclude: "test/build_function_tests"

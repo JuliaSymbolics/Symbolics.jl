@@ -1,5 +1,3 @@
-:(
-    function (x)
-        return (adjoint)(x)
-    end
-)
+:(function (x,)
+      (adjoint)(x)
+  end)

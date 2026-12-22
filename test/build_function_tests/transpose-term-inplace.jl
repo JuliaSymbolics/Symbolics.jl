@@ -1,5 +1,3 @@
-:(
-    function (ˍ₋out, x)
-        return (copy!)(ˍ₋out, (adjoint)(x))
-    end
-)
+:(function (ˍ₋out, x)
+      (copy!)(ˍ₋out, (adjoint)(x))
+  end)
