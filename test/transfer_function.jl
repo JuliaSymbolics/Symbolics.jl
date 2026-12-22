@@ -255,6 +255,9 @@ end
     k = setprecision(() -> big(1) / 3, BigFloat, 512)
     G = setprecision(() -> transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), k, s), BigFloat, 32)
     @test Symbolics.value(G[1]) == setprecision(() -> Rational{BigInt}(k), BigFloat, 512)
+    for x in (big"-0.1", big"3e100", big"-7e-100", big"0.0")
+        @test Symbolics._rational(x) == Rational{BigInt}(x)
+    end
     for p in (32, 256, 512)
         setprecision(BigFloat, p) do
             for exact in (true, false)

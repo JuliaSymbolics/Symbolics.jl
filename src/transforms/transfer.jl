@@ -64,7 +64,8 @@ function transfer_function(
     Cm = C isa AbstractVector ? permutedims(collect(C)) : collect(C)
     Dm = D isa Real ? fill(D, 1, 1) : collect(D)
     ny, nu = size(Cm, 1), size(Bm, 2)
-    size(A, 2) == nx || throw(DimensionMismatch(lazy"`A` must be square, got size $(size(A))"))
+    size(A, 2) == nx ||
+        throw(DimensionMismatch(lazy"`A` must be square, got size $(size(A))"))
     size(B, 1) == nx ||
         throw(DimensionMismatch(lazy"`B` must have $nx rows, got size $(size(B))"))
     size(Cm, 2) == nx ||
@@ -137,7 +138,7 @@ _rational(x::Real) = Rational{BigInt}(x)
 function _rational(x::BigFloat)
     # `x == m * 2^e / sign`
     m, e, sign = Base.decompose(x)
-    return (big(m) * sign << max(e, 0)) // (big(1) << max(-e, 0))
+    return ((sign * big(m)) << max(e, 0)) // (big(1) << max(-e, 0))
 end
 
 # `q` rounded to the nearest `Float64`, ties to even
