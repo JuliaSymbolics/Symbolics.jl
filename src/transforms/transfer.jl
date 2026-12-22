@@ -95,7 +95,7 @@ function transfer_function(
     Af, Bf, Cf, Df = map(X -> map(fraction, X), (collect(A), Bm, Cm, Dm))
     function denominator_matrix(cols)
         E, AB = _clear_denominators([Af Bf[:, cols]])
-        M = DP.Polynomial[(i == j ? _times(E[i], sp) : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
+        M = _Polynomial[(i == j ? _times(E[i], sp) : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
         return M, AB, _determinant(M, o)
     end
     _vanishes(atoms, denominator_matrix(1:0)[3]) &&
@@ -103,7 +103,7 @@ function transfer_function(
     narrow(p) = Num(
         SymbolicUtils.from_poly(
             atoms,
-            DP.Polynomial(
+            MP.polynomial(
                 SymbolicUtils.PolyCoeffT[_narrow(c) for c in MP.coefficients(p)],
                 MP.monomials(p)
             )
@@ -114,7 +114,7 @@ function transfer_function(
         M, AB, detM = denominator_matrix(j:j)
         for i in 1:ny
             F, CD = _clear_denominators([Cf[i:i, :] Df[i:i, j:j]])
-            bordered = DP.Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
+            bordered = _Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
             num = _determinant(bordered, o)
             den = _times(F[1], detM)
             # `/` divides the coefficients of a monomial denominator and of the numerator in the
@@ -164,8 +164,12 @@ end
 
 _complexf64(z::Complex{Rational{BigInt}}) = ComplexF64(_float64(real(z)), _float64(imag(z)))
 
+# The type of the stored polynomials, derived from SymbolicUtils' variables: in DynamicPolynomials
+# 0.7 it is not a `DynamicPolynomials.Polynomial`, which is for another variable order
+const _Polynomial = MP.polynomial_type(SymbolicUtils.PolyVarT, Rational{BigInt})
+
 # The factors of a denominator, as `polynomial => multiplicity`
-const _Factors = Dict{DP.Polynomial, Int}
+const _Factors = Dict{_Polynomial, Int}
 
 # `x` as `(numerator, factors of the denominator)`, with exact coefficients. Anything but
 # `+`, `*`, `/` and integer powers becomes a variable of its own, recorded in `atoms`.
@@ -268,10 +272,7 @@ function _vanishes(atoms, p)
     # rebuilding and expanding can expose further terms to cancel; bounded in case it cycles
     for _ in 1:4
         iszero(p) && return true
-        rebuilt = SymbolicUtils.from_poly(
-            atoms,
-            DP.Polynomial(SymbolicUtils.PolyCoeffT[c for c in MP.coefficients(p)], MP.monomials(p))
-        )
+        rebuilt = SymbolicUtils.from_poly(atoms, p)
         q = first(_fraction!(atoms, rebuilt))
         q == p && return false
         p = q
@@ -319,7 +320,7 @@ end
 function _expand(common, den = _Factors())
     return mapfoldl(
         ((p, k),) -> _polynomial_power(p, k - get(den, p, 0)), _times, common;
-        init = MP.polynomial(big(1) * one(SymbolicUtils.PolyVarT))
+        init = MP.polynomial(one(Rational{BigInt}) * one(SymbolicUtils.PolyVarT))
     )
 end
 
@@ -333,8 +334,8 @@ end
 # Returns `(d, P)` with `P == d .* X` row-wise, for `X` a matrix of `_fraction!` results, and
 # no fractions left in `P`, so that like terms cancel in the determinants.
 function _clear_denominators(X::AbstractMatrix)
-    d = Vector{DP.Polynomial}(undef, size(X, 1))
-    P = Matrix{DP.Polynomial}(undef, size(X))
+    d = Vector{_Polynomial}(undef, size(X, 1))
+    P = Matrix{_Polynomial}(undef, size(X))
     for i in axes(X, 1)
         fractions = X[i, :]
         common = mergewith(max, _Factors(), map(last, fractions)...)
@@ -349,9 +350,9 @@ end
 
 # Division-free Laplace expansion, memoised on the set of remaining columns. Zero entries
 # are skipped, so sparse matrices stay cheap.
-function _determinant(M::Matrix{DP.Polynomial}, unit)
+function _determinant(M::Matrix{_Polynomial}, unit)
     n = size(M, 1)
-    memo = Dict{BitSet, DP.Polynomial}()
+    memo = Dict{BitSet, _Polynomial}()
     function minor_det(row, cols)
         row > n && return unit
         return get!(memo, cols) do
