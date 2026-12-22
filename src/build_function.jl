@@ -420,7 +420,11 @@ function _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
 
     oop, iip = iip_config
     if oop
-        oop_expr = Func(dargs, [], postprocess_fbody(make_array(parallel, dargs, rhss, similarto)))
+        # `cse` and `optimize` see one generated function at a time, so a split group would
+        # repeat work shared between its parts; such builds keep each group whole
+        oop_parallel = parallel isa ShardedForm{false} && (cse || optimize !== nothing) ?
+            ShardedForm(nothing, parallel.ncalls) : parallel
+        oop_expr = Func(dargs, [], postprocess_fbody(make_array(oop_parallel, dargs, rhss, similarto)))
         if wrap_code[1] !== nothing
             oop_expr = wrap_code[1](oop_expr)
         end
@@ -503,56 +507,65 @@ function _shard_func(s::ShardedForm, closed_args, arr, similarto)
 end
 
 function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
-    whole = _make_array(arr, similarto)
+    whole = Func(closed_args, [], _make_array(arr, similarto))
     if !_splits(s, arr)
-        return Func(closed_args, [], whole)
+        return whole
     end
-    # The parts return their raw elements, so that the group promotes its element type
-    # exactly like the single array literal it replaces: promotion is not associative.
-    fs = _shard_parts(s, closed_args, arr, similarto)
-    split = SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], ShardGroupArray{length(arr)}())
-    return Func(closed_args, [], ShardBranch(similarto, split, whole))
+    slices = _shard_slices(s, arr)
+    parts = map(slices) do slice
+        Func(closed_args, [], Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice))))
+    end
+    funcs = [whole; parts]
+    group = ShardGroup(similarto, map(length, slices))
+    return SpawnFetch{ShardGroup}(funcs, [closed_args for _ in funcs], group)
 end
 
 # splitting only makes progress with at least two parts of at least one element
 _splits(s, arr) = s.cutoff !== nothing && s.ncalls >= 2 && length(arr) > max(s.cutoff, 1)
 
-function _shard_parts(s, closed_args, arr, similarto)
+# the slices left after splitting recursively until none has more than `cutoff` elements
+function _shard_slices(s, arr)
+    _splits(s, arr) || return [arr]
     per_part = ceil(Int, length(arr) / s.ncalls)
-    return map(collect(Iterators.partition(arr, per_part))) do slice
-        body = if _splits(s, slice)
-            fs = _shard_parts(s, closed_args, slice, similarto)
-            SpawnFetch{typeof(s)}(fs, [closed_args for _ in fs], ShardParts)
-        else
-            Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice)))
-        end
-        Func(closed_args, [], body)
-    end
+    return reduce(vcat, [_shard_slices(s, slice) for slice in Iterators.partition(arr, per_part)])
 end
 
-# A shard part returns a tuple of elements, or a `ShardParts` of the parts it was split into.
-# The parts are not stored inline, which would copy all their elements at every level.
-struct ShardParts
-    parts::Vector{Any}
-    ShardParts(parts...) = new(Any[parts...])
-end
-
-# Only `Array` outputs are assembled from parts. The type of `similarto` may only be known
-# at run time, so both forms of a split group are generated.
-struct ShardBranch
+# A group with more than `cutoff` elements is a `SpawnFetch{ShardGroup}` of the group as
+# one function, followed by its parts as tuple-returning functions. It is not a function of
+# its own: the output type is only inferred if the parts are called where the group is used.
+struct ShardGroup
     similarto::Any
-    split::Any
-    whole::Any
+    lengths::Vector{Int}
 end
 
-function toexpr(b::ShardBranch, st)
-    similarto = toexpr(b.similarto, st)
+_shard_call(f, args, st) =
+    :($(drop_expr(@RuntimeGeneratedFunction(@__MODULE__, toexpr(f, st), false)))($(toexpr.(args, (st,))...),))
+
+# `[elems...]` promotes with `Base.promote_typeof`, which folds from the left since Julia
+# 1.11.0-beta2 (JuliaLang/julia#53665) and from the right before; promotion is not associative.
+const _PROMOTE_FROM_LEFT = VERSION >= v"1.11.0-beta2"
+
+function toexpr(p::SpawnFetch{ShardGroup}, st)
+    similarto = toexpr(p.combine.similarto, st)
     T = similarto isa Type ? similarto : :(typeof($similarto))
+    whole, parts... = map((f, a) -> _shard_call(f, a, st), p.exprs, p.args)
+    lengths = p.combine.lengths
+    names = [Symbol("##shard_part#", i) for i in eachindex(parts)]
+    eltype_name, out = Symbol("##shard_eltype"), Symbol("##shard_out")
+    order = _PROMOTE_FROM_LEFT ? names : reverse(names)
+    # only `Array` outputs are filled from the parts; the type may only be known at run time
     return :(
         if $_builds_array($T)
-            $(toexpr(b.split, st))
+            let
+                $((:($name = $part) for (name, part) in zip(names, parts))...)
+                $eltype_name = Union{}
+                $((:($eltype_name = $_promote_tuple($eltype_name, $name)) for name in order)...)
+                $out = Vector{$eltype_name}(undef, $(sum(lengths)))
+                $((:($_fill_tuple!($out, $offset, $name)) for (name, offset) in zip(names, cumsum(lengths) .- lengths))...)
+                $out
+            end
         else
-            $(toexpr(b.whole, st))
+            $whole
         end
     )
 end
@@ -567,56 +580,20 @@ _builds_array(::Type{<:Transpose{<:Any, P}}) where {P} = _builds_array(P)
 _builds_array(::Type{<:Adjoint{<:Any, P}}) where {P} = _builds_array(P)
 _builds_array(::Type{<:UpperTriangular{<:Any, P}}) where {P} = _builds_array(P)
 
-# same result as the array literal `[elems...]` of all the elements of the parts
-struct ShardGroupArray{N} end
-
-function (::ShardGroupArray{N})(parts...) where {N}
-    group = ShardParts(parts...)
-    out = Vector{_promote_part(Union{}, group)}(undef, N)
-    _fill_part!(out, 0, group)
-    return out
+# `promote_type` folded over the element types of a tuple, unrolled so that it infers
+@generated function _promote_tuple(::Type{S}, elems::Tuple) where {S}
+    ex = :S
+    types = fieldtypes(elems)
+    for T in (_PROMOTE_FROM_LEFT ? types : reverse(types))
+        ex = _PROMOTE_FROM_LEFT ? :(promote_type($ex, $T)) : :(promote_type($T, $ex))
+    end
+    return ex
 end
 
-# `[elems...]` promotes with `Base.promote_typeof`, which folds from the left since Julia
-# 1.11.0-beta2 (JuliaLang/julia#53665) and from the right before; promotion is not associative.
-const _PROMOTE_FROM_LEFT = VERSION >= v"1.11.0-beta2"
-
-# Loops rather than splatting: a long tuple splatted into a call is not resolved at compile time.
-function _promote_part(::Type{T}, elems::Tuple) where {T}
-    S = T
-    if _PROMOTE_FROM_LEFT
-        for x in elems
-            S = promote_type(S, typeof(x))
-        end
-    else
-        for i in length(elems):-1:1
-            S = promote_type(typeof(elems[i]), S)
-        end
-    end
-    return S
-end
-
-function _promote_part(::Type{T}, p::ShardParts) where {T}
-    S = T
-    for part in (_PROMOTE_FROM_LEFT ? p.parts : Iterators.reverse(p.parts))
-        S = _promote_part(S, part)
-    end
-    return S
-end
-
-function _fill_part!(out, i, elems::Tuple)
-    for x in elems
-        i += 1
-        @inbounds out[i] = x
-    end
-    return i
-end
-
-function _fill_part!(out, i, p::ShardParts)
-    for part in p.parts
-        i = _fill_part!(out, i, part)
-    end
-    return i
+# unrolled so that tuples with mixed element types are stored without dynamic dispatch
+@generated function _fill_tuple!(out, offset, elems::Tuple)
+    stores = [:(@inbounds out[offset + $i] = elems[$i]) for i in 1:fieldcount(elems)]
+    return Expr(:block, stores..., nothing)
 end
 
 struct Funcall{F, T}
@@ -659,7 +636,7 @@ function toexpr(p::SpawnFetch{ShardedForm{false}}, st)
     args = isnothing(p.args) ?
               Iterators.repeated((), length(p.exprs)) : p.args
     spawns = map(p.exprs, args) do thunk, a
-        :($(drop_expr(@RuntimeGeneratedFunction(@__MODULE__, toexpr(thunk, st), false)))($(toexpr.(a, (st,))...),))
+        thunk isa SpawnFetch{ShardGroup} ? toexpr(thunk, st) : _shard_call(thunk, a, st)
     end
     quote
         $(toexpr(p.combine, st))($(spawns...))

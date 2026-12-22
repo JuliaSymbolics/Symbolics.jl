@@ -490,11 +490,9 @@ end
 end
 
 @testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
-    function leaf_lengths(f)
-        body = f.body isa Symbolics.ShardBranch ? f.body.split : f.body
-        return body isa Symbolics.SpawnFetch ?
-            mapreduce(leaf_lengths, vcat, body.exprs) : [length(body.elems)]
-    end
+    # a split group holds the whole group first, then its parts
+    leaf_lengths(f) = f isa Symbolics.SpawnFetch{Symbolics.ShardGroup} ?
+        mapreduce(leaf_lengths, vcat, f.exprs[2:end]) : [length(f.body.elems)]
     @variables x
     # (length, cutoff, ncalls), including lengths that do not divide evenly
     for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))
@@ -576,7 +574,13 @@ end
 # measured in a specialized function, like `_allocs` below
 _allocated(f::F, x) where {F} = (f(x); @allocated f(x))
 
-@testset "Out-of-place ShardedForm costs no more for wrapped and static inputs" begin
+# the same `ncalls` groups, each built as one array
+sharded_without_cutoff(exprs, u) = build_function(
+    exprs, collect(u); parallel = Symbolics.ShardedForm(nothing, 4), expression = Val(false),
+    iip_config = (true, false)
+)[1]
+
+@testset "Out-of-place ShardedForm costs no more than without a cutoff" begin
     @variables u[1:32]
     exprs = [u[mod1(i, 32)] + i for i in 1:1501]
     sharded(; kwargs...) = build_function(
@@ -584,7 +588,7 @@ _allocated(f::F, x) where {F} = (f(x); @allocated f(x))
         iip_config = (true, false), kwargs...
     )[1]
     default = sharded()
-    control = sharded(; similarto = Array)
+    unsplit = sharded_without_cutoff(exprs, u)
     big = collect(1.0:100.0)
     expected = [big[mod1(i, 32) + 1] + i for i in 1:1501]
     row = reshape(big[2:33], 1, 32)
@@ -595,20 +599,49 @@ _allocated(f::F, x) where {F} = (f(x); @allocated f(x))
             reshape(view(transpose(big), 1, 2:33), 4, 8),
         )
         @test default(input)::Vector{Float64} == expected
-        # a few KiB for boxing the wrapper in nested calls
-        @test _allocated(default, input) <= _allocated(control, input) + 4096
+        @test only(Base.return_types(default, (typeof(input),))) == Vector{Float64}
+        @test _allocated(default, input) <= _allocated(unsplit, input)
     end
 
     # other array types are built by one `create_array` call, as without a cutoff
-    unsplit = build_function(
-        exprs, collect(u); parallel = Symbolics.ShardedForm(nothing, 4), expression = Val(false),
-        iip_config = (true, false)
-    )[1]
     for input in (SVector{32}(big[2:33]), MVector{32}(big[2:33]))
         out = default(input)
         @test out isa AbstractVector{Float64} && out == expected
-        @test _allocated(default, input) <= _allocated(unsplit, input) + 256
+        @test _allocated(default, input) <= _allocated(unsplit, input)
     end
+
+    # constant outputs among the others, and parts of `cutoff` elements
+    mixed = [i % 3 == 0 ? Num(i) : u[mod1(i, 32)] + i for i in 1:1280]
+    f = build_function(
+        mixed, collect(u); parallel = Symbolics.ShardedForm(), expression = Val(false),
+        iip_config = (true, false)
+    )[1]
+    g = sharded_without_cutoff(mixed, u)
+    input = big[2:33]
+    @test f(input)::Vector{Float64} == g(input)
+    @test only(Base.return_types(f, (typeof(input),))) == Vector{Float64}
+    @test _allocated(f, input) <= _allocated(g, input)
+end
+
+const COUNTED_CALLS = Ref(0)
+_counted_sin(x) = (COUNTED_CALLS[] += 1; sin(x))
+@register_symbolic _counted_sin(x::Real)
+
+@testset "Out-of-place ShardedForm eliminates common subexpressions" begin
+    @variables x
+    function calls(input, cutoff)
+        f = build_function(
+            fill(_counted_sin(x), 8), [x]; parallel = Symbolics.ShardedForm(cutoff, 2),
+            cse = true, expression = Val(false), iip_config = (true, false)
+        )[1]
+        COUNTED_CALLS[] = 0
+        @test Base.invokelatest(f, input) == fill(sin(1.0), 8)
+        return COUNTED_CALLS[]
+    end
+    # once in each of the `ncalls` groups, whatever the cutoff
+    @test calls([1.0], 2) == 2
+    @test calls([1.0], 4) == 2
+    @test calls(SVector(1.0), 2) == 2
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin
