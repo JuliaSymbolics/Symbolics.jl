@@ -811,8 +811,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     # The partial of an argument which contributes nothing is never needed, and
                     # its rule may not even be defined for it.
                     isarray = SymbolicUtils.is_array_shape(shape(a))
-                    (isarray ? _occurs_in(D.x, a) : occursin_info(D.x, a, false)) || continue
-                    # `nothing` for an array-valued argument which depends on `D.x`
+                    (isarray ? _occurs_in(D.x, a) : _occurs_in_scalar(D.x, a)) || continue
+                    # `nothing` for an argument which depends on `D.x` and has no tangent
                     t2 = try
                         if isarray
                             _has_zero_tangent(D, a; throw_no_derivative) ? COMMON_ZERO : nothing
@@ -820,13 +820,18 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                             executediff(D, a; throw_no_derivative)
                         end
                     catch err
-                        err isa DerivativeNotDefinedError && _is_zero_partial_at(arr, i, arg) || rethrow()
-                        continue
+                        # a scalar computed from an array without a rule has no chain
+                        # rule either
+                        if !_is_array_expression_error(err)
+                            err isa DerivativeNotDefinedError && _is_zero_partial_at(arr, i, arg) || rethrow()
+                            continue
+                        end
+                        nothing
                     end
                     t2 === nothing || !_vanishes(t2) || continue
                     _is_zero_partial_at(arr, i, arg) && continue
                     if t2 === nothing
-                        # there is no chain rule through an array-valued argument
+                        # there is no chain rule through this argument
                         throw_no_derivative && throw(DerivativeNotDefinedError(arr, i))
                         return D(arg)
                     end
@@ -987,6 +992,19 @@ end
 
 # Whether the `i`th argument is repeated in, or nested with, another argument which depends
 # on `x`.
+_is_array_expression_error(err) =
+    err isa ErrorException && occursin("array expressions", err.msg)
+
+# `occursin_info` throws on an array inside the scalar `a`, where only occurrence is needed
+function _occurs_in_scalar(x::SymbolicT, a::SymbolicT)
+    return try
+        occursin_info(x, a, false)
+    catch err
+        _is_array_expression_error(err) || rethrow()
+        _occurs_in(x, a)
+    end
+end
+
 function _overlaps_other_argument(x::SymbolicT, args, i::Int)
     a = args[i]
     return any(eachindex(args)) do j

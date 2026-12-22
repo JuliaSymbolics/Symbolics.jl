@@ -649,3 +649,32 @@ end
     Symbolics.clear_derivative_caches!()
     @test Symbolics.SU.is_caching_enabled(Symbolics._slice_elements)
 end
+
+@register_array_symbolic constant_first(x) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+constant_first(x) = [1, x]
+@register_derivative constant_first(x) 1 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}([0, 1])
+
+total(z::AbstractVector) = sum(z)
+@register_symbolic total(z::AbstractVector)
+
+@testset "a scalar argument computed from an array stays unevaluated" begin
+    for a in (total(u), total(u[1:2]), total(2u), total(u) + u[1])
+        ex = constant_first(a)[2]
+        d = Symbolics.derivative(ex, u[1])
+        @test is_derivative(unwrap(d))
+        @test isequal(Symbolics.jacobian([ex], [u[1]])[1, 1], d)
+        @test isequal(Symbolics.sparsejacobian([ex], [u[1]])[1, 1], d)
+        @test_throws Symbolics.DerivativeNotDefinedError Symbolics.derivative(
+            ex, u[1]; throw_no_derivative = true)
+        # the partial of the first output is zero, so it needs no tangent
+        @test iszero(Symbolics.jacobian([constant_first(a)[1]], [u[1]])[1, 1])
+    end
+    # an array without the variable is still no dependence
+    other = constant_first(total(u[2:3]) + u[1])[2]
+    @test iszero(Symbolics.jacobian([constant_first(total(u[2:3]))[2]], [u[1]])[1, 1])
+    @test is_derivative(unwrap(Symbolics.derivative(other, u[1])))
+end
