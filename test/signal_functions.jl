@@ -243,7 +243,13 @@ end
     @test isequal(d(dirac(t)), dirac(t, 1))
     @test isequal(d(d(heaviside(t))), dirac(t, 1))
     @test isequal(d(dirac(t, 1)), dirac(t, 2))
-    @test Symbolics.is_derivative(Symbolics.unwrap(d(diraccomb(t, T))))
+    # no rule for the comb: the whole derivative stays unevaluated, without a chain rule factor
+    for ex in (diraccomb(t, T), diraccomb(2t, 1), diraccomb(t, 2 - t), diraccomb(1, t^2))
+        @test isequal(d(ex), D(ex))
+        @test isequal(d(d(ex)), D(D(ex)))
+        @test isequal(d(a * ex), a * D(ex))
+    end
+    @test iszero(d(diraccomb(a, T)))
     @test_throws OverflowError d(dirac(t, typemax(Int)))
     for x in (t, Symbolics.unwrap(t))
         @test_throws DomainError dirac(x, -1)
