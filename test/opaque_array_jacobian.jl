@@ -288,3 +288,156 @@ no_rule(y) = y
         )
     end
 end
+
+@variables x y
+
+function check_entry(expr, var, expected)
+    J = Symbolics.jacobian([expr], [var])
+    @test isequal(J[1, 1], expected)
+    @test isequal(Symbolics.sparsejacobian([expr], [var])[1, 1], expected)
+end
+
+@testset "the integration variable of an integral is bound" begin
+    I = Integral(x in Symbolics.DomainSets.ClosedInterval(0, 1))
+    check_entry(I(Mp * x), x, 0)
+    check_entry(I(Mp * x) + x, x, 1)
+    check_entry(I(I(Mp * x)) + x, x, 1)
+    @test Symbolics.jacobian_sparsity([I(Mp * x)], [x]) == sparse([1], [1], true, 1, 1)
+    # negative controls: the integrand or a limit depends on the variable
+    Iy = Integral(x in Symbolics.DomainSets.ClosedInterval(0, y))
+    for ex in (I(Mp * y), I(Mp * x * y), Iy(Mp * x))
+        @test_throws ArgumentError Symbolics.jacobian([ex], [y])
+        @test_throws ArgumentError Symbolics.sparsejacobian([ex], [y])
+        @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], [y])
+    end
+    # an array argument holding only the bound variable is independent of it
+    check_entry(foo(I(x))[1], x, 0)
+    check_entry(bar([I(x), y])[1], x, 0)
+end
+
+constant_kernel(z) = 2
+@register_symbolic constant_kernel(z)
+@register_derivative constant_kernel(z) 1 (z - z)
+
+@testset "strict mode skips arguments whose derivative is zero" begin
+    for ex in (
+        outer_arr(constant_kernel(x))[1], outer_arr(ifelse(x > 0, 1, 2))[1],
+        bar([constant_kernel(x), y])[1],
+    )
+        @test iszero(Num(expand_derivatives(Differential(x)(ex); throw_no_derivative = true)))
+        @test iszero(Symbolics.jacobian([ex], [x]; throw_no_derivative = true)[1, 1])
+        @test iszero(Symbolics.sparsejacobian([ex], [x]; throw_no_derivative = true)[1, 1])
+    end
+    for ex in (foo(x)[1], bar([x, y])[1])
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(
+            Differential(x)(ex); throw_no_derivative = true
+        )
+    end
+end
+
+@register_array_symbolic array_rule(v::AbstractVector) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+array_rule(v::AbstractVector) = v
+@register_derivative array_rule(v) 1 Symbolics.SymbolicUtils.Const{Symbolics.SymbolicUtils.SymReal}([1, 2])
+
+@testset "a partial derivative wrt an array argument cannot be chained" begin
+    for a in (u, u[1:2], 2 .* u, bar(u))
+        ex = array_rule(a)[1]
+        @test is_derivative(unwrap(Symbolics.jacobian([ex], [u[1]])[1, 1]))
+        @test_throws Symbolics.DerivativeNotDefinedError expand_derivatives(
+            Differential(u[1])(ex); throw_no_derivative = true
+        )
+    end
+    @test iszero(Symbolics.jacobian([array_rule(u[1:2])[1]], [u[3]])[1, 1])
+end
+
+pair_step(a, b) = a + b
+@register_symbolic pair_step(a, b)
+@register_array_symbolic arr_result(z) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+arr_result(z) = [z, 2z]
+
+shared_graph(node, depth) = depth == 0 ? node : (n = shared_graph(node, depth - 1); pair_step(n, n))
+
+@testset "occurrence in a shared expression graph is searched once per node" begin
+    ex = unwrap(arr_result(shared_graph(u[1], 20))[1])
+    absent = unwrap(u[2])
+    @test !Symbolics._occurs_in(absent, ex)
+    @test (@allocated Symbolics._occurs_in(absent, ex)) < 100_000
+    @test iszero(Num(expand_derivatives(Differential(u[2])(ex))))
+    selected = unwrap(arr_result(shared_graph(u[1], 3))[1])
+    @test !iszero(Symbolics.jacobian([selected], [u[1]])[1, 1])
+end
+
+drop_both(a, b) = a
+@register_symbolic drop_both(a, b)
+@register_derivative drop_both(a, b) 1 (a - a)
+@register_derivative drop_both(a, b) 2 (a - a)
+
+@testset "pruning zero partials visits a shared graph once per node" begin
+    ex = [Mp * shared_graph(drop_both(u[1], u[2]), 20)]
+    vars = [u[1]]
+    check() = Symbolics._check_no_array_symbol_operands(ex, vars)
+    @test check() === nothing
+    @test (@allocated check()) < 100_000
+end
+
+function disjoint_slices(a, n)
+    rows = collect(takeslice(a[1:n]))
+    cols = collect(a[(n + 1):(2n)])
+    return rows, cols
+end
+
+# fresh symbols for every size, so that no cache holds an answer for them
+function slice_jacobian_bytes(name, n)
+    a = only(@variables $name[1:(2n)])
+    rows, cols = disjoint_slices(a, n)
+    bytes = @allocated J = Symbolics.jacobian(rows, cols)
+    @test all(iszero, J)
+    return bytes
+end
+
+@testset "disjoint literal slices are not rescanned for every pair" begin
+    slice_jacobian_bytes(:warmup, 4)
+    small = slice_jacobian_bytes(:small, 64)
+    large = slice_jacobian_bytes(:large, 128)
+    # quadratic growth is 4x, rescanning the slice for every pair is 8x
+    @test large < 6 * small
+end
+
+function selected_slice_bytes(name, n)
+    a = only(@variables $name[1:n])
+    rows = collect(takeslice(a[1:n]))
+    cols = collect(a)
+    bytes = @allocated J = Symbolics.jacobian(rows, cols)
+    @test all(j -> is_derivative(unwrap(j)), J)
+    return bytes
+end
+
+@testset "selected literal slices are not rescanned for every pair" begin
+    selected_slice_bytes(:warmup_sel, 4)
+    small = selected_slice_bytes(:small_sel, 64)
+    large = selected_slice_bytes(:large_sel, 128)
+    @test large < 6 * small
+end
+
+@testset "distinct literal slices of one array keep distinct cache entries" begin
+    function patterns()
+        return map((1:2, 2:3, 1:2)) do r
+            ex = collect(takeslice(u[r]))
+            fwd = Symbolics.jacobian(ex, collect(u))
+            rev = Symbolics.jacobian(ex, reverse(collect(u)))
+            (findall(!iszero, vec(any(!iszero, fwd; dims = 1))), findall(!iszero, vec(any(!iszero, rev; dims = 1))))
+        end
+    end
+    expected = (([1, 2], [3, 4]), ([2, 3], [2, 3]), ([1, 2], [3, 4]))
+    @test patterns() == expected
+    tasks = [Threads.@spawn(patterns()) for _ in 1:2]
+    @test all(t -> fetch(t) == expected, tasks)
+end
