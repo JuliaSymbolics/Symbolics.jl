@@ -123,6 +123,16 @@ end
     @test diraccomb(3, Inf) == 0
     # an off-grid argument stays off the grid at any `BigFloat` precision
     @test setprecision(() -> diraccomb(nextfloat(1.0), BigFloat(1)), BigFloat, 24) == 0
+    # nor does one with more precision than the current one
+    wide, grid = nextfloat(BigFloat(1; precision = 512)), (big(2)^511 + 1) // big(2)^511
+    for bits in (24, 256)
+        setprecision(BigFloat, bits) do
+            @test diraccomb(wide, 1) == diraccomb(1, wide) == diraccomb(prevfloat(wide, 2), 1) == 0
+            @test_throws DomainError diraccomb(wide, grid)
+            @test_throws DomainError diraccomb(-grid, wide)
+            @test_throws DomainError diraccomb(3 * grid, wide)
+        end
+    end
     # a nonzero float is never a multiple of an irrational period
     @test diraccomb(Float64(π), π) == diraccomb(2.0, π) == diraccomb(-3, π) == 0
     @test_throws DomainError diraccomb(0.0, π)

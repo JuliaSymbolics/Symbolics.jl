@@ -206,6 +206,13 @@ function diraccomb(t::Real, T::Real)
     return convert(float(promote_type(typeof(t), typeof(T))), value)
 end
 
+_exact_rational(x) = Rational{BigInt}(x)
+# Base's conversion rounds a `BigFloat` to the current precision first.
+function _exact_rational(x::BigFloat)
+    num, pow, den = Base.decompose(x)  # `x == num * 2^pow / den`
+    return (num * big(2)^max(pow, 0)) // (den * big(2)^max(-pow, 0))
+end
+
 # Zero exactly when `t` is a multiple of `T`.
 function _comb_remainder(t::Real, T::Real)
     # Integers, rationals and floats are all rationals, so decide exactly. `rem` of `Float64`s is
@@ -216,7 +223,7 @@ function _comb_remainder(t::Real, T::Real)
         T isa AbstractIrrational && return float(t)  # only `0` is a multiple of an irrational
         if T isa rational && isfinite(T)
             Float64(t) == t && Float64(T) == T && return rem(Float64(t), Float64(T))
-            return iszero(rem(Rational{BigInt}(t), Rational{BigInt}(T))) ? 0.0 : 1.0
+            return iszero(rem(_exact_rational(t), _exact_rational(T))) ? 0.0 : 1.0
         end
     end
     return rem(float(t), float(T))
