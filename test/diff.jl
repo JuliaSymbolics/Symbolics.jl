@@ -46,26 +46,28 @@ dcsch = D(csch(t))
 
 # Chain rule
 dsinsin = D(sin(sin(t)))
-test_equal(expand_derivatives(dsinsin), cos(sin(t))*cos(t))
+test_equal(expand_derivatives(dsinsin), cos(sin(t)) * cos(t))
 
-d1 = D(sin(t)*t)
-d2 = D(sin(t)*cos(t))
-@test isequal(expand_derivatives(d1), simplify(t*cos(t)+sin(t)))
-@test isequal(expand_derivatives(d2), cos(t)^2-sin(t)^2)
+d1 = D(sin(t) * t)
+d2 = D(sin(t) * cos(t))
+@test isequal(expand_derivatives(d1), simplify(t * cos(t) + sin(t)))
+@test isequal(expand_derivatives(d2), cos(t)^2 - sin(t)^2)
 
-eqs = [σ*(y-x),
-       x*(ρ-z)-y,
-       x*y - β*z]
+eqs = [
+    σ * (y - x),
+    x * (ρ - z) - y,
+    x * y - β * z,
+]
 jac = Symbolics.jacobian(eqs, [x, y, z])
-test_equal(jac[1,1], -1σ)
-test_equal(jac[1,2], σ)
-test_equal(jac[1,3], 0)
-test_equal(jac[2,1],  ρ - z)
-test_equal(jac[2,2], -1)
-test_equal(jac[2,3], -1x)
-test_equal(jac[3,1], y)
-test_equal(jac[3,2], x)
-test_equal(jac[3,3], -1β)
+test_equal(jac[1, 1], -1σ)
+test_equal(jac[1, 2], σ)
+test_equal(jac[1, 3], 0)
+test_equal(jac[2, 1], ρ - z)
+test_equal(jac[2, 2], -1)
+test_equal(jac[2, 3], -1x)
+test_equal(jac[3, 1], y)
+test_equal(jac[3, 2], x)
+test_equal(jac[3, 3], -1β)
 
 @testset "jacobian with SVector" begin
     @variables a b
@@ -96,7 +98,7 @@ end
 z = t + t^2
 test_equal(expand_derivatives(D(z)), 1 + t * 2)
 
-z = t-2t
+z = t - 2t
 test_equal(expand_derivatives(D(z)), -1)
 
 # Variable dependence checking in differentiation
@@ -107,8 +109,8 @@ test_equal(expand_derivatives(Dx(x)), 1)
 
 @variables x(t) y(t) z(t)
 
-@test isequal(expand_derivatives(D(x * y)), simplify(y*D(x) + x*D(y)))
-@test isequal(expand_derivatives(D(x * y)), simplify(D(x)*y + x*D(y)))
+@test isequal(expand_derivatives(D(x * y)), simplify(y * D(x) + x * D(y)))
+@test isequal(expand_derivatives(D(x * y)), simplify(D(x) * y + x * D(y)))
 
 test_equal(expand_derivatives(D(2t)), 2)
 @test isequal(expand_derivatives(D(2x)), 2D(x))
@@ -121,17 +123,21 @@ test_equal(expand_derivatives(D(2t)), 2)
 @test iszero(expand_derivatives(D(42)))
 @test all(iszero, Symbolics.gradient(42, [t, x, y, z]))
 @test all(iszero, Symbolics.hessian(42, [t, x, y, z]))
-foreach(test_equal, Symbolics.jacobian([t, x, 42], [t, x]),
-              Num[1  0
-                  Differential(t)(x)           1
-                  0  0])
+foreach(
+    test_equal, Symbolics.jacobian([t, x, 42], [t, x]),
+    Num[
+        1  0
+        Differential(t)(x)           1
+        0  0
+    ]
+)
 
 # issue 252
 @variables beta, alpha, delta
 @variables x1, x2, x3
 
 # expression
-tmp = beta * (alpha * exp(x1) * x2 ^ (alpha - 1) + 1 - delta) / x3
+tmp = beta * (alpha * exp(x1) * x2^(alpha - 1) + 1 - delta) / x3
 # derivative w.r.t. x1 and x2
 t1 = Symbolics.gradient(tmp, [x1, x2])
 @test_nowarn Symbolics.gradient(t1[1], [beta])
@@ -144,7 +150,7 @@ D = Differential(k)
 @variables t x(t)
 ∂ₜ = Differential(t)
 ∂ₓ = Differential(x)
-L = .5 * ∂ₜ(x)^2 - .5 * x^2
+L = 0.5 * ∂ₜ(x)^2 - 0.5 * x^2
 @test isequal(expand_derivatives(∂ₓ(L)), -1 * x)
 @test isequal(expand_derivatives(Differential(x)(L) - ∂ₜ(Differential(∂ₜ(x))(L))), -1 * (∂ₜ(∂ₜ(x)) + x))
 @test isequal(expand_derivatives(Differential(x)(L) - ∂ₜ(Differential(∂ₜ(x))(L))), (-1 * x) - ∂ₜ(∂ₜ(x)))
@@ -156,9 +162,9 @@ L = .5 * ∂ₜ(x)^2 - .5 * x^2
 @variables u(..)
 Dy = Differential(y)
 Dx = Differential(x)
-dxyu = Dx(Dy(u(x,y)))
+dxyu = Dx(Dy(u(x, y)))
 @test isequal(expand_derivatives(dxyu), dxyu)
-dxxu = Dx(Dx(u(x,y)))
+dxxu = Dx(Dx(u(x, y)))
 @test isequal(expand_derivatives(dxxu), dxxu)
 
 canonequal(a, b) = isequal(simplify(unwrap_const(unwrap(a))), simplify(unwrap_const(unwrap(b))))
@@ -174,105 +180,111 @@ canonequal(a, b) = isequal(simplify(unwrap_const(unwrap(a))), simplify(unwrap_co
 @test_throws MethodError Differential(x) * 2
 
 @test canonequal(
-                 Symbolics.derivative(sin(cos(x)), x),
-                 -sin(x) * cos(cos(x))
-                )
+    Symbolics.derivative(sin(cos(x)), x),
+    -sin(x) * cos(cos(x))
+)
 
 Symbolics.@register_symbolic no_der(x)
 @test canonequal(
-                 Symbolics.derivative([sin(cos(x)), hypot(x, no_der(x))], x),
-                 [
-                  -sin(x) * cos(cos(x)),
-                  x/hypot(x, no_der(x)) +
-                      no_der(x)*Differential(x)(no_der(x))/hypot(x, no_der(x))
-                 ]
-                )
+    Symbolics.derivative([sin(cos(x)), hypot(x, no_der(x))], x),
+    [
+        -sin(x) * cos(cos(x)),
+        x / hypot(x, no_der(x)) +
+            no_der(x) * Differential(x)(no_der(x)) / hypot(x, no_der(x)),
+    ]
+)
 
 Symbolics.@register_symbolic intfun(x)::Int
 @test Symbolics.symtype(intfun(x).val) === Int
 
-eqs = [σ*(y-x),
-       x*(ρ-z)-y,
-       x*y - β*z]
+eqs = [
+    σ * (y - x),
+    x * (ρ - z) - y,
+    x * y - β * z,
+]
 
-∂ = Symbolics.jacobian(eqs,[x,y,z])
+∂ = Symbolics.jacobian(eqs, [x, y, z])
 for i in 1:3
-    ∇ = Symbolics.gradient(eqs[i],[x,y,z])
-    @test canonequal(∂[i,:],∇)
+    ∇ = Symbolics.gradient(eqs[i], [x, y, z])
+    @test canonequal(∂[i, :], ∇)
 end
 
-@test all(canonequal.(Symbolics.gradient(eqs[1],[x,y,z]),[σ * -1,σ,0]))
-@test all(canonequal.(Symbolics.hessian(eqs[1],[x,y,z]),0))
+@test all(canonequal.(Symbolics.gradient(eqs[1], [x, y, z]), [σ * -1, σ, 0]))
+@test all(canonequal.(Symbolics.hessian(eqs[1], [x, y, z]), 0))
 
-du = [x^2, y^3, x^4, sin(y), x+y, x+z^2, z+x, x+y^2+sin(z)]
-reference_jac = sparse(Symbolics.jacobian(du, [x,y,z]))
+du = [x^2, y^3, x^4, sin(y), x + y, x + z^2, z + x, x + y^2 + sin(z)]
+reference_jac = sparse(Symbolics.jacobian(du, [x, y, z]))
 
-@test findnz(Symbolics.jacobian_sparsity(du, [x,y,z]))[[1,2]] == findnz(reference_jac)[[1,2]]
+@test findnz(Symbolics.jacobian_sparsity(du, [x, y, z]))[[1, 2]] == findnz(reference_jac)[[1, 2]]
 
 let
     @variables t x(t) y(t) z(t)
-    @test Symbolics.exprs_occur_in([x,y,z], x^2*y) == [true, true, false]
+    @test Symbolics.exprs_occur_in([x, y, z], x^2 * y) == [true, true, false]
 end
 
-@test isequal(Symbolics.sparsejacobian(du, [x,y,z]), reference_jac)
+@test isequal(Symbolics.sparsejacobian(du, [x, y, z]), reference_jac)
 
 
-function f!(res,u)
-    (x,y,z)=u
-    res.=[x^2, y^3, x^4, sin(y), x+y, x+z^2, z+x, x+y^2+sin(z)]
+function f!(res, u)
+    (x, y, z) = u
+    return res .= [x^2, y^3, x^4, sin(y), x + y, x + z^2, z + x, x + y^2 + sin(z)]
 end
-function f1!(res,u,a,b;c)
-    (x,y,z)=u
-    res.=[a*x^2, y^3, b*x^4, sin(y), c*x+y, x+z^2, a*z+x, x+y^2+sin(z)]
-end
-
-input=rand(3)
-output=rand(8)
-
-@test findnz(Symbolics.jacobian_sparsity(f!, output, input))[[1,2]] == findnz(reference_jac)[[1,2]]
-@test findnz(Symbolics.jacobian_sparsity(f1!, output, input,1,2,c=3))[[1,2]] == findnz(reference_jac)[[1,2]]
-
-input = rand(2,2)
-function f2!(res,u,a,b,c)
-    (x,y,z)=u[1,1],u[2,1],u[3,1]
-    res.=[a*x^2, y^3, b*x^4, sin(y), c*x+y, x+z^2, a*z+x, x+y^2+sin(z)]
+function f1!(res, u, a, b; c)
+    (x, y, z) = u
+    return res .= [a * x^2, y^3, b * x^4, sin(y), c * x + y, x + z^2, a * z + x, x + y^2 + sin(z)]
 end
 
-@test findnz(Symbolics.jacobian_sparsity(f!, output, input))[[1,2]] == findnz(reference_jac)[[1,2]]
+input = rand(3)
+output = rand(8)
+
+@test findnz(Symbolics.jacobian_sparsity(f!, output, input))[[1, 2]] == findnz(reference_jac)[[1, 2]]
+@test findnz(Symbolics.jacobian_sparsity(f1!, output, input, 1, 2, c = 3))[[1, 2]] == findnz(reference_jac)[[1, 2]]
+
+input = rand(2, 2)
+function f2!(res, u, a, b, c)
+    (x, y, z) = u[1, 1], u[2, 1], u[3, 1]
+    return res .= [a * x^2, y^3, b * x^4, sin(y), c * x + y, x + z^2, a * z + x, x + y^2 + sin(z)]
+end
+
+@test findnz(Symbolics.jacobian_sparsity(f!, output, input))[[1, 2]] == findnz(reference_jac)[[1, 2]]
 
 # Check for failures due to du[4] undefined
-function f_undef(du,u)
+function f_undef(du, u)
     du[1] = u[1]
     du[2] = u[2]
-    du[3] = u[3] + u[4]
+    return du[3] = u[3] + u[4]
 end
 u0 = rand(4)
 du0 = similar(u0)
-sparsity_pattern = Symbolics.jacobian_sparsity(f_undef,du0,u0)
-udef_ref = sparse([1 0 0 0
-                    0 1 0 0
-                    0 0 1 1
-                    0 0 0 0])
-@test findnz(sparsity_pattern)[[1,2]] == findnz(udef_ref)[[1,2]]
+sparsity_pattern = Symbolics.jacobian_sparsity(f_undef, du0, u0)
+udef_ref = sparse(
+    [
+        1 0 0 0
+        0 1 0 0
+        0 0 1 1
+        0 0 0 0
+    ]
+)
+@test findnz(sparsity_pattern)[[1, 2]] == findnz(udef_ref)[[1, 2]]
 
-rosenbrock(X) = sum(1:length(X)-1) do i
-    100 * (X[i+1] - X[i]^2)^2 + (1 - X[i])^2
+rosenbrock(X) = sum(1:(length(X) - 1)) do i
+    100 * (X[i + 1] - X[i]^2)^2 + (1 - X[i])^2
 end
-rosenbrock2(X,a;b) = sum(1:length(X)-1) do i
-    a * (X[i+1] - X[i]^2)^2 + (b - X[i])^2
+rosenbrock2(X, a; b) = sum(1:(length(X) - 1)) do i
+    a * (X[i + 1] - X[i]^2)^2 + (b - X[i])^2
 end
 
-@variables a,b
-X = [a,b]
+@variables a, b
+X = [a, b]
 input = rand(2)
 
-spoly(x) = simplify(x, expand=true)
+spoly(x) = simplify(x, expand = true)
 rr = rosenbrock(X)
 
 reference_hes = Symbolics.hessian(rr, X)
 @test findnz(sparse(reference_hes))[1:2] == findnz(Symbolics.hessian_sparsity(rr, X))[1:2]
 @test findnz(sparse(reference_hes))[1:2] == findnz(Symbolics.hessian_sparsity(rosenbrock, input))[1:2]
-@test findnz(sparse(reference_hes))[1:2] == findnz(Symbolics.hessian_sparsity(rosenbrock2, input,100,b=1))[1:2]
+@test findnz(sparse(reference_hes))[1:2] == findnz(Symbolics.hessian_sparsity(rosenbrock2, input, 100, b = 1))[1:2]
 
 sp_hess = Symbolics.sparsehessian(rr, X)
 @test findnz(sparse(reference_hes))[1:2] == findnz(sp_hess)[1:2]
@@ -282,11 +294,11 @@ sp_hess = Symbolics.sparsehessian(rr, X)
 @variables t x(t)[1:4] ẋ(t)[1:4]
 expression = sin(x[1] + x[2] + x[3] + x[4]) |> Differential(t) |> expand_derivatives
 expression2 = substitute(expression, Dict(collect(Differential(t).(x) .=> ẋ)))
-@test isequal(expression2, (ẋ[1] + ẋ[2] + ẋ[3] + ẋ[4])*cos(x[1] + x[2] + x[3] + x[4]))
+@test isequal(expression2, (ẋ[1] + ẋ[2] + ẋ[3] + ẋ[4]) * cos(x[1] + x[2] + x[3] + x[4]))
 
 @test isequal(
     Symbolics.derivative(ifelse(signbit(b), b^2, sqrt(b)), b),
-    ifelse(signbit(b), 2b,(^(2Symbolics.unwrap(sqrt(b)), -1)))
+    ifelse(signbit(b), 2b, (^(2Symbolics.unwrap(sqrt(b)), -1)))
 )
 
 # Chain rule
@@ -295,11 +307,15 @@ let
     @variables t x(..) y(..) z(..)
     Dt = Differential(t)
 
-    @test isequal(expand_derivatives(Dt(x(y(t)))),
-                  Dt(y(t))*Differential(y(t))(x(y(t))))
+    @test isequal(
+        expand_derivatives(Dt(x(y(t)))),
+        Dt(y(t)) * Differential(y(t))(x(y(t)))
+    )
 
-    @test isequal(expand_derivatives(Dt(x(y(t), z(t)))),
-                  Dt(y(t))*Differential(y(t))(x(y(t), z(t))) + Dt(z(t))*Differential(z(t))(x(y(t), z(t))))
+    @test isequal(
+        expand_derivatives(Dt(x(y(t), z(t)))),
+        Dt(y(t)) * Differential(y(t))(x(y(t), z(t))) + Dt(z(t)) * Differential(z(t))(x(y(t), z(t)))
+    )
 end
 
 @variables x y
@@ -312,11 +328,11 @@ D = Differential(t)
 
 eqs = [D(x) ~ x, D(y) ~ y + x]
 
-sub_eqs = substitute(eqs, Dict([D(x)=>D(x), x=>1]))
+sub_eqs = substitute(eqs, Dict([D(x) => D(x), x => 1]))
 @test sub_eqs == [D(x) ~ 1, D(y) ~ 1 + y]
 
 @variables x y
-@test unwrap_const.(unwrap.(substitute([x + y; x - y], Dict(x=>1, y=>2)))) == [3, -1]
+@test unwrap_const.(unwrap.(substitute([x + y; x - y], Dict(x => 1, y => 2)))) == [3, -1]
 
 
 # 530#discussion_r825125589
@@ -324,10 +340,14 @@ let
     @variables u[1:2] y[1:1] t
     u = collect(u)
     y = collect(y)
-    @test isequal(Symbolics.jacobian([u;u[1]^2; y], u), Num[1 0
-                                                            0 1
-                                                            2u[1] 0
-                                                            0 0])
+    @test isequal(
+        Symbolics.jacobian([u;u[1]^2; y], u), Num[
+            1 0
+            0 1
+            2u[1] 0
+            0 0
+        ]
+    )
 end
 
 # make sure derivative(x[1](t), y) does not fail
@@ -387,9 +407,9 @@ end
 @variables t t2 x(t)
 D = Differential(t)
 ex = D(x)
-ex2 = substitute(ex, [t=>t2]; filterer = Returns(true))
+ex2 = substitute(ex, [t => t2]; filterer = Returns(true))
 @test isequal(operation(Symbolics.unwrap(ex2)).x, t2)
-ex3 = substitute(D(x) * 2 + x / t, [t=>t2]; filterer = Returns(true))
+ex3 = substitute(D(x) * 2 + x / t, [t => t2]; filterer = Returns(true))
 xt2 = substitute(x, [t => t2]; filterer = Returns(true))
 @test isequal(ex3, xt2 / t2 + 2Differential(t2)(xt2))
 
@@ -404,19 +424,19 @@ end
 #
 let
     @variables t
-    @test isequal(unwrap_const(unwrap(expand_derivatives(Differential(t)(im*t)))), im)
-    @test isequal(expand_derivatives(Differential(t)(t^2 + im*t)), 2t + im)
+    @test isequal(unwrap_const(unwrap(expand_derivatives(Differential(t)(im * t)))), im)
+    @test isequal(expand_derivatives(Differential(t)(t^2 + im * t)), 2t + im)
 end
 
 # 1262
 #
 let
     @variables t  b(t)
-	D = Differential(t)
-	expr = b - ((D(b))^2) * D(D(b))
-	expr2 = D(expr)
-	@test isequal(expand_derivatives(expr), expr)
-    @test isequal(expand_derivatives(expr2), D(b) - (D(b)^2)*D(D(D(b))) - 2D(b)*(D(D(b))^2))
+    D = Differential(t)
+    expr = b - ((D(b))^2) * D(D(b))
+    expr2 = D(expr)
+    @test isequal(expand_derivatives(expr), expr)
+    @test isequal(expand_derivatives(expr2), D(b) - (D(b)^2) * D(D(D(b))) - 2D(b) * (D(D(b))^2))
 end
 
 # 1126
@@ -454,7 +474,7 @@ let
     # Composite expressions.
     @test Symbolics.is_derivative(Symbolics.unwrap(D(X)))
     @test !Symbolics.is_derivative(Symbolics.unwrap(D(X) + 3))
-    @test Symbolics.is_derivative(Symbolics.unwrap(D(X + 2a*Y)))
+    @test Symbolics.is_derivative(Symbolics.unwrap(D(X + 2a * Y)))
     @test !Symbolics.is_derivative(Symbolics.unwrap(D(X) + D(Y)))
     @test !Symbolics.is_derivative(Symbolics.unwrap(my_f(X, D(Y))))
 
@@ -526,9 +546,9 @@ end
 let
     @variables x
     D = Differential(x)
-    @test isequal(expand_derivatives(D(Symbolics.ssqrt(1 + x ^ 2))), simplify((2x) / (2Symbolics.ssqrt(1 + x^2))))
-    @test isequal(expand_derivatives(D(Symbolics.scbrt(1 + x ^ 2))), simplify((2x) / (3Symbolics.scbrt(1 + x^2)^2)))
-    @test isequal(expand_derivatives(D(Symbolics.slog(1 + x ^ 2))), simplify((2x) / (1 + x ^ 2)))
+    @test isequal(expand_derivatives(D(Symbolics.ssqrt(1 + x^2))), simplify((2x) / (2Symbolics.ssqrt(1 + x^2))))
+    @test isequal(expand_derivatives(D(Symbolics.scbrt(1 + x^2))), simplify((2x) / (3Symbolics.scbrt(1 + x^2)^2)))
+    @test isequal(expand_derivatives(D(Symbolics.slog(1 + x^2))), simplify((2x) / (1 + x^2)))
 end
 
 # Hessian sparsity involving unknown functions
@@ -601,7 +621,7 @@ let
     # second example
     @variables a[1:2]
     a = collect(a)
-    ex = (a[1]+a[2])^2
+    ex = (a[1] + a[2])^2
     test_equal.(Symbolics.hessian(ex, [a[1]]), [2;;])
     test_equal.(collect(Symbolics.sparsehessian(ex, [a[1]])), [2;;])
     test_equal.(collect(Symbolics.sparsehessian(ex, a)), fill(2, 2, 2))
@@ -693,7 +713,7 @@ end
     @test isequal(substitute(der, Dict(i => 1); fold = Val(true)), 2x[1])
     @test isequal(substitute(der, Dict(i => 2); fold = Val(true)), 1)
     @test iszero(Symbolics.derivative(Arr([x[1]^2 x[2]^2; x[1] a])[i, 1], x[2]))
-    @test isequal(Symbolics.derivative(SymbolicUtils.term(getindex, unwrap(Arr([x[1]^2 x[2]; x[1] a])), 2, 1; type=Real), x[1]), 1)
+    @test isequal(Symbolics.derivative(SymbolicUtils.term(getindex, unwrap(Arr([x[1]^2 x[2]; x[1] a])), 2, 1; type = Real), x[1]), 1)
 
     literal = Arr([x[1]^2 no_der(x[1]); x[1] a])
     der = Symbolics.derivative(literal[i, 1], x[1]; throw_no_derivative = true)
@@ -704,8 +724,10 @@ end
     @variables j::Int k::Int
     for mask in 0:7
         idxs = ntuple(d -> iszero(mask & (1 << (d - 1))) ? (i, j, k)[d] : 1, 3)
-        entries = [all(d -> !(idxs[d] isa Integer) || I[d] == 1, 1:3) ?
-            x[1]^2 : no_der(x[1]) + x[2] for I in CartesianIndices((2, 2, 2))]
+        entries = [
+            all(d -> !(idxs[d] isa Integer) || I[d] == 1, 1:3) ?
+                x[1]^2 : no_der(x[1]) + x[2] for I in CartesianIndices((2, 2, 2))
+        ]
         der = Symbolics.derivative(Arr(entries)[idxs...], x[1]; throw_no_derivative = true)
         @test isequal(substitute(der, Dict(i => 2, j => 2, k => 2); fold = Val(true)), 2x[1])
         @test iszero(Symbolics.derivative(Arr(entries)[idxs...], x[2]))
@@ -763,18 +785,18 @@ end
 
 # Chain rule for array variables (issue #1383)
 let
-    @variables t x(t) y1(x) y(x)[1:1] Y(x)[1:1,1:1]
+    @variables t x(t) y1(x) y(x)[1:1] Y(x)[1:1, 1:1]
     Dt, Dx = Differential.([t, x])
     @test isequal(expand_derivatives(Dt(y1)), Dt(x) * Dx(y1)) # scalar
     @test isequal(expand_derivatives(Dt(y[1])), Dt(x) * Dx(y[1])) # same for vector var
-    @test isequal(expand_derivatives(Dt(Y[1,1])), Dt(x) * Dx(Y[1,1])) # same for matrix arr
+    @test isequal(expand_derivatives(Dt(Y[1, 1])), Dt(x) * Dx(Y[1, 1])) # same for matrix arr
 end
 
 @testset "Derivatives of Array Variables" begin
     @variables p[1:9]
     vp = collect(p)
 
-    f = - 1.5log(5 + p[3]) - 1.5log(7 + p[1]) - 1.5log(8 - p[2]) - 1.5log(9 - p[4]) + 0.08p[4]*p[9] -1.5log(5 + p[3]) - 1.5log(7 + p[1]) - 1.5log(8 - p[2]) - 1.5log(9 - p[4]) + 0.08p[4]*p[9]
+    f = - 1.5log(5 + p[3]) - 1.5log(7 + p[1]) - 1.5log(8 - p[2]) - 1.5log(9 - p[4]) + 0.08p[4] * p[9] - 1.5log(5 + p[3]) - 1.5log(7 + p[1]) - 1.5log(8 - p[2]) - 1.5log(9 - p[4]) + 0.08p[4] * p[9]
 
     test_equal.(Symbolics.unwrap.(Symbolics.gradient(f, vp) .- Symbolics.gradient(f, p)), 0)
     test_equal.(Symbolics.unwrap.(Symbolics.hessian(f, vp) .- Symbolics.hessian(f, p)), 0)
@@ -807,7 +829,7 @@ end
 
     der = Symbolics.derivative(ex[1], x)
     @test isequal(der, dfoobar1(x + 2y, y)[1])
-    
+
     der = Symbolics.derivative(ex[1], y)
     @test isequal(der, dfoobar1(x + 2y, y)[1] * 2 + dfoobar2(x + 2y, y)[1])
 end
@@ -831,11 +853,11 @@ end
 @testset "Derivative of `mapreduce` and similar arrayops" begin
     @variables x[1:3] y[1:3]
     @test isequal(Symbolics.derivative(sum(x), x[1]), Symbolics.SConst(1))
-    @test isequal(Symbolics.derivative(prod(x), x[1]), x[2]*x[3])
+    @test isequal(Symbolics.derivative(prod(x), x[1]), x[2] * x[3])
     ex = @arrayop () x[i] * y[i]
     @test isequal(Symbolics.derivative(ex, x[1]), y[1])
-    @test isequal(Symbolics.derivative(sqrt(sum(x)), x[1]), 1/2sqrt(sum(x)))
-    @test isequal(Symbolics.derivative(sqrt(prod(x)), x[1]), (x[2] * x[3])/2sqrt(prod(x)))
+    @test isequal(Symbolics.derivative(sqrt(sum(x)), x[1]), 1 / 2sqrt(sum(x)))
+    @test isequal(Symbolics.derivative(sqrt(prod(x)), x[1]), (x[2] * x[3]) / 2sqrt(prod(x)))
     @test isequal(Symbolics.derivative(sqrt(ex), x[1]), y[1] / 2sqrt(ex))
 end
 
@@ -849,27 +871,35 @@ end
     # expressions is unsupported and must error rather than return wrong zeros
     @test_throws ErrorException Symbolics.gradient(obj, [x[1], x[2], x[3], y])
     @test_throws ErrorException Symbolics.gradient(
-        sum((x .- a) .^ 2) + (y - 1)^2, [x[1], x[2], x[3], y])
+        sum((x .- a) .^ 2) + (y - 1)^2, [x[1], x[2], x[3], y]
+    )
     @test_throws ErrorException Symbolics.derivative(sqrt(sum(abs2, x .- a)), x[1])
     @test_throws ErrorException Symbolics.jacobian([obj], [x[1], x[2], x[3], y])
     @test_throws ErrorException Symbolics.hessian(obj, [x[1], x[2], x[3], y])
     @test_throws ErrorException Symbolics.hessian_sparsity(obj, [x[1], x[2], x[3], y])
     @test_throws ErrorException Symbolics.hessian_sparsity(
-        sum(abs2, x .- a), [x[1], x[2], x[3]])
+        sum(abs2, x .- a), [x[1], x[2], x[3]]
+    )
 
     # scalarizing first makes the same derivatives computable
-    @test isequal(Symbolics.gradient(Symbolics.scalarize(obj), [x[1], x[2], x[3], y]),
-                  Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)])
+    @test isequal(
+        Symbolics.gradient(Symbolics.scalarize(obj), [x[1], x[2], x[3], y]),
+        Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]
+    )
 
     # differentiating a lazy reduction directly still works (it is expanded
     # internally), as do bare-array arguments and literal elements
     @test isequal(Symbolics.derivative(sum(abs2, x .- a), x[1]), -2a[1] + 2x[1])
     @test isequal(Symbolics.derivative(x[1] * sum(x), x[2]), x[1])
     @test isequal(Symbolics.jacobian([sum(x)], [x[1], x[2], x[3]]), Num[1 1 1])
-    @test isequal(Symbolics.jacobian([sum(abs2, x .- a)], [x[1], x[2], x[3]]),
-                  Num[-2a[1] + 2x[1] -2a[2] + 2x[2] -2a[3] + 2x[3]])
-    @test isequal(Symbolics.hessian(sum(abs2, x .- a), [x[1], x[2], x[3]]),
-                  Num[2 0 0; 0 2 0; 0 0 2])
+    @test isequal(
+        Symbolics.jacobian([sum(abs2, x .- a)], [x[1], x[2], x[3]]),
+        Num[-2a[1] + 2x[1] -2a[2] + 2x[2] -2a[3] + 2x[3]]
+    )
+    @test isequal(
+        Symbolics.hessian(sum(abs2, x .- a), [x[1], x[2], x[3]]),
+        Num[2 0 0; 0 2 0; 0 0 2]
+    )
 
     # elements that genuinely do not occur still differentiate to zero
     @test isequal(Symbolics.derivative(sum(a), x[1]), 0)
@@ -894,14 +924,19 @@ end
     @test Symbolics.jacobian_sparsity([sum(u)], [u[1], u[2], u[3]]) ==
         sparse([1, 1, 1], [1, 2, 3], true)
     @test Symbolics.exprs_occur_in(
-        Symbolics.unwrap.([x[1], x[2], x[3], y]), Symbolics.unwrap(obj)) ==
+        Symbolics.unwrap.([x[1], x[2], x[3], y]), Symbolics.unwrap(obj)
+    ) ==
         Bool[1, 1, 1, 1]
     @test Symbolics.exprs_occur_in(Symbolics.unwrap.([x[1], y]), Symbolics.unwrap(x[2]^2)) ==
         Bool[0, 0]
 
-    @test isequal(Symbolics.sparsejacobian([obj], [x[1], x[2], x[3], y]),
-                  sparse([1, 1, 1, 1], [1, 2, 3, 4],
-                         Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]))
+    @test isequal(
+        Symbolics.sparsejacobian([obj], [x[1], x[2], x[3], y]),
+        sparse(
+            [1, 1, 1, 1], [1, 2, 3, 4],
+            Num[-2a[1] + 2x[1], -2a[2] + 2x[2], -2a[3] + 2x[3], 2(-1 + y)]
+        )
+    )
 end
 
 # `hessian_sparsity` only checks the variables one by one if the expression uses
@@ -949,8 +984,10 @@ end
     # `x(t)[k]` reads one element, just like `x[k]` for a bare array
     @variables t x(t)[1:3]
     xs = collect(x)
-    @test isequal(Symbolics.sparsejacobian([xs[1] * xs[2], xs[3]], xs).nzval,
-                  Num[xs[2], xs[1], 1])
+    @test isequal(
+        Symbolics.sparsejacobian([xs[1] * xs[2], xs[3]], xs).nzval,
+        Num[xs[2], xs[1], 1]
+    )
 
     # the independent variable inside `x(t)` is still seen
     @test Symbolics.jacobian_sparsity([xs[2] * t], [t, xs[1], xs[2], xs[3]]) ==
@@ -1051,7 +1088,7 @@ end
     @variables x[1:3] y[1:3, 1:3]
     for i in 1:3
         @test isequal(Symbolics.derivative(norm(x), x[i]), Symbolics.derivative(norm(collect(x)), x[i]))
-        @test isequal(Symbolics.derivative(norm(x) ^ 2, x[i]), (2x[i] * norm(x)) / sqrt(abs2(x[1]) + abs2(x[2]) + abs2(x[3])))
+        @test isequal(Symbolics.derivative(norm(x)^2, x[i]), (2x[i] * norm(x)) / sqrt(abs2(x[1]) + abs2(x[2]) + abs2(x[3])))
     end
     for i in 1:3, j in 1:3
         @test isequal(Symbolics.derivative(norm(y), y[i, j]), Symbolics.derivative(norm(collect(y)), y[i, j]))
@@ -1260,10 +1297,12 @@ let
     gf = Grad{false}(x)(f)
     @test gf isa Arr{Num, 1}
     @test operation(unwrap(gf)) isa Grad{false}
-    @test all(isequal.(
-        Grad{true}(x)(f),
-        [Differential(x[1])(f), Differential(x[2])(f), Differential(x[3])(f)],
-    ))
+    @test all(
+        isequal.(
+            Grad{true}(x)(f),
+            [Differential(x[1])(f), Differential(x[2])(f), Differential(x[3])(f)],
+        )
+    )
     @test isequal(
         scalarize(expand_derivatives(gf)),
         scalarize(expand_derivatives.(Grad{true}(x)(f))),

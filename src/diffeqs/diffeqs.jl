@@ -48,7 +48,7 @@ struct SymbolicLinearODE
         p = expand.(simplify.(-A[end, 1:end]))
         q = expand(simplify(b[end]))
 
-        new(x, t, p, q)
+        return new(x, t, p, q)
     end
 end
 
@@ -57,12 +57,12 @@ function is_linear_ode(expr, x, t)
     ys = variables(:𝓎, 1:_get_der_order(expr, x, t))
     n = _get_der_order(expr, x, t)
     @assert n >= 1 "ODE must have at least one derivative"
-    
-    y_sub = Dict([[(Dt^i)(x) => ys[i+1] for i=0:n-1]; (Dt^n)(x) => variable(:𝒴)])
+
+    y_sub = Dict([[(Dt^i)(x) => ys[i + 1] for i in 0:(n - 1)]; (Dt^n)(x) => variable(:𝒴)])
     expr = substitute_in_deriv(expr, y_sub)
 
     # isolate (Dt^n)(x)
-    f = symbolic_linear_solve(expr, variable(:𝒴), check=false)
+    f = symbolic_linear_solve(expr, variable(:𝒴), check = false)
 
     # couldn't isolate
     if f === nothing
@@ -81,15 +81,18 @@ order(eq::SymbolicLinearODE) = length(eq.p)
 
 """Generates symbolic expression to represent `SymbolicLinearODE`"""
 function get_expression(eq::SymbolicLinearODE)
-    (Dt(eq)^order(eq))(eq.x) + sum([(eq.p[n]) * (Dt(eq)^(n - 1))(eq.x) for n in 1:length(eq.p)]) ~ eq.q
+    return (Dt(eq)^order(eq))(eq.x) + sum([(eq.p[n]) * (Dt(eq)^(n - 1))(eq.x) for n in 1:length(eq.p)]) ~ eq.q
 end
 
 function Base.string(eq::SymbolicLinearODE)
-    "(D$(eq.t)^$(order(eq)))$(eq.x) + " *
-    join(
-        ["($(eq.p[length(eq.p)-n]))(D$(eq.t)^$(length(eq.p)-n-1))$(eq.x)"
-         for n in 0:(order(eq) - 1)],
-        " + ") * " ~ $(eq.q)"
+    return "(D$(eq.t)^$(order(eq)))$(eq.x) + " *
+        join(
+        [
+            "($(eq.p[length(eq.p) - n]))(D$(eq.t)^$(length(eq.p) - n - 1))$(eq.x)"
+                for n in 0:(order(eq) - 1)
+        ],
+        " + "
+    ) * " ~ $(eq.q)"
 end
 
 Base.print(io::IO, eq::SymbolicLinearODE) = print(io, string(eq))
@@ -177,16 +180,16 @@ julia> symbolic_solve_ode(SymbolicLinearODE(x, t, [-3, 2], 2t - 5))
 """
 function symbolic_solve_ode(eq::SymbolicLinearODE)
     homogeneous_solutions = find_homogeneous_solutions(eq)
-    
+
     if is_homogeneous(eq) && homogeneous_solutions !== nothing
         return homogeneous_solutions
     end
-    
+
     particular_solution = find_particular_solution(eq)
     if homogeneous_solutions !== nothing && particular_solution !== nothing
         return homogeneous_solutions + particular_solution
     end
-    
+
     if order(eq) == 1
         return integrating_factor_solve(eq)
     end
@@ -364,10 +367,13 @@ function get_rrf_coeff(q, t)
     # real(factor) / imag(factor) = cos(bt)/sin(bt) - can extract imaginary part b from this
     # then, divide real(factor) = c*cos(bt)e^at by cos(bt) to get c*e^at
     # call self to get c and a, then add back in b
-    get_b = Symbolics.Chain([
-        (@rule cos(t) / sin(t) => 1), (@rule cos(~b * t) / sin(~b * t) => ~b)])
+    get_b = Symbolics.Chain(
+        [
+            (@rule cos(t) / sin(t) => 1), (@rule cos(~b * t) / sin(~b * t) => ~b)
+        ]
+    )
     if length(facs) == 1 && !isequal(imag(facs[1]), 0) &&
-       !isequal(get_b(real(facs[1]) / imag(facs[1])), real(facs[1]) / imag(facs[1]))
+            !isequal(get_b(real(facs[1]) / imag(facs[1])), real(facs[1]) / imag(facs[1]))
         r_im = get_b(real(facs[1]) / imag(facs[1]))
         real_q = real(facs[1]) / cos(r_im * t)
         if isempty(Symbolics.get_variables(real_q, [t]))
@@ -413,11 +419,11 @@ function exp_trig_particular_solution(eq::SymbolicLinearODE)
     elseif length(not_a) != 2
         return nothing
     elseif get_rrf_coeff(not_a[1], eq.t) !== nothing &&
-           _parse_trig(not_a[2], eq.t) !== nothing
+            _parse_trig(not_a[2], eq.t) !== nothing
         r = get_rrf_coeff(not_a[1], eq.t)[2]
         b, is_sin = _parse_trig(not_a[2], eq.t)
     elseif get_rrf_coeff(not_a[2], eq.t) !== nothing &&
-           _parse_trig(not_a[1], eq.t) !== nothing
+            _parse_trig(not_a[1], eq.t) !== nothing
         r = get_rrf_coeff(not_a[2], eq.t)[2]
         b, is_sin = _parse_trig(not_a[1], eq.t)
     else
@@ -430,12 +436,16 @@ function exp_trig_particular_solution(eq::SymbolicLinearODE)
     @variables 𝓈
     p = characteristic_polynomial(eq, 𝓈)
     Ds = Differential(𝓈)
-    while SymbolicUtils._iszero(substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => r+b*im)))
+    while SymbolicUtils._iszero(substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => r + b * im)))
         k += 1
     end
 
-    rrf = expand(simplify(wrap(a) * exp((r + b * im) * eq.t) * eq.t^k /
-                           (substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => r+b*im)))))
+    rrf = expand(
+        simplify(
+            wrap(a) * exp((r + b * im) * eq.t) * eq.t^k /
+                (substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => r + b * im)))
+        )
+    )
 
     return is_sin ? imag(rrf) : real(rrf)
 end
@@ -466,8 +476,12 @@ function resonant_response_formula(eq::SymbolicLinearODE)
         k += 1
     end
 
-    return expand(simplify(a * exp(r * eq.t) * eq.t^k /
-                           (substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => r)))))
+    return expand(
+        simplify(
+            a * exp(r * eq.t) * eq.t^k /
+                (substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => r)))
+        )
+    )
 end
 
 function method_of_undetermined_coefficients(eq::SymbolicLinearODE)
@@ -479,18 +493,18 @@ function method_of_undetermined_coefficients(eq::SymbolicLinearODE)
 
     # polynomial
     degree = max(Symbolics.degree(eq.q, eq.t), Symbolics.degree.(eq.p, eq.t)...) # just a starting point
-    a = Symbolics.variables(:𝒶, 1:degree+1)
-    form = sum(a[n]*eq.t^(n-1) for n = 1:degree+1)
+    a = Symbolics.variables(:𝒶, 1:(degree + 1))
+    form = sum(a[n] * eq.t^(n - 1) for n in 1:(degree + 1))
     eq_subbed = substitute_in_deriv(get_expression(eq), Dict(eq.x => form))
     eq_subbed = eq_subbed.lhs - eq_subbed.rhs
     eq_subbed = expand_derivatives(eq_subbed)
-    
+
     try
         coeff_solution = solve_interms_ofvar(eq_subbed, eq.t)
     catch
         coeff_solution = nothing
     end
-    
+
     if degree > 0 && coeff_solution !== nothing && !isempty(coeff_solution) && SymbolicUtils._iszero(expand(substitute_in_deriv(eq_subbed, coeff_solution[1])))
         return substitute_in_deriv(form, coeff_solution[1])
     end
@@ -501,12 +515,12 @@ function method_of_undetermined_coefficients(eq::SymbolicLinearODE)
         a_form = form # use form from polynomial case
 
         r = coeff[2]
-        form = a_form*exp(r*eq.t)
+        form = a_form * exp(r * eq.t)
         eq_subbed = substitute_in_deriv(get_expression(eq), Dict(eq.x => form))
         eq_subbed = expand_derivatives(eq_subbed)
-        eq_subbed = simplify(expand((eq_subbed.lhs - eq_subbed.rhs) / exp(r*eq.t)))
+        eq_subbed = simplify(expand((eq_subbed.lhs - eq_subbed.rhs) / exp(r * eq.t)))
         coeff_solution = solve_interms_ofvar(eq_subbed, eq.t)
-        
+
         if coeff_solution !== nothing && !isempty(coeff_solution)
             return substitute_in_deriv(form, coeff_solution[1])
         end
@@ -517,20 +531,20 @@ function method_of_undetermined_coefficients(eq::SymbolicLinearODE)
     @variables 𝒶, 𝒷
     @variables 𝒸𝓈, 𝓈𝓃
     parsed = _parse_trig(_true_factors(eq.q)[end], eq.t)
-    if parsed !== nothing
+    return if parsed !== nothing
         ω = parsed[1]
-        form = 𝒶*cos(ω*eq.t) + 𝒷*sin(ω*eq.t)
+        form = 𝒶 * cos(ω * eq.t) + 𝒷 * sin(ω * eq.t)
         eq_subbed = substitute_in_deriv(get_expression(eq), Dict(eq.x => form))
         eq_subbed = expand_derivatives(eq_subbed)
-        eq_subbed = expand(substitute_in_deriv(eq_subbed.lhs - eq_subbed.rhs, Dict(cos(ω*eq.t)=>𝒸𝓈, sin(ω*eq.t)=>𝓈𝓃)))
-        cos_eq = simplify(sum(filter(term -> !isempty(Symbolics.get_variables(term, 𝒸𝓈)), terms(eq_subbed)))/𝒸𝓈)
-        sin_eq = simplify(sum(filter(term -> !isempty(Symbolics.get_variables(term, 𝓈𝓃)), terms(eq_subbed)))/𝓈𝓃)
-        if !isempty(Symbolics.get_variables(cos_eq, [eq.t,𝓈𝓃,𝒸𝓈])) || !isempty(Symbolics.get_variables(sin_eq, [eq.t,𝓈𝓃,𝒸𝓈]))
+        eq_subbed = expand(substitute_in_deriv(eq_subbed.lhs - eq_subbed.rhs, Dict(cos(ω * eq.t) => 𝒸𝓈, sin(ω * eq.t) => 𝓈𝓃)))
+        cos_eq = simplify(sum(filter(term -> !isempty(Symbolics.get_variables(term, 𝒸𝓈)), terms(eq_subbed))) / 𝒸𝓈)
+        sin_eq = simplify(sum(filter(term -> !isempty(Symbolics.get_variables(term, 𝓈𝓃)), terms(eq_subbed))) / 𝓈𝓃)
+        if !isempty(Symbolics.get_variables(cos_eq, [eq.t, 𝓈𝓃, 𝒸𝓈])) || !isempty(Symbolics.get_variables(sin_eq, [eq.t, 𝓈𝓃, 𝒸𝓈]))
             coeff_solution = nothing
         else
-            coeff_solution = symbolic_solve([cos_eq, sin_eq], [𝒶,𝒷])
+            coeff_solution = symbolic_solve([cos_eq, sin_eq], [𝒶, 𝒷])
         end
-        
+
         if coeff_solution !== nothing && !isempty(coeff_solution)
             return substitute_in_deriv(form, coeff_solution[1])
         end
@@ -546,7 +560,7 @@ struct IVP
 
     function IVP(eq::SymbolicLinearODE, initial_conditions::Vector{<:Number})
         @assert length(initial_conditions) == order(eq) "# of Initial conditions must match order of ODE"
-        new(eq, initial_conditions)
+        return new(eq, initial_conditions)
     end
 end
 
@@ -558,16 +572,16 @@ function solve_symbolic_IVP(ivp::IVP)
 
     eqs = []
     for i in eachindex(ivp.initial_conditions)
-        eq::Num = expand_derivatives((Dt(ivp.eq)^(i-1))(general_solution)) - ivp.initial_conditions[i]
+        eq::Num = expand_derivatives((Dt(ivp.eq)^(i - 1))(general_solution)) - ivp.initial_conditions[i]
 
-        eq = substitute_in_deriv(eq, Dict(ivp.eq.t => 0), fold=Val(false))
-        
+        eq = substitute_in_deriv(eq, Dict(ivp.eq.t => 0), fold = Val(false))
+
         # make sure exp, sin, and cos don't evaluate to floats
-        exp0 = substitute_in_deriv(exp(ivp.eq.t), Dict(ivp.eq.t => 0), fold=Val(false))
-        sin0 = substitute_in_deriv(sin(ivp.eq.t), Dict(ivp.eq.t => 0), fold=Val(false))
-        cos0 = substitute_in_deriv(cos(ivp.eq.t), Dict(ivp.eq.t => 0), fold=Val(false))
+        exp0 = substitute_in_deriv(exp(ivp.eq.t), Dict(ivp.eq.t => 0), fold = Val(false))
+        sin0 = substitute_in_deriv(sin(ivp.eq.t), Dict(ivp.eq.t => 0), fold = Val(false))
+        cos0 = substitute_in_deriv(cos(ivp.eq.t), Dict(ivp.eq.t => 0), fold = Val(false))
 
-        eq = expand(simplify(substitute_in_deriv(eq, Dict(exp0 => 1, sin0 => 0, cos0 => 1), fold=Val(false))))
+        eq = expand(simplify(substitute_in_deriv(eq, Dict(exp0 => 1, sin0 => 0, cos0 => 1), fold = Val(false))))
         push!(eqs, eq)
     end
 
@@ -626,7 +640,7 @@ function solve_clairaut(expr, x, t)
     matched = false # if expr contains term Dt(x)*t
     f = 0
     for term in terms
-        if isequal(term, Dt(x)*t)
+        if isequal(term, Dt(x) * t)
             matched = true
         elseif !isempty(Symbolics.get_variables(term, [t]))
             return nothing
@@ -645,7 +659,7 @@ function solve_clairaut(expr, x, t)
         return nothing
     end
 
-    return C*t + f
+    return C * t + f
 end
 
 """
@@ -668,7 +682,7 @@ function linearize_bernoulli(expr, x, t, v)
         if Symbolics.hasderiv(Symbolics.value(term))
             facs = _true_factors(term)
             leading_coeff = prod([1; filter(fac -> !Symbolics.hasderiv(Symbolics.value(fac)), facs)])
-            if !isequal(term/leading_coeff, Dt(x))
+            if !isequal(term / leading_coeff, Dt(x))
                 return nothing
             end
         elseif !isempty(Symbolics.get_variables(term, [x]))
@@ -686,15 +700,15 @@ function linearize_bernoulli(expr, x, t, v)
             end
         end
     end
-    
+
     p /= leading_coeff
     if q isa Union{Num, BasicSymbolic{VartypeT}}
         q /= leading_coeff
     else
         q /= leading_coeff
     end
-    
-    return SymbolicLinearODE(v, t, [p*(1-n)], q*(1-n)), n
+
+    return SymbolicLinearODE(v, t, [p * (1 - n)], q * (1 - n)), n
 end
 
 """
@@ -714,7 +728,7 @@ function solve_bernoulli(expr, x, t)
         return nothing
     end
 
-    return simplify(solution^(1//(1-n)))
+    return simplify(solution^(1 // (1 - n)))
 end
 
 """
@@ -724,7 +738,7 @@ function solve_bernoulli(expr, x, t, x0)
     @variables v
     eq, n = linearize_bernoulli(expr, x, t, v)
 
-    v0 = x0^(1-n) # convert initial condition from x(0) to v(0)
+    v0 = x0^(1 - n) # convert initial condition from x(0) to v(0)
 
     ivp = IVP(eq, [v0])
     solution = solve_IVP(ivp)
@@ -732,5 +746,5 @@ function solve_bernoulli(expr, x, t, x0)
         return nothing
     end
 
-    return symbolic_solve(solution ~ x^(1-n), x)
+    return symbolic_solve(solution ~ x^(1 - n), x)
 end
