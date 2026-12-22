@@ -38,6 +38,19 @@ import Nemo, Groebner
 @test isequal(laplace(t^(-1//2)*exp(2t), f, t, F, s), Symbolics.term(Symbolics.gamma, 1//2)/(s - 2)^(1//2))
 @test isequal(laplace(t^(-1//2)*exp(t), f, t, F, s), Symbolics.term(Symbolics.gamma, 1//2)/(s - 1)^(1//2))
 @test Symbolics._has_integral(laplace(t^(-3//2)*exp(2t), f, t, F, s))
+# t-shift rule: a delay f(t - a) is exp(-as)F(s) (f = 0 for t < 0), but an advance
+# f(t + a) with a > 0 needs the correction term -exp(as)∫₀ᵃ f(u)e^(-su)du (#2210)
+@test isequal(laplace(f(t-4), f, t, F, s), exp(-4s)*F(s))
+@test isequal(laplace(5f(t-4), f, t, F, s), 5exp(-4s)*F(s))
+let u = Symbolics.variable(:𝑢)
+    advance = exp(2s)*(F(s) - Integral(u in Symbolics.ClosedInterval(Num(0), Num(2)))(f(u)*exp(-s*u)))
+    @test isequal(laplace(f(t+2), f, t, F, s), advance)
+    @test isequal(laplace(5f(t+2) + f(t), f, t, F, s), F(s) + 5*advance)
+end
+# a shift of symbolic sign cannot apply the rule: fall back to the integral definition
+@variables aa
+@test Symbolics._has_integral(laplace(f(t+aa), f, t, F, s))
+
 # s-derivative rule
 @test isequal(laplace(t^2*f(t), f, t, F, s), (Differential(s)^2)(F(s)))
 # fractional or symbolic powers without a closed-form rule fall back to the integral definition
@@ -74,6 +87,15 @@ import Nemo, Groebner
 @test isequal(laplace(cos((a+b)*t), f, t, F, s), s/((a+b)^2 + s^2))
 @test isequal(laplace(exp((a+b)*t), f, t, F, s), 1/(s - (a+b)))
 @test isequal(laplace(sinh((a+b)*t), f, t, F, s), (a+b)/(s^2 - (a+b)^2))
+@test isequal(laplace(exp((a+b)*t)*sin(t), f, t, F, s), 1/(1 + (s - (a+b))^2))
+
+# phase-shifted trig with unit and multi-factor frequencies
+@test isequal(laplace(sin(t + b), f, t, F, s), (s*sin(b) + cos(b))/(1 + s^2))
+@test isequal(laplace(cos(t + b), f, t, F, s), (s*cos(b) - sin(b))/(1 + s^2))
+@test isequal(laplace(sin(2a*t + b), f, t, F, s), (s*sin(b) + 2a*cos(b))/(4a^2 + s^2))
+@test isequal(laplace(cos(2a*t + b), f, t, F, s), (s*cos(b) - 2a*sin(b))/(4a^2 + s^2))
+@test isequal(laplace(cos(t) - t*sin(t), f, t, F, s), s*(s^2 - 1)/(1 + s^2)^2)
+@test isequal(laplace(cos(t) + t*sin(t), f, t, F, s), s*(s^2 + 3)/(1 + s^2)^2)
 
 # powers of exponentials: exp(t)^n is stored as a power, not exp(n*t); fold to exp(n*t)
 @test isequal(laplace(exp(t)^2, f, t, F, s), 1/(s - 2))
@@ -120,6 +142,12 @@ end
 @test Symbolics._has_integral(laplace(exp(t)^2*sin(t), f, t, F, s))
 @test isequal(laplace(exp(t)^2*sin(t), f, t, F, s; trig_reduce=true), 1/((s-2)^2 + 1))
 
+# powers above 20/21: factorial must be computed exactly, not overflow an Int (#2209)
+@test isequal(laplace(t^21, f, t, F, s), factorial(big(21)) / s^22)
+@test isequal(laplace(t^21*exp(2t), f, t, F, s), factorial(big(21)) / (s - 2)^22)
+@test isequal(inverse_laplace(1/s^22, F, s, f, t), t^21 / factorial(big(21)))
+@test isequal(inverse_laplace(1/(s+1)^22, F, s, f, t; warns=false), t^21 * exp(-t) / factorial(big(21)))
+
 # https://www.math.lsu.edu/~adkins/m2065/2065s08review2a.pdf
 @test isequal(inverse_laplace(7/(s+3)^3, F, s, f, t), (7//2)t^2 * exp(-3t))
 @test isequal(inverse_laplace((s-9)/(s^2 + 9), F, s, f, t), cos(3t) - 3sin(3t))
@@ -136,6 +164,49 @@ end
 # symbolic constants factor out of the inverse transform
 @variables c d
 @test isequal(inverse_laplace(c/(s+d), F, s, f, t; warns=false), c*exp(-d*t))
+
+# every constant factor of a term is kept, and sin(b + a*t) is only recognized when the
+# cos(b) coefficient squares to the constant in the denominator
+@testset "inverse_laplace constant factors" begin
+    d0 = Dict(a => 2, b => 0.7, c => 5, d => 3, t => 1.3)
+    ilval(ex) = Float64(Symbolics.value(substitute(inverse_laplace(ex, F, s, f, t; warns=false), d0; fold=Val(true))))
+    @test ilval(a*b/(s+d)) ≈ 2*0.7*exp(-3*1.3)
+    @test ilval(a/(c*(s+d))) ≈ (2/5)*exp(-3*1.3)
+    @test ilval(4cos(b)/(s^2+4)) ≈ 2cos(0.7)*sin(2.6)
+    @test ilval((s*sin(b) + 4cos(b))/(s^2+4)) ≈ sin(0.7)*cos(2.6) + 2cos(0.7)*sin(2.6)
+    @test ilval((s*sin(b) + 2cos(b))/(s^2+4)) ≈ sin(0.7 + 2.6)
+    @test ilval((s*sin(b) - 2cos(b))/(s^2+4)) ≈ sin(0.7 - 2.6)
+    @test ilval((s*cos(b) - 4sin(b))/(s^2+4)) ≈ cos(0.7)*cos(2.6) - 2sin(0.7)*sin(2.6)
+    # symbolic frequency: inverts the forward transform of sin(b + a*t)
+    @test isequal(inverse_laplace(laplace(sin(b + a*t), f, t, F, s), F, s, f, t; warns=false), sin(b + a*t))
+end
+
+# the sin(b + a*t) rule needs a and b free of s, and must not wrap around when squaring a
+@testset "inverse_laplace sin(b + a*t) guards" begin
+    il(ex) = inverse_laplace(ex, F, s, f, t; warns=false)
+    @test il((s*sin(s) + 2cos(s))/(s^2+4)) === nothing
+    @test il((s*sin(b) + sin(s)*cos(b))/(s^2+sin(s)^2)) === nothing
+    a0 = 4294967298 # a0^2 wraps around to 17179869188 in Int64
+    ω = sqrt(17179869188)
+    res = il((s*sin(b) + a0*cos(b))/(s^2 + 17179869188))
+    @test Float64(Symbolics.value(substitute(res, Dict(b => 0.7, t => 1e-5); fold=Val(true)))) ≈
+          sin(0.7)*cos(ω*1e-5) + (a0/ω)*cos(0.7)*sin(ω*1e-5)
+end
+
+# direct inverse_transform_rules coverage: symbolic/numeric phase-shift, symbolic non-square, hyperbolic
+let ws = Symbolics.inverse_transform_rules(F, s, f, t)
+    @test isequal(Symbolics.wrap(ws(Symbolics.value(1/(s^2 + a)))), sin(Symbolics.processed_sqrt(a)*t)/Symbolics.processed_sqrt(a))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*sin(b) + 3*cos(b))/(9 + s^2)))), sin(b + 3t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*cos(b) - 3*sin(b))/(9 + s^2)))), cos(b + 3t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*cos(b) - a*sin(b))/(a^2 + s^2)))), cos(b + a*t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((s*sin(b) + cos(b))/(1 + s^2)))), sin(b + t))
+    @test isequal(Symbolics.wrap(ws(Symbolics.value(1/((c + s)^2 - b^2)))), exp(-c*t)*sinh(b*t)/b)
+    @test isequal(Symbolics.wrap(ws(Symbolics.value((c + s)/((c + s)^2 + 9)))), exp(-c*t)*cos(3t))
+    @test ws(Symbolics.value(1/(s^2 - 9)^2)) === nothing
+    @test ws(Symbolics.value((s + 1)/((s + 2)^2 + 9))) === nothing
+end
+# _inverse_quadratic with symbolic discriminant must not throw TypeError
+@test isequal(Symbolics._inverse_quadratic(1/(s^2 + a), s, t), Symbolics.term(exp, 0)*sin(t*Symbolics.processed_sqrt(a))/Symbolics.processed_sqrt(a))
 
 # irreducible quadratic denominators via completing the square (values verified against SymPy)
 # (2s+3)/((s+2)^2+9) = (2(s+2)-1)/((s+2)^2+9) -> exp(-2t)(2cos3t - (1/3)sin3t)

@@ -21,7 +21,7 @@ using LinearAlgebra: Adjoint, Eigen, I, LU, LowerTriangular, SingularException,
 
 import Primes
 
-import Setfield
+import Accessors
 
     import DomainSets: Domain, DomainSets
     import IntervalSets
@@ -41,7 +41,7 @@ import SymbolicUtils.Code
 using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let,
     LiteralExpr, MakeArray, SetArray, SpawnFetch
 
-import SymbolicUtils.Rewriters: Chain, Prewalk, Postwalk, Fixpoint
+import SymbolicUtils.Rewriters: Chain, Prewalk, Fixpoint
 
 import SymbolicUtils.Code: toexpr
 
@@ -62,6 +62,8 @@ import SymbolicUtils
 using SymbolicUtils: @acrule, @syms, IRStructure, SafeReal, SymReal, TreeReal, expand,
     flatten_fractions, getmetadata, hasmetadata, setmetadata, simplify,
     simplify_fractions, term, vartype
+
+import MatchMaker
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
 import SciMLPublic: @public
@@ -210,6 +212,7 @@ include("linearity.jl")
 
 export Differential, NormalDerivative, expand_derivatives, is_derivative, @register_derivative, @derivative_rule
 export Grad, Divergence, Curl, Laplacian
+@public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
 
@@ -633,6 +636,7 @@ function __init__()
     SymbolicUtils.hashcons(COMMON_ZERO, true)
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
     SymbolicUtils.hashcons(IIP_ALLOCATOR, true)
+    _init_laplace_rulesets()
 end
 
 export inverse, left_inverse, right_inverse, @register_inverse, has_inverse, has_left_inverse, has_right_inverse
@@ -650,11 +654,11 @@ include("despecialize.jl")
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op
 @public value
-@public CodegenFunctionOptions, codegen_function
+@public CodegenFunctionOptions, codegen_function, FunctionUnimplementedError
 @public diff2term, map_subscripts
 @public fixpoint_sub
 @public symbolic_zero, is_zeroable, SymbolicZero
-@public SymbolicCallable
+@public SymbolicCallable, leq, geq
 
 @setup_workload begin
     fold1 = Val{false}()
