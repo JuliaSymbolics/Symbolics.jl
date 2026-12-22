@@ -307,6 +307,12 @@ end
 D = Differential(x)
 @test_throws ErrorException expand_derivatives(D(foo(x, y, [1.2]) * x^2))
 
+# without a derivative rule the whole derivative stays unevaluated, with no chain rule factor
+@register_symbolic norule(x, y)
+@test isequal(expand_derivatives(D(norule(2x, 1))), D(norule(2x, 1)))
+@test isequal(expand_derivatives(D(norule(x, 2 - x))), D(norule(x, 2 - x)))
+@test isequal(expand_derivatives(D(y * norule(x^2, y))), y * D(norule(x^2, y)))
+
 @variables t x(t) y(t)
 D = Differential(t)
 
