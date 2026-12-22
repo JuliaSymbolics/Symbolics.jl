@@ -89,7 +89,7 @@ function transfer_function(
     Af, Bf, Cf, Df = map(X -> map(fraction, X), (collect(A), Bm, Cm, Dm))
     function denominator_matrix(cols)
         E, AB = _clear_denominators([Af Bf[:, cols]])
-        M = DP.Polynomial[(i == j ? E[i] * sp : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
+        M = DP.Polynomial[(i == j ? _times(E[i], sp) : zero(o)) - AB[i, j] for i in 1:nx, j in 1:nx]
         return M, AB, _determinant(M, o)
     end
     iszero(denominator_matrix(1:0)[3]) &&
@@ -110,7 +110,7 @@ function transfer_function(
             F, CD = _clear_denominators([Cf[i:i, :] Df[i:i, j:j]])
             bordered = DP.Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
             num = _determinant(bordered, o)
-            den = F[1] * detM
+            den = _times(F[1], detM)
             # `/` divides the coefficients of a monomial denominator and of the numerator in the
             # arithmetic of their types, which could overflow `Int` after narrowing
             lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
@@ -176,7 +176,7 @@ function _fraction!(atoms, x::SymbolicT)
         if op === (+)
             terms = map(a -> _fraction!(atoms, a), args)
             common = mergewith(max, _Factors(), map(last, terms)...)
-            return sum(((num, den),) -> num * _expand(common, den), terms), common
+            return sum(((num, den),) -> _times(num, _expand(common, den)), terms), common
         end
         op === (*) && return _product(map(a -> _fraction!(atoms, a), args))
         op === (/) && return _product([_fraction!(atoms, args[1]), _inverse!(atoms, args[2])])
@@ -266,11 +266,19 @@ function _integer_exponent(x)
 end
 
 function _product(fractions)
-    return prod(first, fractions), mergewith(Base.Checked.checked_add, _Factors(), map(last, fractions)...)
+    return mapfoldl(first, _times, fractions), mergewith(Base.Checked.checked_add, _Factors(), map(last, fractions)...)
 end
 
 function _power((num, den), n)
     return _polynomial_power(num, n), _Factors(p => Base.Checked.checked_mul(n, k) for (p, k) in den)
+end
+
+# Exponents are machine integers, which wrap around silently or crash, so their range is checked
+# before every product and power
+function _times(p, q)
+    MP.maxdegree(p) <= typemax(Int) - MP.maxdegree(q) ||
+        throw(ArgumentError("the polynomial degree of a product exceeds the exponent range"))
+    return p * q
 end
 
 function _polynomial_power(p, n)
@@ -282,8 +290,8 @@ end
 
 # The product of the factors in `common` which are not in `den`
 function _expand(common, den = _Factors())
-    return prod(
-        (_polynomial_power(p, k - get(den, p, 0)) for (p, k) in common);
+    return mapfoldl(
+        ((p, k),) -> _polynomial_power(p, k - get(den, p, 0)), _times, common;
         init = MP.polynomial(big(1) * one(SymbolicUtils.PolyVarT))
     )
 end
@@ -306,7 +314,7 @@ function _clear_denominators(X::AbstractMatrix)
         d[i] = _expand(common)
         for j in axes(X, 2)
             num, den = fractions[j]
-            P[i, j] = num * _expand(common, den)
+            P[i, j] = _times(num, _expand(common, den))
         end
     end
     return d, P
@@ -323,7 +331,7 @@ function _determinant(M::Matrix{DP.Polynomial}, unit)
             total = zero(unit)
             for (k, j) in enumerate(cols)
                 iszero(M[row, j]) && continue
-                term = M[row, j] * minor_det(row + 1, setdiff(cols, j))
+                term = _times(M[row, j], minor_det(row + 1, setdiff(cols, j)))
                 total += isodd(k) ? term : -term
             end
             total
@@ -353,13 +361,15 @@ multiplying together the denominators of the terms of a sum, also equal ones.
 The other entries, for example a delay `exp(-s)`, are evaluated in `ComplexF64` arithmetic,
 with a function generated once by [`build_function`](@ref) and called with
 `ComplexF64(0, ω)`. With `exact = false` all entries are evaluated this way, as written,
-without expanding them, and `BigInt`, rational and `BigFloat` constants are rounded to
-`Float64`, except in exponents and in the arguments of other functions, whose types are kept
-and can promote the arithmetic around them. For a grid of many frequencies this is tens of
-times faster than the exact evaluation; for a few frequencies, generating the function
-dominates and the exact evaluation can be as fast or faster. The cancellation can leave no
-correct digits, or give `NaN`, close to a resonance. With `exact = false`, expanded
-coefficients can also overflow or underflow Float64 away from resonance.
+without expanding them. In the entries evaluated this way, `BigInt`, rational and `BigFloat`
+constants are rounded to `Float64`, except in exponents and in the arguments of other
+functions, whose types are kept and can promote the arithmetic around them: a `BigInt`,
+rational or `BigFloat` constant there can make the result depend on the precision of
+`BigFloat`. For a grid of many frequencies this is tens of times faster than the exact
+evaluation; for a few frequencies, generating the function dominates and the exact evaluation
+can be as fast or faster. The cancellation can leave no correct digits, or give `NaN`, close
+to a resonance. With `exact = false`, expanded coefficients can also overflow or underflow
+Float64 away from resonance.
 
 `s` must be a variable, as for `transfer_function`, and the only variable in `G`: substitute
 numeric values for all parameters first, otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
@@ -416,14 +426,12 @@ function frequency_response(
 
     exactly = findall(r -> exact && r, rational)
     for i in exactly
+        # the entry is not printed, which takes space exponential in the depth of shared terms
         maximum(degrees[i]) <= _EXACT_DEGREE_LIMIT || throw(
-            # lazy, as printing an entry takes time exponential in the depth of shared terms
             ArgumentError(
-                LazyString(
-                    "the entry `", entries[i], "` can have a degree up to ",
-                    maximum(degrees[i]), " in `", s, "`, above the ", _EXACT_DEGREE_LIMIT,
-                    " of the exact evaluation; pass `exact = false`"
-                )
+                "the entry `G[$(join(Tuple(CartesianIndices(G)[i]), ", "))]` can have a degree \
+                up to $(maximum(degrees[i])) in `$s`, above the $_EXACT_DEGREE_LIMIT of the exact \
+                evaluation; pass `exact = false`"
             )
         )
     end
@@ -449,12 +457,9 @@ function frequency_response(
     generated = findall(r -> !(exact && r), rational)
     if !isempty(generated)
         # `BigInt`, rational and `BigFloat` constants would make the generated function
-        # compute in `BigFloat`. In other functions, converting them could change the method
-        # called.
-        fs = map(generated) do i
-            g = entries[i]
-            rational[i] ? Num(_float_constants(unwrap(g), unwrap(s))) : g
-        end
+        # compute in `BigFloat`, rounded to the ambient precision
+        converted = IdDict{SymbolicT, SymbolicT}()
+        fs = map(i -> Num(_float_constants(unwrap(entries[i]), unwrap(s), converted)), generated)
         # NaNMath functions do not accept complex arguments
         _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
         for (k, ω) in enumerate(ωs)
@@ -464,9 +469,15 @@ function frequency_response(
     return response
 end
 
-# The rational entry `x` with `BigInt`, rational and `BigFloat` constants as `Float64`, except
-# in exponents, where the type selects the power operation and rounding changes the value
-function _float_constants(x::SymbolicT, s::SymbolicT)
+# `x` with the `BigInt`, rational and `BigFloat` constants of its arithmetic as `Float64`.
+# Exponents, where the type selects the power operation and rounding changes the value, and
+# arguments of other functions, where it could change the method called, are kept.
+# Subexpressions can be shared, so each is visited once.
+function _float_constants(x::SymbolicT, s::SymbolicT, cache = IdDict{SymbolicT, SymbolicT}())::SymbolicT
+    return get!(() -> _convert_node(x, s, cache), cache, x)
+end
+
+function _convert_node(x::SymbolicT, s::SymbolicT, cache)
     isequal(x, s) && return x
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
@@ -476,8 +487,9 @@ function _float_constants(x::SymbolicT, s::SymbolicT)
     end
     iscall(x) || return x
     op, args = operation(x), arguments(x)
+    op === (+) || op === (*) || op === (/) || op === (^) || return x
     converted = SymbolicT[
-        op === (^) && i == 2 ? a : _float_constants(a, s) for (i, a) in enumerate(args)
+        op === (^) && i == 2 ? a : _float_constants(a, s, cache) for (i, a) in enumerate(args)
     ]
     all(i -> args[i] === converted[i], eachindex(converted)) && return x
     return maketerm(SymbolicT, op, converted, metadata(x))

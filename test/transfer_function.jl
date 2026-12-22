@@ -581,6 +581,70 @@ end
     @test_throws ArgumentError transfer_function(A, B, C, (1 + s^cld(typemax(Int), 2))^2, s)
 end
 
+@testset "degrees of products beyond the exponent range" begin
+    @variables p q
+    n = cld(typemax(Int), 2)
+    empty = (zeros(0, 0), zeros(0, 1), zeros(1, 0))
+    for (A, B, C, D) in (
+            ([0;;], [s^n], [s^n], 0),                   # determinant
+            ([0;;], [p^n], [q^n], 0),
+            (empty..., p^n * q^n),                      # product in an entry
+            (empty..., 1 / p^n / q^n),                  # product of denominator factors
+            (empty..., 1 / p^n + 1 / q^n),              # common denominator of a sum
+            (empty..., p^n / (q^n + 1) + 1 / (p^n + 1)), # numerator of a sum
+            ([0;;], [1], [p^n], 1 / q^n),               # common denominator of a row
+            (fill(1 / s^typemax(Int), 1, 1), [1], [1], 0), # `s` times a denominator
+            (fill(-p^n, 1, 1), [1], [1], 1 / q^n),      # denominator of the result
+        )
+        @test_throws "exponent range" transfer_function(A, B, C, D, s)
+    end
+    # the largest degree is accepted
+    G = transfer_function([0;;], [s^(n - 1)], [s^(n - 1)], 0, s)
+    @test G[1] isa Num
+end
+
+@testset "the degree-limit error names the entry" begin
+    g = foldl((h, _) -> (h + 1) / (h + 2), 1:40; init = s)
+    for (G, name) in (([s g], "G[1, 2]"), (view([s s; s g], 2:2, 2:2), "G[1, 1]"))
+        err = try
+            frequency_response(G, s, [1.0])
+        catch e
+            e
+        end
+        message = sprint(showerror, err)
+        @test occursin(name, message)
+        @test length(message) < 300
+    end
+end
+
+@testset "constants around functions do not depend on the precision of `BigFloat`" begin
+    third = big(1) // big(3)
+    c = big(3) // big(5)
+    w = setprecision(() -> big(1) / 3, BigFloat, 512)
+    entries = [
+        c * exp(-s), exp(-s) / (big(3) * s + 1), c + exp(-s), w * exp(-s), (c * exp(-s))^2,
+        c / (s + exp(-s)), big(10)^30 * exp(-s),
+    ]
+    G = reshape(entries, 1, :)
+    for exact in (true, false)
+        reference = frequency_response(G, s, [1.0]; exact)
+        @test reference[1] ≈ 0.6 * exp(-im)
+        for p in (4, 512)
+            @test setprecision(() -> frequency_response(G, s, [1.0]; exact), BigFloat, p) == reference
+        end
+    end
+    # arguments of functions and exponents keep their types
+    u = Symbolics.unwrap(s)
+    for g in (exp(third * s), (s + 1)^(big(2)^70) * exp(-s))
+        x = Symbolics.unwrap(g)
+        y = Symbolics._float_constants(x, u)
+        @test isequal(y, x)
+    end
+    # a shared subexpression next to a function is converted once
+    g = foldl((h, _) -> (h + third) / (h + 2), 1:40; init = exp(-s))
+    @test Symbolics._float_constants(Symbolics.unwrap(g), u) isa Symbolics.SymbolicT
+end
+
 @testset "identically zero denominators" begin
     z = (s + 1)^2 - s^2 - 2s - 1
     @variables q
