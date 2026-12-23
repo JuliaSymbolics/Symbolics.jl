@@ -220,6 +220,64 @@ end
     @test heaviside(Dual(2, 1)) === Dual(1.0, 0.0)
 end
 
+@testset "ForwardDiff keeps exact rational values" begin
+    Dual, fd = ForwardDiff.Dual, ForwardDiff.derivative
+    pulses(u) = tri(tri(u))
+    generated = build_function(pulses(t), t; expression = Val{false})
+    x = 1 // 10^17
+    for f in (pulses, generated), (v, slope) in ((x, 1), (-x, -1))
+        @test fd(f, v) == slope
+        @test ForwardDiff.value(f(Dual(v, one(v)))) === x
+    end
+    @test fd(u -> fd(pulses, u), x) == 0
+    @test fd(u -> diraccomb(tri(u), 1), x) == 0
+    # a jump next to a kink
+    @test fd(u -> tri(heaviside(u) - u), x) == 1
+    # the mean of the sides at each kink, as an exact slope
+    for (v, mean) in ((-1, 1 // 2), (0, 0 // 1), (1, -1 // 2))
+        @test fd(tri, v // 1) === mean
+    end
+
+    for U in (UInt, UInt8, UInt128, Bool)
+        @test fd(pulses, one(U) // one(U)) == 0
+        @test fd(tri, one(U) // one(U)) == -1 // 2
+        @test fd(tri, zero(U) // one(U)) == 0
+        for f in (
+                heaviside, rect, Symbolics.dtri, rootfunction(rect), rootfunction(tri),
+                left_continuous_function(tri), right_continuous_function(tri),
+            )
+            v = zero(U) // one(U)
+            @test ForwardDiff.value(f(Dual(v, one(v)))) == f(0 // 1)
+        end
+    end
+    @test fd(tri, UInt(1) // UInt(4)) == -1
+    @test fd(u -> fd(tri, u), UInt(1) // UInt(4)) == 0
+end
+
+@testset "Boolean rationals" begin
+    one_, zero_ = true // true, false // true
+    @test rect(one_) == 0
+    @test rect(zero_) == 1
+    @test diraccomb(one_, 2) == 0
+    @test diraccomb(1, one_ + one_) == 0
+    @test_throws DomainError diraccomb(one_, one_)
+    @test_throws DomainError diraccomb(zero_, 1)
+    f, df = (build_function(ex, t; expression = Val{false}) for ex in (rect(t), d(rect(t))))
+    @test f(one_) == 0
+    @test df(one_) == df(zero_) == 0
+    @test ForwardDiff.derivative(rect, one_) == 0
+end
+
+@testset "ForwardDiff of dirac at the largest order" begin
+    m, fd = typemax(Int), ForwardDiff.derivative
+    for f in (u -> dirac(u, m), u -> Symbolics._dirac_at(u, 0, m))
+        @test fd(f, 1.0) == 0
+        @test fd(u -> fd(f, u), 1.0) == 0
+        @test isnan(fd(f, NaN))
+        @test_throws DomainError fd(f, 0.0)
+    end
+end
+
 @testset "ForwardDiff with symbolic values keeps the terms" begin
     fd = ForwardDiff.derivative
     order2(u) = dirac(u, 2)

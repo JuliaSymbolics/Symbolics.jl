@@ -12,6 +12,10 @@ heaviside(t::Real) = (1 + sign(t)) / 2
 # Integers and rationals wrap or overflow, so only compare them, never do arithmetic first.
 const ExactReal = Union{Integer, Rational}
 
+# Base cannot compare a `Rational{Bool}` with a float.
+_comparable(x) = x
+_comparable(x::Rational{Bool}) = Rational{Int}(x)
+
 """
     rect(t)
 
@@ -20,6 +24,7 @@ Rectangular pulse: `1` for `|t| < 1/2`, `1/2` at `|t| = 1/2` and `0` otherwise.
 rect(t::Real) = heaviside(-_rect_root(t))
 function rect(t::ExactReal)
     value = one(float(t))
+    t = _comparable(t)
     -0.5 < t < 0.5 && return value
     return t == 0.5 || t == -0.5 ? value / 2 : zero(value)
 end
@@ -40,7 +45,10 @@ end
 # methods add or subtract the boundary first: `abs`, `-` or `^` alone would round a `BigFloat`
 # wider than the current precision onto it.
 _rect_root(t) = t < 0 ? -1 // 2 - t : t - 1 // 2
-_rect_root(t::ExactReal) = (t < -0.5 || t > 0.5) - (-0.5 < t < 0.5)
+function _rect_root(t::ExactReal)
+    t = _comparable(t)
+    return (t < -0.5 || t > 0.5) - (-0.5 < t < 0.5)
+end
 # changes sign at each of the kinks -1, 0 and 1
 _tri_root(t) = (t - 1) * t * (t + 1)
 _tri_root(t::ExactReal) = (t > 1) - (t < -1) + (-1 < t < 0) - (0 < t < 1)
@@ -53,6 +61,8 @@ _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 function dtri(t::Real)
     isnan(t) && return float(t)
     twice = (-1 <= t < 0) + (-1 < t < 0) - (0 < t <= 1) - (0 < t < 1)
+    # exact for rationals, so that a `ForwardDiff` slope does not round the value of `tri`
+    t isa Rational && return twice // 2
     return oftype(float(t), twice / 2)
 end
 
@@ -70,7 +80,7 @@ end
 # `dirac(t - a, n)`. Compares `t` with `a` instead of subtracting, which can wrap or overflow
 # for exact arguments.
 function _dirac_at(t::Real, a::Real, n::Integer)
-    _primal(t) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
+    _comparable(_primal(t)) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
     return isnan(t) ? float(t) : zero(float(t))
 end
 
@@ -125,6 +135,7 @@ end
 
 # Zero exactly when `t` is a multiple of `T`.
 function _comb_remainder(t::Real, T::Real)
+    t, T = _comparable(t), _comparable(T)
     # Integers, rationals and floats are all rationals, so decide exactly. `rem` of `Float64`s is
     # exact; other types could overflow, or round at a lower precision.
     rational = Union{ExactReal, AbstractFloat}

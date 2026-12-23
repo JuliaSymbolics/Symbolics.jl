@@ -294,6 +294,16 @@ Symbolics._primal(x::Dual) = Symbolics._primal(value(x))
 issymbolic(x::Dual) = issymbolic(value(x))
 issymbolic(x) = x isa Num
 
+# `Dual` promotes the value together with the slopes, so a floating-point slope would round an
+# exact value onto a jump or kink. The slopes can also be negative, which unsigned and `Bool`
+# rationals cannot hold.
+signed_rationals(x) = x
+signed_rationals(x::Rational{Bool}) = Rational{Int}(x)
+signed_rationals(x::Rational{T}) where {T <: Unsigned} = Rational{signed(widen(T))}(x)
+function signed_rationals(x::Dual{T}) where {T}
+    return Dual{T}(signed_rationals(value(x)), map(signed_rationals, partials(x).values))
+end
+
 # Piecewise constant: a number has zero slope even at a jump, where the derivative would throw.
 for (f, slope) in (
         (:heaviside, :(Symbolics.dirac(v))),
@@ -304,9 +314,11 @@ for (f, slope) in (
         ),
     )
     @eval function Symbolics.$f(x::Dual{T}) where {T}
+        x = signed_rationals(x)
         v = value(x)
-        issymbolic(v) || return oftype(float(x), Symbolics.$f(v))
-        return Dual{T}(Symbolics.$f(v), $slope * partials(x))
+        y = Symbolics.$f(v)
+        issymbolic(v) || return Dual{T}(y, zero(partials(x)))
+        return Dual{T}(y, $slope * partials(x))
     end
 end
 for (f, slope) in (
@@ -315,18 +327,23 @@ for (f, slope) in (
         (:_tri_right, :(ifelse(v <= 0, one(v), zero(v)))),
     )
     @eval function Symbolics.$f(x::Dual{T}) where {T}
+        x = signed_rationals(x)
         v = value(x)
         return Dual{T}(Symbolics.$f(v), $slope * partials(x))
     end
 end
 function Symbolics.dirac(x::Dual{T}, n::Integer) where {T}
     v = value(x)
-    return Dual{T}(Symbolics.dirac(v, n), Symbolics.dirac(v, Base.Checked.checked_add(n, 1)) * partials(x))
+    y = Symbolics.dirac(v, n)
+    # off the support a number's next derivative equals `y`, so no larger order is needed
+    slope = issymbolic(v) ? Symbolics.dirac(v, Base.Checked.checked_add(n, 1)) : y
+    return Dual{T}(y, slope * partials(x))
 end
 function Symbolics._dirac_at(x::Dual{T}, a::Union{Integer, Rational, AbstractFloat}, n::Integer) where {T}
     v = value(x)
-    slope = Symbolics._dirac_at(v, a, Base.Checked.checked_add(n, 1))
-    return Dual{T}(Symbolics._dirac_at(v, a, n), slope * partials(x))
+    y = Symbolics._dirac_at(v, a, n)
+    slope = issymbolic(v) ? Symbolics._dirac_at(v, a, Base.Checked.checked_add(n, 1)) : y
+    return Dual{T}(y, slope * partials(x))
 end
 
 for (A, B) in ((Dual, Dual), (Dual, Real), (Real, Dual), (Dual, Num), (Num, Dual))
