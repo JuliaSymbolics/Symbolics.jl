@@ -2042,23 +2042,28 @@ end
     check(integral(t^2 * b) + b^2 + c, [a, b, c])
     check(X[1]' * X[1] + sin.(x)[2] + a^2, [X[1], X[2], a])
 
-    # grouping stores lists for the requested columns only
-    op = unwrap(a^2 + b^2 + sum(cos(i * shared) for i in 1:4))
-    groups = Symbolics._addends_by_var(op, unwrap.([a, b]))
-    @test length(groups) == 2 && all(==(1) ∘ length, values(groups))
-
-    # and visits a shared subexpression once, not once per addend
-    function grouping_bytes(n)
+    # allocations stay linear when addends share a large subexpression, whether it holds no
+    # requested variables or the variables of columns that were not requested
+    function without_requested(n)
         @variables y[1:n]
         s = sin(sum(sin.(collect(y))))
-        op = unwrap(a^2 + b^2 + sum(cos(i * s) for i in 1:n))
-        columns = unwrap.([a, b])
-        Symbolics._addends_by_var(op, columns)
-        return @allocated Symbolics._addends_by_var(op, columns)
+        return a^2 + b^2 + sum(cos(i * s) for i in 1:n), [a, b]
     end
-    grouping_bytes(10)
-    # linear growth gives a ratio near 4, quadratic near 16
-    @test grouping_bytes(400) < 8 * grouping_bytes(100)
+    function in_unrequested_columns(n)
+        @variables y[1:n]
+        s = sin(sum(collect(y)))
+        return a^2 + b^2 + sum(cos(i * s) for i in 1:n), [a; b; collect(y)]
+    end
+    function hessian_bytes(make, n)
+        op, vars = make(n)
+        Symbolics.sparsehessian_vals(op, vars, [1, 2], [1, 2])
+        return @allocated Symbolics.sparsehessian_vals(op, vars, [1, 2], [1, 2])
+    end
+    for make in (without_requested, in_unrequested_columns)
+        hessian_bytes(make, 10)
+        # linear growth gives a ratio near 4, quadratic near 16
+        @test hessian_bytes(make, 400) < 8 * hessian_bytes(make, 100)
+    end
 
     err = Symbolics.DerivativeNotDefinedError
     @test_throws err Symbolics.sparsehessian_vals(
