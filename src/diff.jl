@@ -771,6 +771,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
             else
                 inner_args = arguments(arg)
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                has_all_partials = true
 
                 for (i, iarg) in enumerate(inner_args)
                     occursin_info(D.x, iarg) || continue #skip if inner arg doesn't need this var
@@ -779,13 +780,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     t = derivative_idx(arg, i)::Union{Nothing, SymbolicT}
                     if t === nothing
                         throw_no_derivative && throw(DerivativeNotDefinedError(arg, i))
-                        t = D(arg)
+                        has_all_partials = false
+                        continue # `occursin_info` still has to reject later array arguments
                     end
                     if !_isone(t2)
                         t = t * t2
                     end
                     push!(summed_args, t)
                 end
+                # `D(arg)` is the whole derivative, so it cannot stand in for one partial
+                has_all_partials || return D(arg)
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             end
         end
