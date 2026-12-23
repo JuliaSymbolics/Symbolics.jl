@@ -43,6 +43,7 @@ makedocs(
             "tutorials/auto_parallel.md",
             "tutorials/converting_to_C.md",
             "tutorials/perturbation.md",
+            "tutorials/transfer_functions.md",
         ],
         "Manual" => Any[
             "Basics" => [
@@ -73,6 +74,7 @@ makedocs(
                 "manual/taylor.md",
                 "manual/sparsity_detection.md",
                 "manual/limits.md",
+                "manual/transfer_functions.md",
             ],
 
             "manual/misc.md",
