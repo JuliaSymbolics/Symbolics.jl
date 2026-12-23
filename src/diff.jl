@@ -1012,6 +1012,10 @@ end
 derivative(f::Function, var::Union{SymbolicT, Num}) = derivative(f(var), var)
 derivative(::Function, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
 
+# `gradient` and `jacobian` group the addends of a sum by variable, to differentiate each addend
+# only by the variables it contains. For this many variables or fewer that costs more than it saves.
+const GROUP_ADDENDS_ABOVE = 3
+
 """
 $(SIGNATURES)
 
@@ -1024,8 +1028,8 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
-    if length(vars) > 1
+function gradient(O, vars::AbstractVector; simplify=false, kwargs...)
+    if length(vars) > GROUP_ADDENDS_ABOVE
         addends = _addends_by_var(expand_derivatives(unwrap(O), false; kwargs...), vars)
         addends === nothing || return Num[Num(_sum_derivatives(Differential(vars[vi]), addends[unwrap(vars[vi])]; simplify, kwargs...)) for vi in eachindex(vars)]
     end
@@ -1056,21 +1060,20 @@ function jacobian(
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
-    js = Int[] # the variables that occur in the current row
+    grouping = length(vars) > GROUP_ADDENDS_ABOVE
+    js = grouping ? Int[] : eachindex(vars) # when grouping, the variables that occur in the row
     for i in eachindex(ops)
-        empty!(js)
-        for j in eachindex(vars)
-            v = vars[j]
-            # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
-            (
-                v in op_varsets[i] ||
-                    (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
-            ) || continue
-            push!(js, j)
+        addends = nothing
+        if grouping
+            empty!(js)
+            for j in eachindex(vars)
+                _occurs_in(vars[j], op_varsets[i]) && push!(js, j)
+            end
+            length(js) > GROUP_ADDENDS_ABOVE && (addends = _addends_by_var(unwrap(ops[i]), view(vars, js)))
         end
-        addends = length(js) > 1 ? _addends_by_var(unwrap(ops[i]), view(vars, js)) : nothing
         for j in js
             v = vars[j]
+            grouping || _occurs_in(v, op_varsets[i]) || continue
             result[i, j] = if addends === nothing
                 executediff(Differential(v), ops[i]; simplify, kwargs...)
             else
@@ -1080,6 +1083,9 @@ function jacobian(
     end
     return result
 end
+
+# `arr[k]` also occurs when the lazy array `arr` is in the variable set.
+_occurs_in(v, varset) = v in varset || (is_scalar_indexed(v) && (arguments(v)[1] in varset))
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]

@@ -2204,7 +2204,8 @@ end
 @testset "gradient, jacobian and hessian of a sum" begin
     @variables x[1:4] z[0:3] a
     X = collect(x)
-    f = a * X[1]^2 + X[1] * X[2] + sin(X[3]) - 3
+    # Four variables, all in `f`: with fewer, the addends are not grouped by variable.
+    f = a * X[1]^2 + X[1] * X[2] + sin(X[3]) + X[4]^3 - 3
     onebyone = [Symbolics.derivative(f, v) for v in X]
     @test isequal(Symbolics.gradient(f, X), onebyone)
     @test isequal(Symbolics.jacobian([f, X[4] - f], X), permutedims([onebyone [0, 0, 0, 1] - onebyone]))
@@ -2214,6 +2215,8 @@ end
     @test Symbolics.gradient(f, x) isa Vector{Num}
     @test isequal(Symbolics.gradient(f, x), onebyone)
     @test isequal(Symbolics.gradient(f, x[2:3]), onebyone[2:3])
+    @test isequal(Symbolics.jacobian([f], X[2:3]), permutedims(onebyone[2:3]))
+    @test isequal(Symbolics.hessian(f, X[2:3]), Symbolics.hessian(f, X)[2:3, 2:3])
     g = Symbolics.gradient(z[0]^2 + z[1] * z[2], z)
     @test g isa Vector{Num}
     @test isequal(g, [2z[0], z[2], z[1], 0])
