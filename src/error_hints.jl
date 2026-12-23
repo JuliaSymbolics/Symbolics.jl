@@ -46,9 +46,9 @@ ff(x) = x + y
 """
 
 Base.Experimental.register_error_hint(MethodError) do io, e, args, kwargs
-  if e isa MethodError && Num in args && e.f <: Number
-      println(io, FLOAT_NUM_CONVERSION_ERROR)
-  end
+    if e isa MethodError && Num in args && e.f <: Number
+        println(io, FLOAT_NUM_CONVERSION_ERROR)
+    end
 end
 
 const SYMBOLIC_BOOLEAN_CONTROL_FLOW = """
@@ -124,7 +124,7 @@ Base.Experimental.register_error_hint(TypeError) do io, e, args, kwargs
         println(io, "\n")
         println(io, SYMBOLIC_BOOLEAN_CONTROL_FLOW)
         # Also show array bounds hint as this is a common case
-        println(io, "\n") 
+        println(io, "\n")
         println(io, SYMBOLIC_ARRAY_BOUNDS_ERROR)
     end
 end

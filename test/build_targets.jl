@@ -17,11 +17,11 @@ function normalize_terms(rhs)
 end
 
 @variables t a x(t) y(t)
-expr = [a*x - x*y,-3y + x*y]
+expr = [a * x - x * y, -3y + x * y]
 
 # StanTarget structural test (was target_functions/1.stan)
 let
-    sfunc = Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.StanTarget())
+    sfunc = Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.StanTarget())
     @test occursin("vector diffeqf(real t,vector internal_var___u,vector internal_var___p)", sfunc)
     @test occursin("vector[2] internal_var___du;", sfunc)
     @test occursin("return internal_var___du;", sfunc)
@@ -36,9 +36,11 @@ end
 
 # CTarget structural test (was target_functions/1.c)
 let
-    cfunc = Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.CTarget(),
-                                     lhsname=:internal_var___du,
-                                     rhsnames=[:internal_var___u,:internal_var___p,:t])
+    cfunc = Symbolics.build_function(
+        expr, [x, y], [a], t, target = Symbolics.CTarget(),
+        lhsname = :internal_var___du,
+        rhsnames = [:internal_var___u, :internal_var___p, :t]
+    )
     @test occursin("#include <math.h>", cfunc)
     @test occursin("void diffeqf(double* internal_var___du, const double* internal_var___u, const double* internal_var___p, const double t)", cfunc)
     m1 = match(r"internal_var___du\[0\] = (.+);", cfunc)
@@ -57,7 +59,7 @@ if VERSION >= v"1.11"
 end
 
 let
-    mfunc = Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.MATLABTarget())
+    mfunc = Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.MATLABTarget())
     @test occursin("diffeqf = @(internal_var___t,internal_var___u)", mfunc)
     rows = [m[1] for m in eachmatch(r"([^\[\];\n]+);", mfunc)]
     @test length(rows) == 2
@@ -67,40 +69,54 @@ let
         normalize_terms("-3 * internal_var___u(2) + internal_var___u(1) * internal_var___u(2)")
 end
 
-@test Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.CTarget(),
-                                     lhsname=:internal_var___du,
-                                     rhsnames=[:internal_var___u,:internal_var___p,:t]) ==
-    Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.CTarget(),
-                                   lhsname=:internal_var___du,
-                                   rhsnames=[:internal_var___u,:internal_var___p,:t])
+@test Symbolics.build_function(
+    expr, [x, y], [a], t, target = Symbolics.CTarget(),
+    lhsname = :internal_var___du,
+    rhsnames = [:internal_var___u, :internal_var___p, :t]
+) ==
+    Symbolics.build_function(
+    expr, [x, y], [a], t, target = Symbolics.CTarget(),
+    lhsname = :internal_var___du,
+    rhsnames = [:internal_var___u, :internal_var___p, :t]
+)
 
-@test Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.StanTarget()) ==
-      Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.StanTarget())
+@test Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.StanTarget()) ==
+    Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.StanTarget())
 
-@test Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.MATLABTarget()) ==
-      Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.MATLABTarget())
+@test Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.MATLABTarget()) ==
+    Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.MATLABTarget())
 
-@test Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.CTarget(),
-                                     lhsname=:internal_var___du,
-                                     rhsnames=[:internal_var___u,:internal_var___p,:t]) ==
-      Symbolics.build_function(expr,vcat(x,y),[a],t,target = Symbolics.CTarget(),
-                                     lhsname=:internal_var___du,
-                                     rhsnames=[:internal_var___u,:internal_var___p,:t])
+@test Symbolics.build_function(
+    expr, [x, y], [a], t, target = Symbolics.CTarget(),
+    lhsname = :internal_var___du,
+    rhsnames = [:internal_var___u, :internal_var___p, :t]
+) ==
+    Symbolics.build_function(
+    expr, vcat(x, y), [a], t, target = Symbolics.CTarget(),
+    lhsname = :internal_var___du,
+    rhsnames = [:internal_var___u, :internal_var___p, :t]
+)
 
 # CTarget emits C source, not Julia; expression=Val{false} must error
-@test_throws ArgumentError Symbolics.build_function(expr, [x, y], [a], t,
-                                                    target = Symbolics.CTarget(),
-                                                    expression = Val{false})
+@test_throws ArgumentError Symbolics.build_function(
+    expr, [x, y], [a], t,
+    target = Symbolics.CTarget(),
+    expression = Val{false}
+)
 let
     @variables x y z
-    ∇f = Symbolics.gradient(x^2 + y^2 + z^2 + x*y + y*z + z*x, [x, y, z])
-    @test_throws ArgumentError Symbolics.build_function(∇f, [x, y, z],
-                                                        target = Symbolics.CTarget(),
-                                                        fname = :grad_f,
-                                                        expression = Val{false})
+    ∇f = Symbolics.gradient(x^2 + y^2 + z^2 + x * y + y * z + z * x, [x, y, z])
+    @test_throws ArgumentError Symbolics.build_function(
+        ∇f, [x, y, z],
+        target = Symbolics.CTarget(),
+        fname = :grad_f,
+        expression = Val{false}
+    )
     err = try
-        Symbolics.build_function(∇f, [x, y, z], target = Symbolics.CTarget(),
-                                 expression = true)
+        Symbolics.build_function(
+            ∇f, [x, y, z], target = Symbolics.CTarget(),
+            expression = true
+        )
         error("expected ArgumentError")
     catch e
         e
@@ -109,19 +125,19 @@ let
     @test occursin("Pass expression=Val{true}", err.msg)
 end
 
-@test Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.StanTarget()) ==
-      Symbolics.build_function(expr,vcat(x,y),[a],t,target = Symbolics.StanTarget())
+@test Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.StanTarget()) ==
+    Symbolics.build_function(expr, vcat(x, y), [a], t, target = Symbolics.StanTarget())
 
-@test Symbolics.build_function(expr,[x,y],[a],t,target = Symbolics.MATLABTarget()) ==
-      Symbolics.build_function(expr,vcat(x,y),[a],t,target = Symbolics.MATLABTarget())
+@test Symbolics.build_function(expr, [x, y], [a], t, target = Symbolics.MATLABTarget()) ==
+    Symbolics.build_function(expr, vcat(x, y), [a], t, target = Symbolics.MATLABTarget())
 
 
 # Matrix CTarget test
 let
     @variables x[1:4] y[1:4] z[1:4]
-    expression = hcat(x,y,z) # Results in [x1 y1 z1; x2 y2 z2; ...]
-    variables  = vcat(x,y,z) # Results in [x1, x2, x3, x4, y1, ...]
-    cfunc      = build_function(expression, variables; target = Symbolics.CTarget(), expression = Val{true})
+    expression = hcat(x, y, z) # Results in [x1 y1 z1; x2 y2 z2; ...]
+    variables = vcat(x, y, z) # Results in [x1, x2, x3, x4, y1, ...]
+    cfunc = build_function(expression, variables; target = Symbolics.CTarget(), expression = Val{true})
     @test_reference "target_functions/matrix.c" cfunc
 end
 
@@ -141,7 +157,7 @@ end
 # Scalar CTarget test with scalar multiplication and powers
 let
     @variables x y a t
-    expression = x^2 + y^-1 + sin(a)^3.5 + 2t + 1//1
+    expression = x^2 + y^-1 + sin(a)^3.5 + 2t + 1 // 1
     cfunc = build_function(expression, [x, y], [a], t; target = Symbolics.CTarget(), expression = Val{true})
 
     @test_reference "target_functions/scalar2.c" cfunc
@@ -152,8 +168,8 @@ end
 # (https://github.com/JuliaSymbolics/Symbolics.jl/issues/1873)
 let
     @variables y
-    expression = (1//2) * Symbolics.term(Symbolics.ssqrt, 4y) +
-                 Symbolics.term(Symbolics.scbrt, y) + Symbolics.term(Symbolics.slog, y)
+    expression = (1 // 2) * Symbolics.term(Symbolics.ssqrt, 4y) +
+        Symbolics.term(Symbolics.scbrt, y) + Symbolics.term(Symbolics.slog, y)
     cfunc = build_function([expression], y; target = Symbolics.CTarget(), expression = Val{true})
 
     @test occursin("sqrt(", cfunc)
@@ -482,9 +498,9 @@ end
 # Matrix StanTarget test
 let
     @variables x[1:4] y[1:4] z[1:4]
-    expression = hcat(x,y,z) # Results in [x1 y1 z1; x2 y2 z2; ...]
-    variables  = vcat(x,y,z) # Results in [x1, x2, x3, x4, y1, ...]
-    sfunc      = build_function(expression, vcat(x,y), z, []; target = Symbolics.StanTarget(), expression = Val{true})
+    expression = hcat(x, y, z) # Results in [x1 y1 z1; x2 y2 z2; ...]
+    variables = vcat(x, y, z) # Results in [x1, x2, x3, x4, y1, ...]
+    sfunc = build_function(expression, vcat(x, y), z, []; target = Symbolics.StanTarget(), expression = Val{true})
 
     @test_reference "target_functions/matrix.stan" sfunc
 end
@@ -493,7 +509,7 @@ end
 let
     @variables t x(t) y(t) z(t)
     expression = x + y + z
-    sfunc = build_function(expression, vcat(x,y), [z], t; target = Symbolics.StanTarget(), expression = Val{true})
+    sfunc = build_function(expression, vcat(x, y), [z], t; target = Symbolics.StanTarget(), expression = Val{true})
 
     # Term ordering in additions depends on hash-based sorting which is
     # non-deterministic across Julia processes, so we check structurally
@@ -511,9 +527,9 @@ end
 # Matrix MATLABTarget test
 let
     @variables x[1:4] y[1:4] z[1:4]
-    expression = hcat(x,y,z) # Results in [x1 y1 z1; x2 y2 z2; ...]
-    variables  = vcat(x,y,z) # Results in [x1, x2, x3, x4, y1, ...]
-    mfunc      = build_function(expression, vcat(x,y,z); target = Symbolics.MATLABTarget(), expression = Val{true})
+    expression = hcat(x, y, z) # Results in [x1 y1 z1; x2 y2 z2; ...]
+    variables = vcat(x, y, z) # Results in [x1, x2, x3, x4, y1, ...]
+    mfunc = build_function(expression, vcat(x, y, z); target = Symbolics.MATLABTarget(), expression = Val{true})
 
     @test_reference "target_functions/matrix.m" mfunc
 end
@@ -522,7 +538,7 @@ end
 let
     @variables x y z
     expression = x + y + z
-    mfunc = build_function(expression, vcat(x,y,z); target = Symbolics.MATLABTarget(), expression = Val{true})
+    mfunc = build_function(expression, vcat(x, y, z); target = Symbolics.MATLABTarget(), expression = Val{true})
 
     @test occursin("diffeqf = @(internal_var___t,internal_var___u)", mfunc)
     m = match(r"\[\s*(.+);", mfunc)
