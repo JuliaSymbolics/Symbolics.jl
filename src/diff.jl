@@ -1473,8 +1473,8 @@ end
 
 # For a sum `op`, map each variable in `columns` to the addends of `expand_derivatives(op)`
 # that contain it, so that differentiating by it need not visit the whole sum. Returns
-# `nothing` if `op` is not a sum, or has a term for which containment does not decide whether
-# the derivative is zero.
+# `nothing` if `op` is not a sum, has a term for which containment does not decide whether the
+# derivative is zero, or has a term containing more than `_MAX_DEPENDENCIES` of `columns`.
 function _addends_by_var(op, columns; kwargs...)
     op isa SymbolicT && SU.isadd(op) || return nothing
     all(v -> v isa SymbolicT && !SU.is_array_shape(shape(v)), columns) || return nothing
@@ -1483,7 +1483,7 @@ function _addends_by_var(op, columns; kwargs...)
     slots = Dict{SymbolicT, Int}(v => k for (k, v) in enumerate(columns))
     haskey(slots, expanded) && return nothing
     addends = [SymbolicT[] for _ in columns]
-    cache = IdDict{SymbolicT, BitSet}()
+    cache = IdDict{SymbolicT, Vector{Int}}()
     for term in arguments(expanded)
         symtype(term) <: Number || return nothing
         deps = _dependencies!(cache, slots, term)
@@ -1493,13 +1493,18 @@ function _addends_by_var(op, columns; kwargs...)
     return Dict{SymbolicT, Vector{SymbolicT}}(v => addends[k] for (v, k) in slots)
 end
 
+# Bounds the storage for each subexpression, so that grouping stays linear in the size of the
+# objective. A term with more variables than this is too dense for grouping to pay off.
+const _MAX_DEPENDENCIES = 32
+
 # Shared by every expression containing none of the variables. Never mutated.
-const _NO_DEPENDENCIES = BitSet()
+const _NO_DEPENDENCIES = Int[]
 
 # The `slots` of the variables occurring in `ex`, or `nothing` on reaching a node that
 # `executediff` or `occursin_info` treat specially: array expressions (other than the indexee
-# of a `getindex`), reductions, integrals and vector calculus operators. The returned set may
-# be shared between entries of `cache`, so it must not be mutated.
+# of a `getindex`), reductions, integrals and vector calculus operators, or if there are more
+# than `_MAX_DEPENDENCIES`. The returned vector may be shared between entries of `cache`, so
+# it must not be mutated.
 function _dependencies!(cache, slots, ex::SymbolicT)
     cached = get(cache, ex, nothing)
     cached === nothing || return cached
@@ -1531,7 +1536,10 @@ function _dependencies!(cache, slots, ex::SymbolicT)
     deps === nothing && return nothing
     # `ex` may be one of several distinct objects that are `isequal` to the same variable
     slot = get(slots, ex, 0)
-    slot == 0 || (deps = union(deps, slot))
+    if slot != 0 && !(slot in deps)
+        length(deps) == _MAX_DEPENDENCIES && return nothing
+        deps = vcat(deps, slot)
+    end
     cache[ex] = deps
     return deps
 end
@@ -1543,14 +1551,16 @@ function _union_dependencies!(cache, slots, children)
     for child in children
         childdeps = _dependencies!(cache, slots, child)
         childdeps === nothing && return nothing
-        issubset(childdeps, deps) && continue
+        childdeps === deps && continue
         if isempty(deps)
             deps = childdeps
-        elseif owned
-            union!(deps, childdeps)
-        else
-            deps = union(deps, childdeps)
-            owned = true
+            continue
+        end
+        for slot in childdeps
+            slot in deps && continue
+            length(deps) == _MAX_DEPENDENCIES && return nothing
+            owned || (deps = copy(deps); owned = true)
+            push!(deps, slot)
         end
     end
     return deps

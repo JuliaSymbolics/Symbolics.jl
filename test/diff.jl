@@ -2065,6 +2065,33 @@ end
         @test hessian_bytes(make, 400) < 8 * hessian_bytes(make, 100)
     end
 
+    # a term with many requested variables is differentiated as part of the whole objective
+    @variables z[1:40]
+    Z = collect(z)
+    dense = sin(sum(Z)) + a^2 + sum(Z .^ 3)
+    @test Symbolics._addends_by_var(unwrap(dense), unwrap.([a; Z])) === nothing
+    @test Symbolics._addends_by_var(unwrap(dense), unwrap.([a; Z[1:32]])) !== nothing
+    I = [1, 2, 41, 2]
+    J = [1, 2, 41, 1]
+    ref = map(I, J) do i, j
+        expand_derivatives(Differential([a; Z][i])(expand_derivatives(Differential([a; Z][j])(dense))))
+    end
+    @test isequal(Symbolics.sparsehessian_vals(dense, [a; Z], I, J), ref)
+
+    # grouping stays linear in the number of requested columns, however far apart the
+    # columns that share a term are
+    function column_bytes(n)
+        @variables p[1:n] q[1:n]
+        P, Q = collect(p), collect(q)
+        op = unwrap(sum(P .* Q))
+        columns = unwrap.([P; Q])
+        Symbolics._addends_by_var(op, columns)
+        return @allocated Symbolics._addends_by_var(op, columns)
+    end
+    column_bytes(10)
+    # linear growth gives a ratio near 4
+    @test column_bytes(32000) < 6 * column_bytes(8000)
+
     err = Symbolics.DerivativeNotDefinedError
     @test_throws err Symbolics.sparsehessian_vals(
         opaque_addend(a, b) + c^2, [a, c], [1, 2], [1, 2]; throw_no_derivative = true
