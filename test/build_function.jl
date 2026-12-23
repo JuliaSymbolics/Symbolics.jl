@@ -14,14 +14,18 @@ iip = eval(iip)
 @test all(isnan, out)
 
 # Multiple argument matrix
-h = [a + b + c1 + c2,
-     c3 + d + e + g,
-     0] # uses the same number of arguments as our application
-h_julia(a, b, c, d, e, g) = [a[1] + b[1] + c[1] + c[2],
-                             c[3] + d[1] + e[1] + g[1],
-                             0]
+h = [
+    a + b + c1 + c2,
+    c3 + d + e + g,
+    0,
+] # uses the same number of arguments as our application
+h_julia(a, b, c, d, e, g) = [
+    a[1] + b[1] + c[1] + c[2],
+    c[3] + d[1] + e[1] + g[1],
+    0,
+]
 function h_julia!(out, a, b, c, d, e, g)
-    out .= [a[1] + b[1] + c[1] + c[2], c[3] + d[1] + e[1] + g[1], 0]
+    return out .= [a[1] + b[1] + c[1] + c[2], c[3] + d[1] + e[1] + g[1], 0]
 end
 
 h_str = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g])
@@ -30,17 +34,17 @@ h_str2 = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g])
 @test h_str[2] == h_str2[2]
 
 h_oop = eval(h_str[1])
-h_str_par = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], parallel=Symbolics.MultithreadedForm())
+h_str_par = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], parallel = Symbolics.MultithreadedForm())
 h_str_3 = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], iip_config = (false, true))
 h_str_4 = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], iip_config = (true, false))
 
 @test contains(repr(h_str_par[1]), "schedule")
 @test contains(repr(h_str_par[2]), "schedule")
 h_oop_par = eval(h_str_par[1])
-h_par_rgf = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], parallel=Symbolics.MultithreadedForm(), expression=false)
+h_par_rgf = Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], parallel = Symbolics.MultithreadedForm(), expression = false)
 h_ip! = eval(h_str[2])
-h_ip_skip! = eval(Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], skipzeros=true, fillzeros=false)[2])
-h_ip_skip_par! = eval(Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], skipzeros=true, parallel=Symbolics.MultithreadedForm(), fillzeros=false)[2])
+h_ip_skip! = eval(Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], skipzeros = true, fillzeros = false)[2])
+h_ip_skip_par! = eval(Symbolics.build_function(h, [a], [b], [c1, c2, c3], [d], [e], [g], skipzeros = true, parallel = Symbolics.MultithreadedForm(), fillzeros = false)[2])
 h3_oop = let f = eval(h_str_3[1])
     (args...) -> @invokelatest f(args...)
 end
@@ -87,11 +91,11 @@ out_1[3] = 0
 h_skip = [a + b + c1; c2 + c3 + g] # skip d, e
 h_julia_skip(a, b, c, d, e, g) = [a[1] + b[1] + c[1]; c[2] + c[3] + g[1]]
 function h_julia_skip!(out, a, b, c, d, e, g)
-    out .= [a[1] + b[1] + c[1]; c[2] + c[3] + g[1]]
+    return out .= [a[1] + b[1] + c[1]; c[2] + c[3] + g[1]]
 end
 
-h_str_skip = Symbolics.build_function(h_skip, [a], [b], [c1, c2, c3], [], [], [g], checkbounds=true)
-h_str_skip_cse = Symbolics.build_function(h_skip, [a], [b], [c1, c2, c3], [], [], [g], checkbounds=true, cse=true)
+h_str_skip = Symbolics.build_function(h_skip, [a], [b], [c1, c2, c3], [], [], [g], checkbounds = true)
+h_str_skip_cse = Symbolics.build_function(h_skip, [a], [b], [c1, c2, c3], [], [], [g], checkbounds = true, cse = true)
 h_oop_skip = let f = eval(h_str_skip[1])
     (args...) -> @invokelatest f(args...)
 end
@@ -127,7 +131,7 @@ h_scalar = a + b + c1 + c2 + c3 + d + e + g
 h_julia_scalar(a, b, c, d, e, g) = a[1] + b[1] + c[1] + c[2] + c[3] + d[1] + e[1] + g[1]
 h_str_scalar = Symbolics.build_function(h_scalar, [a], [b], [c1, c2, c3], [d], [e], [g])
 h_str_scalar2 = Symbolics.build_function(h_scalar, [a], [b], [c1, c2, c3], [d], [e], [g])
-h_str_scalar_cse = Symbolics.build_function(h_scalar, [a], [b], [c1, c2, c3], [d], [e], [g], cse=true)
+h_str_scalar_cse = Symbolics.build_function(h_scalar, [a], [b], [c1, c2, c3], [d], [e], [g], cse = true)
 @test h_str_scalar == h_str_scalar2
 
 h_oop_scalar = let f = eval(h_str_scalar)
@@ -140,54 +144,54 @@ end
 
 @variables z[1:100]
 @variables t x(t) y(t) k
-f = let _f = eval(build_function((x+y)/k, [x,y,k]))
+f = let _f = eval(build_function((x + y) / k, [x, y, k]))
     (args...) -> @invokelatest _f(args...)
 end
-@test f([1,1,2]) == 1
+@test f([1, 1, 2]) == 1
 
-f = let _f = eval(build_function([(x+y)/k], [x,y,k])[1])
+f = let _f = eval(build_function([(x + y) / k], [x, y, k])[1])
     (args...) -> @invokelatest _f(args...)
 end
-@test f([1,1,2]) == [1]
+@test f([1, 1, 2]) == [1]
 
-f = let _f = eval(build_function([(x+y)/k], [x,y,k])[2])
+f = let _f = eval(build_function([(x + y) / k], [x, y, k])[2])
     (args...) -> @invokelatest _f(args...)
 end
 z = [0.0]
-f(z, [1,1,2])
+f(z, [1, 1, 2])
 @test z == [1]
 
-f = let _f = eval(build_function(sparse([1],[1], [(x+y)/k], 10,10), [x,y,k])[1])
+f = let _f = eval(build_function(sparse([1], [1], [(x + y) / k], 10, 10), [x, y, k])[1])
     (args...) -> @invokelatest _f(args...)
 end
 
-@test size(f([1.,1.,2])) == (10,10)
-@test f([1.,1.,2])[1,1] == 1.0
-@test sum(f([1.,1.,2])) == 1.0
+@test size(f([1.0, 1.0, 2])) == (10, 10)
+@test f([1.0, 1.0, 2])[1, 1] == 1.0
+@test sum(f([1.0, 1.0, 2])) == 1.0
 
 # Reshaped SparseMatrix optimization
 let
     @variables a b c
 
     x = reshape(sparse([0 a 0; 0 b c]), 3, 2)
-    f1,f2=build_function(x, [a,b,c], expression=Val{false})
-    y = f1([1,2,3])
+    f1, f2 = build_function(x, [a, b, c], expression = Val{false})
+    y = f1([1, 2, 3])
     @test y isa Base.ReshapedArray
     @test y.parent isa SparseMatrixCSC
     @test y.parent.rowval == x.parent.rowval
     @test y == [0 2; 0 0; 1 3]
 
-    f1,f2=build_function(@views(x[2:3,1:2]), [a,b,c], expression=Val{false})
-    y = f1([1,2,3])
+    f1, f2 = build_function(@views(x[2:3, 1:2]), [a, b, c], expression = Val{false})
+    y = f1([1, 2, 3])
     @test y isa SparseMatrixCSC
     @test y == [0 0; 1 3]
 end
 
 let # ModelingToolkit.jl#800
     @variables x
-    y = sparse(1:3,1:3,x)
+    y = sparse(1:3, 1:3, x)
 
-    f1,f2 = build_function(y,x)
+    f1, f2 = build_function(y, x)
     sf1, sf2 = string(f1), string(f2)
     @test !contains(sf1, "CartesianIndex")
     @test !contains(sf2, "CartesianIndex")
@@ -200,9 +204,9 @@ let # Symbolics.jl#123
     @variables u
     @variables M[1:36]
     @variables qd[1:6]
-    output_eq = u*(qd[1]*(M[1]*qd[1] + M[7]*qd[2]))
+    output_eq = u * (qd[1] * (M[1] * qd[1] + M[7] * qd[2]))
 
-    @test_reference "target_functions/issue123.c" build_function(output_eq, x, target=Symbolics.CTarget())
+    @test_reference "target_functions/issue123.c" build_function(output_eq, x, target = Symbolics.CTarget())
 end
 
 using Symbolics: value
@@ -222,9 +226,9 @@ f = eval(build_function(sin.(cos.(x)), cos.(x))[1])
 @test @invokelatest(f(a)) == sin.(a)
 
 # more skipzeros
-@variables x,y
+@variables x, y
 f = [0, x]
-f_expr = build_function(f, [x,y];skipzeros=true, expression = Val{false})
+f_expr = build_function(f, [x, y]; skipzeros = true, expression = Val{false})
 
 out = Vector{Float64}(undef, 2)
 u = [5.0, 3.1]
@@ -238,27 +242,31 @@ f_expr[2](out, u)
 let # issue#136
     N = 8
     @variables x y
-    A = sparse(Tridiagonal([x^i for i in 1:N-1],
-                           [x^i * y^(8-i) for i in 1:N],
-                           [y^i for i in 1:N-1]))
+    A = sparse(
+        Tridiagonal(
+            [x^i for i in 1:(N - 1)],
+            [x^i * y^(8 - i) for i in 1:N],
+            [y^i for i in 1:(N - 1)]
+        )
+    )
 
-    val = Dict(x=>1, y=>2)
+    val = Dict(x => 1, y => 2)
     B = map(A) do e
         Num(substitute(e, val))::Num
     end
 
-    C = copy(B) - 100*I
-    C_2 = copy(C);
+    C = copy(B) - 100 * I
+    C_2 = copy(C)
 
-    f = build_function(A,[x,y],parallel=Symbolics.MultithreadedForm())[2]
+    f = build_function(A, [x, y], parallel = Symbolics.MultithreadedForm())[2]
     g = eval(f)
-    f_cse = build_function(A,[x,y],parallel=Symbolics.MultithreadedForm(),cse=true)[2]
+    f_cse = build_function(A, [x, y], parallel = Symbolics.MultithreadedForm(), cse = true)[2]
     g_cse = eval(f_cse)
 
-    @invokelatest g(C, [1,2])
+    @invokelatest g(C, [1, 2])
     @test contains(repr(f), "schedule")
     @test isequal(C, B)
-    @invokelatest g_cse(C_2, [1,2])
+    @invokelatest g_cse(C_2, [1, 2])
     @test isequal(C_2, B)
 end
 
@@ -271,9 +279,9 @@ let #issue#587
     _Q = Array(sprand(N, N, 0.1))
 
     F(z) = [
-            collect(_S * z)
-            collect(_Q * z.^2)
-           ]
+        collect(_S * z)
+        collect(_Q * z .^ 2)
+    ]
 
     Symbolics.@variables z[1:N]
 
@@ -311,11 +319,19 @@ let
     ex = t + p * x^2
     integrator = gensym(:MTKIntegrator)
     header = expr -> let integrator = integrator
-        Func([expr.args[1], expr.args[2], DestructuredArgs(expr.args[3:end], integrator,
-                                                           inds = [:p])], [], expr.body)
+        Func(
+            [
+                expr.args[1], expr.args[2], DestructuredArgs(
+                    expr.args[3:end], integrator,
+                    inds = [:p]
+                ),
+            ], [], expr.body
+        )
     end
-    f = build_function(ex, [value(x)], value(t), [value(p)]; expression = Val{false},
-                                                                wrap_code = header)
+    f = build_function(
+        ex, [value(x)], value(t), [value(p)]; expression = Val{false},
+        wrap_code = header
+    )
     p = (a = 10, p = [2])
     @test f([3], 1, p) == 19
 end
@@ -394,7 +410,7 @@ end
     expr = find_create_array(oop)
     # CSE works, we just need to test that it's happening and OOP is the easiest way to do it
     @test Meta.isexpr(expr, :call) && expr.args[1] == SymbolicUtils.Code.create_array &&
-          expr.args[end] isa Symbol && expr.args[end-1] isa Symbol
+        expr.args[end] isa Symbol && expr.args[end - 1] isa Symbol
 end
 
 @testset "CSE with operators" begin
@@ -405,11 +421,11 @@ end
 end
 
 @testset "`build_function` with `UpperTriangular`" begin
-    function f_test(J,u)
-        J[1,1] = u[1]
-        J[1,2] = u[2]
-        J[2,1] = -u[1]
-        J[2,2] = -u[2]
+    function f_test(J, u)
+        J[1, 1] = u[1]
+        J[1, 2] = u[2]
+        J[2, 1] = -u[1]
+        J[2, 2] = -u[2]
         return nothing
     end
 
