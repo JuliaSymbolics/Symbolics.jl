@@ -664,7 +664,8 @@ end
     for exact in (true, false)
         reference = frequency_response(G, s, [1.0]; exact)
         @test reference[1] ≈ 0.6 * exp(-im)
-        for p in (4, 512)
+        # before Julia 1.12 the precision is not raised
+        for p in (exact && VERSION < v"1.12" ? (512,) : (4, 512))
             @test setprecision(() -> frequency_response(G, s, [1.0]; exact), BigFloat, p) == reference
         end
     end
@@ -693,6 +694,7 @@ end
     g = (exp(-s) - (1 + big(1) // big(2)^60)) / (exp(-s) - 1)
     # also when `exact = false` rounds the constants
     for p in (4, 256), exact in (true, false)
+        exact && p < 256 && VERSION < v"1.12" && continue
         H = setprecision(() -> frequency_response(fill(g, 1, 1), s, [0.0]; exact), BigFloat, p)
         @test !isfinite(H[1])
     end
@@ -759,6 +761,36 @@ end
     end
 end
 
+@testset "`exact = true` below 256 bits of `BigFloat`" begin
+    G = fill(exp(-s) / (s^2 + (big(1) // big(3))), 1, 1)
+    response() = setprecision(() -> frequency_response(G, s, [1.0]), BigFloat, 32)
+    if VERSION >= v"1.12"
+        @test response() == frequency_response(G, s, [1.0])
+    else
+        @test_throws "at least 256 bits" response()
+    end
+end
+
+@testset "frequencies and matrices with other axes" begin
+    w = view([NaN, 1.0, 2.0], Base.IdentityUnitRange(2:3))
+    for g in (s, exp(-s)), exact in (true, false)
+        G = fill(g, 1, 1)
+        @test frequency_response(G, s, w; exact) == frequency_response(G, s, [1.0, 2.0]; exact)
+    end
+    @variables b[1:1]
+    for exact in (true, false)
+        @test only(frequency_response(reshape(b, 1, 1), b[1], [1.0]; exact)) == im
+    end
+end
+
+@testset "shared subexpressions of generated entries" begin
+    g = foldl((h, _) -> (h + 1) / (h + 2), 1:16; init = exp(-s))
+    stats = @timed frequency_response(fill(g, 1, 1), s, [0.0])
+    # without common subexpression elimination the code alone is 26 MB
+    @test stats.bytes < 2^28
+    @test only(stats.value) ≈ (sqrt(5) - 1) / 2
+end
+
 @testset "dense numeric `A` does not take exponential time" begin
     rng = MersenneTwister(5)
     n = 16
@@ -777,19 +809,19 @@ end
 end
 
 @testset "nested divisions do not double the degree" begin
-    h, p, q = s, s, Num(1)
+    # `h == p / q` at `s = 0`, with coefficients which do not fit in `Int32`
+    h, p, q = s, big(0), big(1)
     for _ in 1:30
         h = (h + 1) / (h + 2)
-        p, q = Symbolics.expand(p + q), Symbolics.expand(p + 2q)
+        p, q = p + q, p + 2q
     end
     stats = @timed transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), h, s)
     @test stats.bytes < 2^28
-    at(x) = Symbolics.value(substitute(x, s => 0; fold = Val(true)))
     G = only(stats.value)
-    @test only(frequency_response(fill(G, 1, 1), s, [0])) ≈ at(p) / at(q)
+    @test only(frequency_response(fill(G, 1, 1), s, [0])) ≈ Float64(p // q)
     # also below another division
     G = transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), 1 / h, s)
-    @test only(frequency_response(G, s, [0])) ≈ at(q) / at(p)
+    @test only(frequency_response(G, s, [0])) ≈ Float64(q // p)
 end
 
 @testset "identically zero denominators" begin

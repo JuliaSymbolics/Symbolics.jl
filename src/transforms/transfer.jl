@@ -480,7 +480,8 @@ entries are evaluated this way, as written, without expanding them.
 
 With `exact = true`, the constants of these entries keep their types: `BigInt`,
 `Rational{BigInt}` and `BigFloat` constants make the arithmetic around them `BigFloat`, with a
-precision of at least 256 bits, and other constants, such as a `Rational{Int}`, are rounded by
+precision of at least 256 bits (before Julia 1.12, an `ArgumentError` is thrown instead if the
+precision is lower), and other constants, such as a `Rational{Int}`, are rounded by
 Julia's promotion to `Float64`. With `exact = false`, `BigInt`, rational and `BigFloat`
 constants are rounded to `Float64`, except in exponents and in the arguments of other
 functions. Neither is exact, and rounding can leave no correct digits, or give `NaN`, close to
@@ -524,8 +525,11 @@ function frequency_response(
     )
     _check_variable(s)
     free = Set{SymbolicT}()
+    # numbered from 1, whatever the axes and the type of `G`
+    entries = Num[]
     for g in G
         get_variables!(free, g)
+        push!(entries, g)
     end
     delete!(free, unwrap(s))
     isempty(free) || throw(
@@ -536,8 +540,6 @@ function frequency_response(
     )
     exact && !all(isfinite, ωs) &&
         throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
-    # `vec` numbers the entries from 1, whatever the axes of `G`
-    entries = collect(Num, vec(G))
     cache = IdDict{SymbolicT, _Degrees}()
     degrees = map(g -> _degrees(unwrap(g), unwrap(s), cache), entries)
     rational = map(!isnothing, degrees)
@@ -583,21 +585,38 @@ function frequency_response(
             converted = IdDict{SymbolicT, SymbolicT}()
             fs = map(g -> Num(_float_constants(unwrap(g), unwrap(s), converted)), fs)
         end
-        # NaNMath functions do not accept complex arguments
-        _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
-        # converted exactly here, as `ComplexF64(0, ω)` rounds a rational `ω` with the
-        # ambient precision of `BigFloat`
-        frequencies = map(_frequency, ωs)
+        # NaNMath functions do not accept complex arguments. Without `cse`, the size of the
+        # code can be exponential in the depth of shared subexpressions.
+        _, evaluate! = build_function(
+            fs, s; expression = Val{false}, nanmath = false, cse = true
+        )
         function evaluate()
-            for (k, ω) in enumerate(frequencies)
-                evaluate!(view(columns, generated, k), ComplexF64(0, ω))
+            for (k, ω) in enumerate(ωs)
+                # `ComplexF64(0, ω)` would round a rational `ω` with the ambient precision of
+                # `BigFloat`
+                evaluate!(view(columns, generated, k), ComplexF64(0, _frequency(ω)))
             end
             return
         end
         # With `exact = true` the constants are not rounded before they are used, which could
         # cancel a genuine pole. `BigInt`, rational and `BigFloat` constants make the arithmetic
         # around them `BigFloat`, whose precision is only raised, so the default is left alone.
-        precision(BigFloat) < 256 ? setprecision(evaluate, BigFloat, 256) : evaluate()
+        # Before Julia 1.12, `setprecision` changes it for all tasks, so it is not called.
+        if precision(BigFloat) >= 256
+            evaluate()
+        elseif VERSION >= v"1.12"
+            setprecision(evaluate, BigFloat, 256)
+        else
+            converted = IdDict{SymbolicT, SymbolicT}()
+            exact && any(g -> _float_constants(unwrap(g), unwrap(s), converted) !== unwrap(g), fs) &&
+                throw(
+                    ArgumentError(
+                        "the constants of `G` need a `BigFloat` precision of at least 256 bits \
+                        before Julia 1.12"
+                    )
+                )
+            evaluate()
+        end
     end
     return response
 end
