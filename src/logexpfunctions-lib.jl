@@ -12,5 +12,5 @@ for (f, op) in ((:logaddexp, +), (:logsubexp, -))
     end
 end
 function LogExpFunctions.logsumexp(x::Union{AbstractVector{<:Num}, Arr})
-    log(sum(exp, x; init = 0.0))
+    return log(sum(exp, x; init = 0.0))
 end
