@@ -6,6 +6,10 @@ using ForwardDiff.DiffRules
 using ForwardDiff: value, Dual, partials
 using Symbolics
 
+function Symbolics._unordered_before_promotion(d::Dual, other::Real)
+    return !(other isa Dual) && isunordered(value(d))
+end
+
 # The method generation in this file have been adapted from
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/v0.10.36/src/dual.jl
 
@@ -34,11 +38,11 @@ macro define_ternary_dual_op(f, xyz_body, xy_body, xz_body, yz_body, x_body, y_b
     for R in Ts
         expr = quote
             @inline $(f)(x::$FD.Dual{Txy}, y::$FD.Dual{Txy}, z::$R) where {Txy} = $xy_body
-            @inline $(f)(x::$FD.Dual{Tx}, y::$FD.Dual{Ty}, z::$R)  where {Tx, Ty} = Ty ≺ Tx ? $x_body : $y_body
+            @inline $(f)(x::$FD.Dual{Tx}, y::$FD.Dual{Ty}, z::$R) where {Tx, Ty} = Ty ≺ Tx ? $x_body : $y_body
             @inline $(f)(x::$FD.Dual{Txz}, y::$R, z::$FD.Dual{Txz}) where {Txz} = $xz_body
-            @inline $(f)(x::$FD.Dual{Tx}, y::$R, z::$FD.Dual{Tz}) where {Tx,Tz} = Tz ≺ Tx ? $x_body : $z_body
+            @inline $(f)(x::$FD.Dual{Tx}, y::$R, z::$FD.Dual{Tz}) where {Tx, Tz} = Tz ≺ Tx ? $x_body : $z_body
             @inline $(f)(x::$R, y::$FD.Dual{Tyz}, z::$FD.Dual{Tyz}) where {Tyz} = $yz_body
-            @inline $(f)(x::$R, y::$FD.Dual{Ty}, z::$FD.Dual{Tz}) where {Ty,Tz} = Tz ≺ Ty ? $y_body : $z_body
+            @inline $(f)(x::$R, y::$FD.Dual{Ty}, z::$FD.Dual{Tz}) where {Ty, Tz} = Tz ≺ Ty ? $y_body : $z_body
         end
         append!(defs.args, expr.args)
         for Q in Ts
@@ -64,21 +68,27 @@ function binary_dual_definition(M, f, Ts)
     FD = ForwardDiff
     dvx, dvy = DiffRules.diffrule(M, f, :vx, :vy)
     Mf = M == :Base ? f : :($M.$f)
-    xy_work = FD.qualified_cse!(quote
-        val = $Mf(vx, vy)
-        dvx = $dvx
-        dvy = $dvy
-    end)
+    xy_work = FD.qualified_cse!(
+        quote
+            val = $Mf(vx, vy)
+            dvx = $dvx
+            dvy = $dvy
+        end
+    )
     dvx, _ = DiffRules.diffrule(M, f, :vx, :y)
-    x_work = FD.qualified_cse!(quote
-        val = $Mf(vx, y)
-        dvx = $dvx
-    end)
+    x_work = FD.qualified_cse!(
+        quote
+            val = $Mf(vx, y)
+            dvx = $dvx
+        end
+    )
     _, dvy = DiffRules.diffrule(M, f, :x, :vy)
-    y_work = FD.qualified_cse!(quote
-        val = $Mf(x, vy)
-        dvy = $dvy
-    end)
+    y_work = FD.qualified_cse!(
+        quote
+            val = $Mf(x, vy)
+            dvy = $dvy
+        end
+    )
     expr = quote
         @define_binary_dual_op(
             $M.$f,
@@ -233,7 +243,7 @@ for (f, log) in ((:(Base.:^), :(Base.log)), (:(NaNMath.pow), :(NaNMath.log)))
             begin
                 v = value(y)
                 expv = ($f)(x, v)
-                deriv = (iszero(x) && v > 0) ? zero(expv) : expv*($log)(x)
+                deriv = (iszero(x) && v > 0) ? zero(expv) : expv * ($log)(x)
                 return Dual{Ty}(expv, deriv * partials(y))
             end,
             $AMBIGUOUS_TYPES

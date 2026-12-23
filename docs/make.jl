@@ -10,31 +10,39 @@ cp("./docs/Project.toml", "./docs/src/assets/Project.toml", force = true)
 ENV["GKSwstype"] = "100"
 using Plots
 
-mathengine = MathJax3(Dict(:loader => Dict("load" => ["[tex]/require", "[tex]/mathtools"]),
-                           :tex => Dict("inlineMath" => [["\$", "\$"], ["\\(", "\\)"]],
-                                        "packages" => [
-                                            "base",
-                                            "ams",
-                                            "autoload",
-                                            "mathtools",
-                                            "require",
-                                        ])))
+mathengine = MathJax3(
+    Dict(
+        :loader => Dict("load" => ["[tex]/require", "[tex]/mathtools"]),
+        :tex => Dict(
+            "inlineMath" => [["\$", "\$"], ["\\(", "\\)"]],
+            "packages" => [
+                "base",
+                "ams",
+                "autoload",
+                "mathtools",
+                "require",
+            ]
+        )
+    )
+)
 
 makedocs(
-    sitename="Symbolics.jl",
-    authors="Chris Rackauckas",
-    modules=[Symbolics],
-    clean=true, doctest=true, linkcheck = true, checkdocs = :public,
-    format = Documenter.HTML(assets = ["assets/favicon.ico"],
-                             mathengine = mathengine,
-                             canonical="https://docs.sciml.ai/Symbolics/stable/"),
-    pages=[
+    sitename = "Symbolics.jl",
+    authors = "Chris Rackauckas",
+    modules = [Symbolics],
+    clean = true, doctest = true, linkcheck = true, checkdocs = :public,
+    format = Documenter.HTML(
+        assets = ["assets/favicon.ico"],
+        mathengine = mathengine,
+        canonical = "https://docs.sciml.ai/Symbolics/stable/"
+    ),
+    pages = [
         "Home" => "index.md",
         "getting_started.md",
         "Tutorials" => Any[
             "tutorials/auto_parallel.md",
             "tutorials/converting_to_C.md",
-            "tutorials/perturbation.md"
+            "tutorials/perturbation.md",
         ],
         "Manual" => Any[
             "Basics" => [
@@ -76,6 +84,6 @@ makedocs(
 )
 
 deploydocs(
-   repo = "github.com/JuliaSymbolics/Symbolics.jl.git";
-   push_preview = true
+    repo = "github.com/JuliaSymbolics/Symbolics.jl.git";
+    push_preview = true
 )
