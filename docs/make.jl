@@ -74,6 +74,7 @@ makedocs(
                 "manual/taylor.md",
                 "manual/sparsity_detection.md",
                 "manual/limits.md",
+                "manual/distributions.md",
                 "manual/transfer_functions.md",
             ],
 
