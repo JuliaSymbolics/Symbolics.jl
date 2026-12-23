@@ -81,7 +81,7 @@ end
 
 @testset "diraccomb divisibility of exact arguments" begin
     m = typemax(Int)
-    @test diraccomb(1 // m, 1 // (m - 1)) === 0.0
+    @test diraccomb(1 // m, 1 // (m - 1)) === 0 // 1
     @test_throws DomainError diraccomb(m // 1, 1 // m)
     @test diraccomb(Int64(2)^53 + 1, 2.0) === 0.0
     @test diraccomb(2.0^53, 3) === 0.0
@@ -302,6 +302,55 @@ end
     end
 end
 
+@testset "rational arguments stay rational" begin
+    fd = ForwardDiff.derivative
+    x = 1 // 10^17
+    for f in (heaviside, rect, tri, dirac, u -> dirac(u, 2), u -> diraccomb(u, 3))
+        @test f(x) isa Rational
+        @test f(-x) isa Rational
+        @test ForwardDiff.value(f(ForwardDiff.Dual(x, x))) === f(x)
+    end
+    for U in (Int, UInt, Bool)
+        @test rect(zero(U) // one(U)) isa Rational
+    end
+    # subtracting a pulse value or an off-support zero must not round onto a kink
+    for (f, v, slope) in (
+            (u -> tri(rect(u) - u), x, 1),
+            (u -> tri(heaviside(u) - u), x, 1),
+            (u -> tri(tri(u) - u), x // 1, 2),
+            (u -> tri(1 - u + dirac(u)), x, 1),
+            (u -> tri(1 - u + diraccomb(u, 3)), x, 1),
+        )
+        for g in (f, build_function(f(t), t; expression = Val{false}))
+            @test g(v) isa Rational
+            @test fd(g, v) == slope
+        end
+        # the comb's own derivative stays unevaluated, so it cannot be compiled
+        occursin("diraccomb", string(f(t))) && continue
+        @test build_function(d(f(t)), t; expression = Val{false})(v) == slope
+    end
+    @test tri(rect(x) - x) === x
+end
+
+@testset "substitution into primitives with several arguments" begin
+    @variables b
+    for ex in (
+            dirac(a, 1), dirac(a, 2), d(dirac(t)), d(d(dirac(t))), diraccomb(a, T), d(diraccomb(t, T)),
+            Symbolics._dirac_at(a, 0.5, 0), d(rect(t)), d(Symbolics.dtri(t)), d(d(tri(t))),
+        )
+        vars = Symbolics.get_variables(ex)
+        renamed = substitute(ex, Dict(v => b for v in vars if !isequal(v, T)))
+        @test any(isequal(b), Symbolics.get_variables(renamed))
+    end
+    @test isequal(substitute(dirac(a, 1), a => b), dirac(b, 1))
+    @test isequal(substitute(d(dirac(t)), t => b), dirac(b, 1))
+    @test at(dirac(a, 1), a => 2) == 0
+    @test at(d(dirac(t)), t => 2) == 0
+    @test at(d(rect(t)), t => 2) == 0
+    @test at(diraccomb(a, T), Dict(a => 1, T => 3)) == 0
+    @test_throws DomainError at(dirac(a, 1), a => 0)
+end
+
 Base.@irrational thirdπ big(π) / 3
 
 @testset "diraccomb with two irrationals" begin
@@ -351,7 +400,6 @@ end
         @test isequal(ForwardDiff.value(dual), f(a))
         @test same(ForwardDiff.partials(dual, 1), da(f(a)))
         @test same(fd(u -> f(2u), a), da(f(2a)))
-        f in (rootfunction(rect), sides...) && continue  # their slopes branch on the value
         @test same(fd(u -> fd(f, u), a), da(da(f(a))))
     end
 

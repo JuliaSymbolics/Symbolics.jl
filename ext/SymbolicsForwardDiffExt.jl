@@ -301,6 +301,7 @@ function Symbolics._signed(x::Dual{T}) where {T}
 end
 # the identity, so the partials stay as they are
 Symbolics._widen(x::Dual{T}) where {T} = Dual{T}(Symbolics._widen(value(x)), partials(x))
+Symbolics._value_type(::Type{Dual{T, V, N}}) where {T, V, N} = Dual{T, Symbolics._value_type(V), N}
 
 # Piecewise constant: a number has zero slope even at a jump, where the derivative would throw.
 for (f, slope) in (
@@ -321,8 +322,23 @@ for (f, slope) in (
 end
 for (f, slope) in (
         (:tri, :(Symbolics.dtri(v))), (:dirac, :(Symbolics.dirac(v, 1))),
-        (:_rect_root, :(sign(v))), (:_tri_root, :(3 * Symbolics._widen(v)^2 - 1)), (:_tri_left, :(ifelse(v < 0, zero(v), -one(v)))),
-        (:_tri_right, :(ifelse(v <= 0, one(v), zero(v)))),
+        (:_tri_root, :(3 * Symbolics._widen(v)^2 - 1)),
+        # piecewise constant, so from the plain value: a nested dual cannot be branched on
+        (:_rect_root, :(sign(Symbolics._primal(v)))),
+        (
+            :_tri_left, :(
+                let p = Symbolics._primal(v)
+                    ifelse(p < 0, zero(p), -one(p))
+                end
+            ),
+        ),
+        (
+            :_tri_right, :(
+                let p = Symbolics._primal(v)
+                    ifelse(p <= 0, one(p), zero(p))
+                end
+            ),
+        ),
     )
     @eval function Symbolics.$f(x::Dual{T}) where {T}
         x = Symbolics._signed(x)

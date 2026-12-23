@@ -20,6 +20,12 @@ _signed(x::Rational{Bool}) = Rational{Int}(x)
 _signed(x::T) where {T <: Unsigned} = signed(widen(T))(x)
 _signed(x::Rational{T}) where {T <: Unsigned} = Rational{signed(widen(T))}(x)
 
+# A rational stays exact: a float would round a later subtraction onto a jump or kink.
+_value_type(::Type{T}) where {T} = float(T)
+_value_type(::Type{T}) where {T <: Rational} = T
+# signed, because these zeros get negative factors in derivatives
+_value_type(::Type{Rational{T}}) where {T <: Union{Bool, Unsigned}} = typeof(_signed(zero(Rational{T})))
+
 # For polynomials, which would overflow a machine integer.
 _widen(x) = x
 _widen(x::Integer) = big(x)
@@ -32,8 +38,8 @@ Rectangular pulse: `1` for `|t| < 1/2`, `1/2` at `|t| = 1/2` and `0` otherwise.
 """
 rect(t::Real) = heaviside(-_rect_root(t))
 function rect(t::ExactReal)
-    value = one(float(t))
     t = _signed(t)
+    value = one(_value_type(typeof(t)))
     -0.5 < t < 0.5 && return value
     return t == 0.5 || t == -0.5 ? value / 2 : zero(value)
 end
@@ -83,14 +89,14 @@ const _IMPULSE_MESSAGE = "a Dirac impulse is a distribution and has no value her
 # Value of an impulse located where `r == 0`.
 function _impulse(r::Real, t::Real)
     iszero(_primal(r)) && throw(DomainError(t, _IMPULSE_MESSAGE))
-    return isnan(r) ? float(r) : zero(float(r))
+    return isnan(r) ? float(r) : zero(_value_type(typeof(r)))
 end
 
 # `dirac(t - a, n)`. Compares `t` with `a` instead of subtracting, which can wrap or overflow
 # for exact arguments.
 function _dirac_at(t::Real, a::Real, n::Integer)
     _signed(_primal(t)) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
-    return isnan(t) ? float(t) : zero(float(t))
+    return isnan(t) ? float(t) : zero(_value_type(typeof(t)))
 end
 
 """
@@ -127,7 +133,8 @@ function diraccomb(t::Real, T::Real)
     _primal(T) > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
     # an exact remainder needs the plain values, not duals
     value = _impulse(_comb_remainder(_primal(t), _primal(T)), t)
-    return convert(float(promote_type(typeof(t), typeof(T))), value)
+    isnan(value) && return float(value)
+    return convert(_value_type(promote_type(typeof(t), typeof(T))), value)
 end
 
 # `(n, d, e)` with `x == n // d * 2^e` for a nonzero `x`, where `n` and `d` are odd.
@@ -177,6 +184,11 @@ function dirac(t::SymbolicT, n::Integer)
     return term(dirac, t, _check_order(n); type = Real)
 end
 dirac(t::Num, n::Integer) = Num(dirac(unwrap(t), n))
+# `substitute` rebuilds the term through these
+SymbolicUtils.promote_symtype(::typeof(dirac), ::Type{<:Number}, ::Type{<:Integer}) = Real
+function SymbolicUtils.promote_shape(::typeof(dirac), ::SymbolicUtils.ShapeT, ::SymbolicUtils.ShapeT)
+    return SymbolicUtils.ShapeVecT()
+end
 @register_symbolic diraccomb(t, T)
 @register_symbolic dtri(t)
 @register_symbolic _dirac_at(t, a, n::Integer)
