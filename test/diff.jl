@@ -2200,3 +2200,21 @@ end
         @test isequal(He, Hs)
     end
 end
+
+@testset "gradient, jacobian and hessian of a sum" begin
+    @variables x[1:4] z[0:3] a
+    X = collect(x)
+    f = a * X[1]^2 + X[1] * X[2] + sin(X[3]) - 3
+    onebyone = [Symbolics.derivative(f, v) for v in X]
+    @test isequal(Symbolics.gradient(f, X), onebyone)
+    @test isequal(Symbolics.jacobian([f, X[4] - f], X), permutedims([onebyone [0, 0, 0, 1] - onebyone]))
+    @test isequal(Symbolics.hessian(f, X), [Symbolics.derivative(g, v) for g in onebyone, v in X])
+    # A symbolic array as `vars`. Its axes are not `Base.OneTo`, so an array built by iterating
+    # it throws, or is an `OffsetArray` once a dependency has loaded that package.
+    @test Symbolics.gradient(f, x) isa Vector{Num}
+    @test isequal(Symbolics.gradient(f, x), onebyone)
+    @test isequal(Symbolics.gradient(f, x[2:3]), onebyone[2:3])
+    g = Symbolics.gradient(z[0]^2 + z[1] * z[2], z)
+    @test g isa Vector{Num}
+    @test isequal(g, [2z[0], z[2], z[1], 0])
+end

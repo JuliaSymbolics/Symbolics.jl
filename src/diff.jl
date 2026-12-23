@@ -1026,8 +1026,8 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
     if length(vars) > 1
-        addends = _addends_by_var(expand_derivatives(unwrap(O), false; kwargs...), [unwrap(vars[i]) for i in eachindex(vars)])
-        addends === nothing || return Num[Num(_sum_derivatives(Differential(v), addends[unwrap(v)]; simplify, kwargs...)) for v in vars]
+        addends = _addends_by_var(expand_derivatives(unwrap(O), false; kwargs...), vars)
+        addends === nothing || return Num[Num(_sum_derivatives(Differential(vars[vi]), addends[unwrap(vars[vi])]; simplify, kwargs...)) for vi in eachindex(vars)]
     end
     return Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)), simplify; kwargs...)) for vi in eachindex(vars)]
 end
@@ -1068,7 +1068,7 @@ function jacobian(
             ) || continue
             push!(js, j)
         end
-        addends = length(js) > 1 ? _addends_by_var(unwrap(ops[i]), vars[js]) : nothing
+        addends = length(js) > 1 ? _addends_by_var(unwrap(ops[i]), view(vars, js)) : nothing
         for j in js
             v = vars[j]
             result[i, j] = if addends === nothing
