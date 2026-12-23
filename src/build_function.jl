@@ -544,7 +544,7 @@ end
 
 function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
     whole = Func(closed_args, [], _make_array(arr, similarto))
-    if !_splits(s, arr)
+    if !_splits(s, closed_args, arr)
         return whole
     end
     slices = _shard_slices(s, arr)
@@ -557,7 +557,14 @@ function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
 end
 
 # splitting only makes progress with at least two parts of at least one element
-_splits(s, arr) = s.cutoff !== nothing && s.ncalls >= 2 && length(arr) > max(s.cutoff, 1)
+function _splits(s, closed_args, arr)
+    return s.cutoff !== nothing && s.ncalls >= 2 && length(arr) > max(s.cutoff, 1) &&
+        length(closed_args) <= _MAX_SHARD_ARGS
+end
+
+# Every part is passed all the arguments. Beyond 32 the calls allocate and compile so much
+# that splitting is slower than building each group as one array.
+const _MAX_SHARD_ARGS = 32
 
 # Longest tuple a part returns. A large `cutoff` splits further than it asks, since Julia
 # takes very long to compile, or fails on, functions returning tuples of thousands.
@@ -596,8 +603,9 @@ function toexpr(p::SpawnFetch{ShardGroup}, st)
     args = toexpr.(first(p.args), (st,))
     whole, parts... = map((f, a) -> _shard_call(f, a, st), p.exprs, p.args)
     lengths = p.combine.lengths
-    names = [Symbol("##shard_part#", i) for i in eachindex(parts)]
-    eltype_name, out = Symbol("##shard_eltype"), Symbol("##shard_out")
+    prefix = _unused_prefix("##shard", (args, T))
+    names = [Symbol(prefix, "_part#", i) for i in eachindex(parts)]
+    eltype_name, out = Symbol(prefix, "_eltype"), Symbol(prefix, "_out")
     order = _PROMOTE_FROM_LEFT ? names : reverse(names)
     # Only `Array` outputs of concretely typed inputs are filled from the parts; the types
     # may only be known at run time. Arguments named like a function here would shadow it,
@@ -605,6 +613,7 @@ function toexpr(p::SpawnFetch{ShardGroup}, st)
     return :(
         if $_builds_array($T) && $_concrete_eltypes($(args...))
             let
+                local $(names...), $eltype_name, $out
                 $((:($name = $part) for (name, part) in zip(names, parts))...)
                 $eltype_name = $(Union{})
                 $((:($eltype_name = $_promote_tuple($eltype_name, $name)) for name in order)...)
@@ -617,6 +626,19 @@ function toexpr(p::SpawnFetch{ShardGroup}, st)
         end
     )
 end
+
+# `prefix`, lengthened until no symbol in `exprs` starts with it
+function _unused_prefix(prefix, exprs)
+    while _has_prefix(exprs, prefix)
+        prefix *= "_"
+    end
+    return prefix
+end
+
+_has_prefix(x, prefix) = false
+_has_prefix(x::Symbol, prefix) = startswith(string(x), prefix)
+_has_prefix(x::Expr, prefix) = _has_prefix(x.args, prefix)
+_has_prefix(x::Union{Tuple, AbstractArray}, prefix) = any(y -> _has_prefix(y, prefix), x)
 
 # parts of an abstractly typed array are boxed, which costs more than one array literal
 _concrete_eltypes() = true

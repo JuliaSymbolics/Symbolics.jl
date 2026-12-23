@@ -686,6 +686,24 @@ end
         @test split(a, b) == unsplit(a, b)
         @test _allocated2(split, a, b) <= _allocated2(unsplit, a, b)
     end
+
+    # user variables named like the locals of the generated code
+    for name in ("##shard_part#1", "##shard_part#2", "##shard_eltype", "##shard_out")
+        v = Symbolics.variable(Symbol(name))
+        @test sharded(fill(v, 4), v)(3) == [3, 3, 3, 3]
+    end
+
+    # with more than 32 arguments each group is built as one array
+    @variables w[1:33]
+    for n in (32, 33)
+        g = sharded(fill(w[1], 4), collect(w)[1:n]...)
+        @test g(1:n...) == fill(1, 4)
+        @test (Symbolics._MAX_SHARD_ARGS >= n) ==
+            occursin("_fill_tuple!", string(build_function(
+            fill(w[1], 4), collect(w)[1:n]...; parallel = Symbolics.ShardedForm(1, 2),
+            iip_config = (true, false)
+        )[1]))
+    end
 end
 
 @testset "MultithreadedForm expressions can be written to a file and included" begin
