@@ -699,10 +699,14 @@ end
         g = sharded(fill(w[1], 4), collect(w)[1:n]...)
         @test g(1:n...) == fill(1, 4)
         @test (Symbolics._MAX_SHARD_ARGS >= n) ==
-            occursin("_fill_tuple!", string(build_function(
-            fill(w[1], 4), collect(w)[1:n]...; parallel = Symbolics.ShardedForm(1, 2),
-            iip_config = (true, false)
-        )[1]))
+            occursin(
+            "_fill_tuple!", string(
+                build_function(
+                    fill(w[1], 4), collect(w)[1:n]...; parallel = Symbolics.ShardedForm(1, 2),
+                    iip_config = (true, false)
+                )[1]
+            )
+        )
     end
 end
 
