@@ -22,8 +22,10 @@ the entries of `A`, `B`, `C` and `D`, also those nested in sums, products and in
 powers. Common factors of numerator and denominator, such as
 uncontrollable or unobservable modes, are only cancelled with `simplify = true`, which
 calls `simplify_fractions` on each entry and can be slow. The determinants are expanded
-without division, so the cost and the size of the result can grow exponentially with `nx`
-for dense symbolic `A`.
+without division. The cost is polynomial in `nx` if `A` contains no variable other than one,
+as for a numeric `A`; for dense symbolic `A` the cost and the size of the result can grow
+exponentially with `nx`. Denominators shared by the two sides of a nested division are
+cancelled.
 
 Arithmetic on constants is exact, with floating-point constants taken as the rationals they
 represent, so `0.1` becomes `3602879701896397//36028797018963968`. Coefficients are never
@@ -33,6 +35,9 @@ They are returned as `Int` or `Rational{Int}` if they fit, and as `BigInt` or
 constants, including rational ones such as `1//0`, and for denominators which expand to
 zero, such as `(s + 1)^2 - s^2 - 2s - 1`. Constants inside other functions, such as `sin`, are left as given.
 Integer powers must have exponents and resulting polynomial degrees that fit in `Int`.
+
+Irrational constants, such as `π`, stay symbolic, and entries containing them are not
+evaluated exactly by [`frequency_response`](@ref).
 
 Other function calls, such as `sqrt(s)` or `exp(a)`, are treated as independent unknowns. The
 tests for a singular `sI - A` and for zero denominators apply only the simplifications made
@@ -81,7 +86,7 @@ function transfer_function(
 
     # All arithmetic is done on polynomials with `BigInt`-based coefficients, because
     # `expand` computes in machine integers, which wrap around silently.
-    atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
+    atoms = _Atoms()
     fraction(x) = _fraction!(atoms, unwrap(convert(Num, x)))
 
     # Row `i` of `[A B[:, j]]` and of `[C[i, :] D[i, j]]` is multiplied by its common denominator,
@@ -100,15 +105,14 @@ function transfer_function(
     end
     _vanishes(atoms, denominator_matrix(1:0)[3]) &&
         throw(ArgumentError(lazy"`sI - A` is singular for every `$s`"))
-    narrow(p) = Num(
-        SymbolicUtils.from_poly(
-            atoms,
-            MP.polynomial(
-                SymbolicUtils.PolyCoeffT[_narrow(c) for c in MP.coefficients(p)],
-                MP.monomials(p)
-            )
-        )
-    )
+    # Rebuilding can apply simplifications which add coefficients, as in
+    # `m * sqrt(s)^2 + s == (m + 1) * s`, so they are applied before narrowing
+    function lower(p, narrowed)
+        coefficients = SymbolicUtils.PolyCoeffT[
+            narrowed ? _narrow(c) : c for c in MP.coefficients(p)
+        ]
+        return Num(SymbolicUtils.from_poly(atoms.expressions, MP.polynomial(coefficients, MP.monomials(p))))
+    end
     G = Matrix{Num}(undef, ny, nu)
     for j in 1:nu
         M, AB, detM = denominator_matrix(j:j)
@@ -116,11 +120,12 @@ function transfer_function(
             F, CD = _clear_denominators([Cf[i:i, :] Df[i:i, j:j]])
             bordered = _Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
             num = _determinant(bordered, o)
-            den = _times(F[1], detM)
+            num, den, reduced = _reduce(atoms, num, _times(F[1], detM))
             # `/` divides the coefficients of a monomial denominator and of the numerator in the
             # arithmetic of their types, which could overflow `Int` after narrowing
             lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
-            G[i, j] = iszero(num) ? zero(Num) : narrow(num * lead) / narrow(den * lead)
+            G[i, j] = iszero(num) ? zero(Num) :
+                lower(num * lead, reduced) / lower(den * lead, reduced)
         end
     end
     return simplify ? map(simplify_fractions, G) : G
@@ -171,16 +176,41 @@ const _Polynomial = MP.polynomial_type(SymbolicUtils.PolyVarT, Rational{BigInt})
 # The factors of a denominator, as `polynomial => multiplicity`
 const _Factors = Dict{_Polynomial, Int}
 
+# The variables of the polynomials and the subexpressions they stand for, in both directions,
+# and the fractions of the subexpressions lowered so far, as they can be shared
+struct _Atoms
+    expressions::Dict{SymbolicUtils.PolyVarT, SymbolicT}
+    variables::Dict{SymbolicT, SymbolicUtils.PolyVarT}
+    fractions::IdDict{SymbolicT, Tuple{_Polynomial, _Factors}}
+end
+_Atoms() = _Atoms(Dict(), Dict(), IdDict())
+
+function _atom!(atoms::_Atoms, x::SymbolicT)
+    var = SymbolicUtils.basicsymbolic_to_polyvar(atoms.variables, x)
+    atoms.expressions[var] = x
+    return var
+end
+
 # `x` as `(numerator, factors of the denominator)`, with exact coefficients. Anything but
 # `+`, `*`, `/` and integer powers becomes a variable of its own, recorded in `atoms`.
 function _fraction!(atoms, x::SymbolicT)
+    return get!(() -> _node_fraction!(atoms, x), atoms.fractions, x)
+end
+
+function _node_fraction!(atoms, x::SymbolicT)
     if SymbolicUtils.isconst(x)
         v = unwrap_const(x)
         v isa Union{AbstractFloat, Rational} && !isfinite(v) &&
             throw(ArgumentError(lazy"the constant $v is not finite"))
+        # irrational constants stay symbolic, in the form of `Num(π)`
+        v isa AbstractIrrational &&
+            return MP.polynomial(big(1) * _atom!(atoms, unwrap(Num(v)))), _Factors()
         c = v isa Integer ? BigInt(v) :
             v isa Union{Rational, AbstractFloat} ? _rational(v) : nothing
-        c === nothing || return MP.polynomial(c * one(SymbolicUtils.PolyVarT)), _Factors()
+        c === nothing && throw(
+            ArgumentError(lazy"the constant `$v` of type $(typeof(v)) is not supported")
+        )
+        return MP.polynomial(c * one(SymbolicUtils.PolyVarT)), _Factors()
     elseif iscall(x)
         op, args = operation(x), arguments(x)
         if op === (+)
@@ -189,15 +219,14 @@ function _fraction!(atoms, x::SymbolicT)
             return sum(((num, den),) -> _times(num, _expand(common, den)), terms), common
         end
         op === (*) && return _product(map(a -> _fraction!(atoms, a), args))
-        op === (/) && return _product([_fraction!(atoms, args[1]), _inverse!(atoms, args[2])])
+        op === (/) && return _quotient!(atoms, args[1], args[2])
         if op === (^)
             n = _integer_exponent(args[2])
             n isa Integer && n >= 0 && return _power(_fraction!(atoms, args[1]), n)
             n isa Integer && return _power(_inverse!(atoms, args[1]), -n)
         end
     end
-    var = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), x)
-    return MP.polynomial(big(1) * var), _Factors()
+    return MP.polynomial(big(1) * _atom!(atoms, x)), _Factors()
 end
 
 # If `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that is
@@ -244,18 +273,42 @@ function _inverse!(atoms, x::SymbolicT)
     if iscall(x)
         op, args = operation(x), arguments(x)
         op === (*) && return _product(map(a -> _inverse!(atoms, a), args))
-        op === (/) &&
-            return _product([_denominator_fraction!(atoms, args[2]), _inverse!(atoms, args[1])])
+        if op === (/)
+            _denominator_fraction!(atoms, args[2])
+            return _quotient!(atoms, args[2], args[1])
+        end
         if op === (^)
             n = _integer_exponent(args[2])
             n isa Integer && n >= 0 && return _power(_inverse!(atoms, args[1]), n)
             n isa Integer && return _power(_denominator_fraction!(atoms, args[1]), -n)
         end
     end
-    num, den = _denominator_fraction!(atoms, x)
+    return _reciprocal(_denominator_fraction!(atoms, x))
+end
+
+# `1 / (num / den)`, for `num` not zero
+function _reciprocal((num, den))
     MP.isconstant(num) &&
         return _expand(den) * (1 // MP.leading_coefficient(num)), _Factors()
     return _expand(den), _Factors(num => 1)
+end
+
+# `x / y`. Denominators which both have, as in `(h + 1) / (h + 2)` for a fraction `h`, are
+# cancelled, or nesting such divisions would double the degree each time.
+function _quotient!(atoms, x::SymbolicT, y::SymbolicT)
+    num, den = _fraction!(atoms, x)
+    divisor, divisor_den = _denominator_fraction!(atoms, y)
+    shared = intersect(keys(den), keys(divisor_den))
+    # also keeps the factors of a product in `y` apart
+    isempty(shared) && return _product([(num, den), _inverse!(atoms, y)])
+    den, divisor_den = copy(den), copy(divisor_den)
+    for p in shared
+        k = min(den[p], divisor_den[p])
+        for factors in (den, divisor_den)
+            factors[p] == k ? delete!(factors, p) : (factors[p] -= k)
+        end
+    end
+    return _product([(num, den), _reciprocal((divisor, divisor_den))])
 end
 
 function _denominator_fraction!(atoms, x)
@@ -265,20 +318,22 @@ function _denominator_fraction!(atoms, x)
     return num, den
 end
 
-# Whether `p` is zero, also after putting back the expressions its variables stand for, which
-# can simplify, as in `sqrt(s)^2 == s`. Identities that rebuilding does not apply, such as
-# `exp(s) * exp(-s) == 1`, are not found: no test can decide all of them.
-function _vanishes(atoms, p)
+# The fraction `num / den` after putting back the expressions its variables stand for, which
+# can simplify, as in `sqrt(s)^2 == s`, and whether this reached a fixed point. Identities that
+# rebuilding does not apply, such as `exp(s) * exp(-s) == 1`, are not found: no test can
+# decide all of them.
+function _reduce(atoms, num, den)
     # rebuilding and expanding can expose further terms to cancel; bounded in case it cycles
     for _ in 1:4
-        iszero(p) && return true
-        rebuilt = SymbolicUtils.from_poly(atoms, p)
-        q = first(_fraction!(atoms, rebuilt))
-        q == p && return false
-        p = q
+        (n, nf), (d, df) = map(p -> _fraction!(atoms, SymbolicUtils.from_poly(atoms.expressions, p)), (num, den))
+        n, d = _times(n, _expand(df)), _times(d, _expand(nf))
+        n == num && d == den && return num, den, true
+        num, den = n, d
     end
-    return iszero(p)
+    return num, den, false
 end
+
+_vanishes(atoms, p) = iszero(p) || iszero(first(_reduce(atoms, p, one(p))))
 
 _is_integer(n) = n isa Real && isfinite(n) && isinteger(n)
 
@@ -348,9 +403,22 @@ function _clear_denominators(X::AbstractMatrix)
     return d, P
 end
 
-# Division-free Laplace expansion, memoised on the set of remaining columns. Zero entries
-# are skipped, so sparse matrices stay cheap.
+# Neither algorithm divides. Laplace expansion visits up to `2^n` sets of columns, which suits
+# symbolic matrices, whose determinants can have as many terms. With at most one variable in
+# the leading block, as for a numeric `A`, Berkowitz's algorithm takes polynomial time.
 function _determinant(M::Matrix{_Polynomial}, unit)
+    n = size(M, 1)
+    variables = Set{SymbolicUtils.PolyVarT}()
+    for p in view(M, 1:(n - 1), 1:(n - 1)), term in MP.terms(p)
+        for (v, d) in MP.powers(MP.monomial(term))
+            d > 0 && push!(variables, v)
+        end
+    end
+    return length(variables) <= 1 ? _berkowitz(M, unit) : _laplace(M, unit)
+end
+
+# Zero entries are skipped, so sparse matrices stay cheap.
+function _laplace(M::Matrix{_Polynomial}, unit)
     n = size(M, 1)
     memo = Dict{BitSet, _Polynomial}()
     function minor_det(row, cols)
@@ -366,6 +434,25 @@ function _determinant(M::Matrix{_Polynomial}, unit)
         end
     end
     return minor_det(1, BitSet(1:n))
+end
+
+# The coefficients `c` of the characteristic polynomial of each leading block follow from
+# those of the previous one
+function _berkowitz(M::Matrix{_Polynomial}, unit)
+    total(terms) = foldl(+, terms; init = zero(unit))
+    dot(a, b) = total(_times(x, y) for (x, y) in zip(a, b) if !iszero(x) && !iszero(y))
+    c = [unit]
+    for k in axes(M, 1)
+        r = 1:(k - 1)
+        v = M[r, k]
+        t = [unit, -M[k, k]]
+        for i in r
+            push!(t, -dot(view(M, k, r), v))
+            i < k - 1 && (v = _Polynomial[dot(view(M, j, r), v) for j in r])
+        end
+        c = _Polynomial[total(_times(t[i - j + 1], c[j]) for j in 1:min(i, k)) for i in 1:(k + 1)]
+    end
+    return isodd(size(M, 1)) ? -c[end] : c[end]
 end
 
 """
@@ -386,18 +473,23 @@ entry and frequency for a system with six states. An `ArgumentError` is thrown f
 whose degree in `s` can exceed 1000, counting the exponents as written, such as `s^1e30`, and
 multiplying together the denominators of the terms of a sum, also equal ones.
 
-The other entries, for example a delay `exp(-s)`, are evaluated in `ComplexF64` arithmetic,
+The other entries, for example a delay `exp(-s)`, are evaluated in floating-point arithmetic,
 with a function generated once by [`build_function`](@ref) and called with
-`ComplexF64(0, ω)`. With `exact = false` all entries are evaluated this way, as written,
-without expanding them. In the entries evaluated this way, `BigInt`, rational and `BigFloat`
+`ComplexF64(0, ω)`, where `ω` is rounded to the nearest `Float64`. With `exact = false` all
+entries are evaluated this way, as written, without expanding them.
+
+With `exact = true`, the constants of these entries keep their types: `BigInt`,
+`Rational{BigInt}` and `BigFloat` constants make the arithmetic around them `BigFloat`, with a
+precision of at least 256 bits, and other constants, such as a `Rational{Int}`, are rounded by
+Julia's promotion to `Float64`. With `exact = false`, `BigInt`, rational and `BigFloat`
 constants are rounded to `Float64`, except in exponents and in the arguments of other
-functions, whose types are kept and can promote the arithmetic around them: a `BigInt`,
-rational or `BigFloat` constant there can make the result depend on the precision of
-`BigFloat`. For a grid of many frequencies this is tens of times faster than the exact
+functions. Neither is exact, and rounding can leave no correct digits, or give `NaN`, close to
+a pole.
+
+For a grid of many frequencies, `exact = false` is tens of times faster than the exact
 evaluation; for a few frequencies, generating the function dominates and the exact evaluation
-can be as fast or faster. The cancellation can leave no correct digits, or give `NaN`, close
-to a resonance. With `exact = false`, expanded coefficients can also overflow or underflow
-Float64 away from resonance.
+can be as fast or faster. With `exact = false`, expanded coefficients can also overflow or
+underflow Float64 away from resonance.
 
 `s` must be a variable, as for `transfer_function`, and the only variable in `G`: substitute
 numeric values for all parameters first, otherwise an `ArgumentError` is thrown. `substitute` folds the constants in the arithmetic
@@ -466,8 +558,8 @@ function frequency_response(
     if !isempty(exactly)
         # Cancellation in the expanded polynomials can leave far fewer correct digits than
         # `ComplexF64` has.
-        atoms = Bijections.Bijection{SymbolicUtils.PolyVarT, SymbolicT}()
-        x = SymbolicUtils.basicsymbolic_to_polyvar(Bijections.active_inv(atoms), unwrap(s))
+        atoms = _Atoms()
+        x = _atom!(atoms, unwrap(s))
         coefficients = map(entries[exactly]) do g
             num, den = _fraction!(atoms, unwrap(g))
             map(p -> _coefficients(p, x), (num, _expand(den)))
@@ -484,17 +576,37 @@ function frequency_response(
 
     generated = findall(r -> !(exact && r), rational)
     if !isempty(generated)
-        # `BigInt`, rational and `BigFloat` constants would make the generated function
-        # compute in `BigFloat`, rounded to the ambient precision
-        converted = IdDict{SymbolicT, SymbolicT}()
-        fs = map(i -> Num(_float_constants(unwrap(entries[i]), unwrap(s), converted)), generated)
+        fs = entries[generated]
+        if !exact
+            # `BigInt`, rational and `BigFloat` constants would make the generated function
+            # compute in `BigFloat`, which is slow
+            converted = IdDict{SymbolicT, SymbolicT}()
+            fs = map(g -> Num(_float_constants(unwrap(g), unwrap(s), converted)), fs)
+        end
         # NaNMath functions do not accept complex arguments
         _, evaluate! = build_function(fs, s; expression = Val{false}, nanmath = false)
-        for (k, ω) in enumerate(ωs)
-            evaluate!(view(columns, generated, k), ComplexF64(0, ω))
+        # converted exactly here, as `ComplexF64(0, ω)` rounds a rational `ω` with the
+        # ambient precision of `BigFloat`
+        frequencies = map(_frequency, ωs)
+        function evaluate()
+            for (k, ω) in enumerate(frequencies)
+                evaluate!(view(columns, generated, k), ComplexF64(0, ω))
+            end
+            return
         end
+        # With `exact = true` the constants are not rounded before they are used, which could
+        # cancel a genuine pole. `BigInt`, rational and `BigFloat` constants make the arithmetic
+        # around them `BigFloat`, whose precision is only raised, so the default is left alone.
+        precision(BigFloat) < 256 ? setprecision(evaluate, BigFloat, 256) : evaluate()
     end
     return response
+end
+
+# `ω` rounded to `Float64`, independently of the precision of `BigFloat`
+function _frequency(ω::Real)
+    # also keeps the sign of zero and non-finite values
+    ω isa Union{Float16, Float32, Float64, AbstractIrrational, BigFloat} && return Float64(ω)
+    return isfinite(ω) ? _float64(_rational(ω)) : Float64(ω)
 end
 
 # `x` with the `BigInt`, rational and `BigFloat` constants of its arithmetic as `Float64`.
@@ -520,7 +632,9 @@ function _convert_node(x::SymbolicT, s::SymbolicT, cache)
         op === (^) && i == 2 ? a : _float_constants(a, s, cache) for (i, a) in enumerate(args)
     ]
     all(i -> args[i] === converted[i], eachindex(converted)) && return x
-    return maketerm(SymbolicT, op, converted, metadata(x))
+    # not `maketerm`, which simplifies: `(y - a) / (y - b)` would become 1 if `a` and `b` round
+    # to the same number, also where `y - a` is zero
+    return SymbolicUtils.term(op, converted...; type = SymbolicUtils.symtype(x))
 end
 
 # The coefficients of `p`, a polynomial in `x` alone, in increasing degree

@@ -680,6 +680,118 @@ end
     @test Symbolics._float_constants(Symbolics.unwrap(g), u) isa Symbolics.SymbolicT
 end
 
+@testset "constants of generated entries are not rounded" begin
+    # rounding `c` before evaluation would cancel the denominator at `ω`
+    for (c, ω, expected) in (
+            ((big(2)^53 + 1) // big(2)^53, 1.0, 2.0^53 * exp(-im)),
+            (big(2)^60 + 1, 2.0^30, exp(-im * 2.0^30)),
+        )
+        H = frequency_response(fill(exp(-s) / (s^2 + c), 1, 1), s, [ω]; exact = true)
+        @test H[1] ≈ expected
+    end
+    # nor make numerator and denominator equal, so that they cancel to 1
+    g = (exp(-s) - (1 + big(1) // big(2)^60)) / (exp(-s) - 1)
+    # also when `exact = false` rounds the constants
+    for p in (4, 256), exact in (true, false)
+        H = setprecision(() -> frequency_response(fill(g, 1, 1), s, [0.0]; exact), BigFloat, p)
+        @test !isfinite(H[1])
+    end
+end
+
+@testset "frequencies of generated entries do not depend on the precision of `BigFloat`" begin
+    q = big(2)^60 + 128 + 1 // big(2)^300
+    for (ω, rounded) in ((q, nextfloat(2.0^60)), (1 // 3, 1 / 3)), exact in (true, false),
+            p in (4, 32, 256)
+
+        H = setprecision(BigFloat, p) do
+            frequency_response([s exp(s)], s, [ω]; exact)
+        end
+        @test H[1] == im * rounded
+        @test H[2] == exp(im * rounded)
+    end
+end
+
+@testset "coefficients combined by rebuilding do not overflow" begin
+    m = typemax(Int)
+    r = sqrt(s)
+    exactly(G) = Symbolics.value(only(G))
+    @test isequal(exactly(transfer_function([0;;], [m * r], [r], 1, s)), big(m) + 1)
+    @test exactly(transfer_function([0;;], [r], [r], m, s)) == big(m) + 1
+    @test isequal(exactly(transfer_function([s - 1;;], [m * r], [r], s, s)), (big(m) + 1) * s)
+    # also in the denominator, `(s + 1)^2 + m * s`
+    G = transfer_function([-1 (m * r); (-r) -1], [1, 0], [1, 0], 0, s)
+    @test isequal(exactly(G), (1 + s) / (1 + (big(m) + 2) * s + s^2))
+end
+
+@testset "irrational constants stay symbolic" begin
+    none = (zeros(0, 0), zeros(0, 1), zeros(1, 0))
+    for (D, value) in ((s / π, im / π), (Num(π), π), (1 / (s + π), 1 / (im + π)))
+        G = transfer_function(none..., D, s)
+        @test only(frequency_response(G, s, [1.0])) ≈ value
+    end
+    G = transfer_function(fill(-s / π, 1, 1), [1], [1], 0, s)
+    @test only(frequency_response(G, s, [1.0])) ≈ 1 / (im + im / π)
+end
+
+@testset "coefficients are narrowed after like terms are combined" begin
+    G = transfer_function([0;;], [10.0 * sqrt(s)], [sqrt(s)], 0.001, s)
+    @test only(frequency_response(G, s, [1.0])) == 10.001
+    G = transfer_function([0;;], [sqrt(s)], [sqrt(s)], typemax(Int), s)
+    @test Symbolics.value(only(G)) == big(typemax(Int)) + 1
+end
+
+@testset "rounding does not move generated entries off a pole" begin
+    q = 1 + big(1) // big(2)^54
+    for (g, ω) in (((exp(-s) - q) / (exp(-s) - 1), 0.0), ((s^2 + q) / (s^2 + 1), 1.0))
+        for exact in (true, false)
+            H = frequency_response(fill(g, 1, 1), s, [ω, 2.0]; exact)
+            @test !isfinite(H[1])
+            @test isfinite(H[2])
+        end
+    end
+    # a rational frequency gives the same `Float64` to every entry
+    for p in (32, 53, 256)
+        H = setprecision(BigFloat, p) do
+            frequency_response([s (exp(-s) / (1 + 9s^2))], s, [big(1) // 3])
+        end
+        @test H[1] == im / 3
+        @test !isfinite(H[2])
+    end
+end
+
+@testset "dense numeric `A` does not take exponential time" begin
+    rng = MersenneTwister(5)
+    n = 16
+    A, B, C = rand(rng, -3:3, n, n), rand(rng, -3:3, n), rand(rng, -3:3, n)
+    stats = @timed transfer_function(A, B, C, 0, s)
+    # Laplace expansion allocates more than 9 GB for 15 states
+    @test stats.bytes < 2^30
+    H = only(frequency_response(stats.value, s, [1.0]))
+    @test H ≈ reference(A, B, C', 0, 1.0)
+    # both algorithms, for determinants of either parity
+    o = Symbolics._expand(Symbolics._Factors())
+    for n in 0:5
+        M = Symbolics._Polynomial[rand(rng, -3:3) * o for _ in 1:n, _ in 1:n]
+        @test Symbolics._berkowitz(M, o) == Symbolics._laplace(M, o)
+    end
+end
+
+@testset "nested divisions do not double the degree" begin
+    h, p, q = s, s, Num(1)
+    for _ in 1:30
+        h = (h + 1) / (h + 2)
+        p, q = Symbolics.expand(p + q), Symbolics.expand(p + 2q)
+    end
+    stats = @timed transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), h, s)
+    @test stats.bytes < 2^28
+    at(x) = Symbolics.value(substitute(x, s => 0; fold = Val(true)))
+    G = only(stats.value)
+    @test only(frequency_response(fill(G, 1, 1), s, [0])) ≈ at(p) / at(q)
+    # also below another division
+    G = transfer_function(zeros(0, 0), zeros(0, 1), zeros(1, 0), 1 / h, s)
+    @test only(frequency_response(G, s, [0])) ≈ at(q) / at(p)
+end
+
 @testset "identically zero denominators" begin
     z = (s + 1)^2 - s^2 - 2s - 1
     @variables q
