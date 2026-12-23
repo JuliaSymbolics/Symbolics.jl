@@ -55,22 +55,27 @@ function tri(t::Real)
     return t < 0 ? one(t) + t : one(t) - t
 end
 
-# Root and side functions of the discontinuities. The `ExactReal` methods only need the
-# sign of the root, and subtract only where the result cannot wrap or overflow. The generic
+# `Bool` arithmetic gives `Int` on one branch and `Bool` on another.
+tri(t::Union{Bool, Rational{Bool}}) = tri(_signed(t))
+
+# Root and side functions of the discontinuities. The `ExactReal` root methods widen first,
+# and the sides subtract only where the result cannot wrap or overflow. The generic
 # methods add or subtract the boundary first: `abs`, `-` or `^` alone would round a `BigFloat`
 # wider than the current precision onto it.
 _rect_root(t) = t < 0 ? -1 // 2 - t : t - 1 // 2
-function _rect_root(t::ExactReal)
-    t = _signed(t)
-    return (t < -0.5 || t > 0.5) - (-0.5 < t < 0.5)
-end
+_rect_root(t::ExactReal) = abs(_widen(t)) - 1 // 2
 # changes sign at each of the kinks -1, 0 and 1
 _tri_root(t) = (t - 1) * t * (t + 1)
-_tri_root(t::ExactReal) = (t > 1) - (t < -1) + (-1 < t < 0) - (0 < t < 1)
+function _tri_root(t::ExactReal)
+    w = _widen(t)
+    return (w - 1) * w * (w + 1)
+end
 _tri_left(t) = ifelse(t < 0, zero(t), 1 - t)
 _tri_left(t::ExactReal) = 0 <= t < 1 ? one(t) - t : zero(t)
 _tri_right(t) = ifelse(t <= 0, 1 + t, zero(t))
 _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
+_tri_left(t::Union{Bool, Rational{Bool}}) = _tri_left(_signed(t))
+_tri_right(t::Union{Bool, Rational{Bool}}) = _tri_right(_signed(t))
 
 # Derivative of `tri`. Only compares, so nothing is rounded away or wraps.
 function dtri(t::Real)
@@ -133,8 +138,9 @@ function diraccomb(t::Real, T::Real)
     _primal(T) > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
     # an exact remainder needs the plain values, not duals
     value = _impulse(_comb_remainder(_primal(t), _primal(T)), t)
-    isnan(value) && return float(value)
-    return convert(_value_type(promote_type(typeof(t), typeof(T))), value)
+    R = promote_type(typeof(t), typeof(T))
+    # an exact type has no `NaN`, which only an infinite rational produces
+    return convert(isnan(value) ? float(R) : _value_type(R), value)
 end
 
 # `(n, d, e)` with `x == n // d * 2^e` for a nonzero `x`, where `n` and `d` are odd.

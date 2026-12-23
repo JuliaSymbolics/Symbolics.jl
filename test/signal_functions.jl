@@ -273,8 +273,8 @@ end
         (rect, q -> abs(q) < half ? 1 : abs(q) == half ? half : 0, q -> 0, q -> abs(q) == half),
         (tri, q -> max(1 - abs(q), 0), mean_slope, q -> false),
         (Symbolics.dtri, mean_slope, q -> 0, q -> q in (-1, 0, 1)),
-        (rootfunction(rect), q -> sign(abs(q) - half), sign, q -> false),
-        (rootfunction(tri), q -> sign((q - 1) * q * (q + 1)), q -> 3q^2 - 1, q -> false),
+        (rootfunction(rect), q -> abs(q) - half, sign, q -> false),
+        (rootfunction(tri), q -> (q - 1) * q * (q + 1), q -> 3q^2 - 1, q -> false),
         (left_continuous_function(tri), q -> 0 <= q < 1 ? 1 - q : 0, q -> q < 0 ? 0 : -1, q -> false),
         (right_continuous_function(tri), q -> -1 < q <= 0 ? 1 + q : 0, q -> q <= 0 ? 1 : 0, q -> false),
     )
@@ -300,6 +300,33 @@ end
         @test d2root(x) == 6q
         @test fd(v -> fd(root, v), x) == 6q
     end
+end
+
+@testset "exact and floating-point roots agree" begin
+    for f in (rootfunction(rect), rootfunction(tri))
+        for x in (1 // 4, 5 // 4, -3 // 4, 2 // 1, 3)
+            @test f(x) == f(float(x))
+        end
+    end
+end
+
+@testset "Bool arguments give one type" begin
+    fs = (tri, left_continuous_function(tri), right_continuous_function(tri))
+    for f in fs, (z, o, T) in ((false, true, Int), (false // true, true // true, Rational{Int}))
+        @test f(z) isa T
+        @test f(o) isa T
+    end
+end
+
+@testset "diraccomb NaN keeps the promoted type" begin
+    for (t, T) in ((NaN32, 1.0f0), (big(NaN), 1), (Inf32, 1 // 1), (1 // 0, 1.0f0))
+        @test diraccomb(t, T) isa float(promote_type(typeof(t), typeof(T)))
+        @test isnan(diraccomb(t, T))
+    end
+    value = diraccomb(ForwardDiff.Dual(NaN32, 1.0f0), 1)
+    @test value isa ForwardDiff.Dual
+    @test isnan(ForwardDiff.value(value))
+    @test diraccomb(1 // 0, 1) isa Float64
 end
 
 @testset "rational arguments stay rational" begin
