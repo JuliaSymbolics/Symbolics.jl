@@ -3,6 +3,7 @@ using ReferenceTests
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
 using StaticArrays: SArray, SVector, MVector
 using Symbolics: value
+using ForwardDiff, Zygote
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
 @variables a b c1 c2 c3 d e g
 oop, iip = Symbolics.build_function([sqrt(a), sin(b)], [a, b], nanmath = true)
@@ -669,8 +670,13 @@ end
 
     # parts stay small whatever the cutoff, so that they can be compiled
     @variables x
-    f = sharded(fill(x, 16000), x; cutoff = 10000)
+    f = sharded(fill(x, 16000), x; cutoff = 5000)
     @test f(2) == fill(2, 16000)
+    top = Symbolics.make_array(
+        Symbolics.ShardedForm(5000, 2), [Symbolics.unwrap(x)], fill(Symbolics.unwrap(x), 16000), Array
+    )
+    @test all(group -> group isa Symbolics.SpawnFetch{Symbolics.ShardGroup}, top.exprs)
+    @test all(group -> maximum(group.combine.lengths) <= 128, top.exprs)
 
     # a build that needs too many parts keeps each group whole
     for (n, splits) in ((256, true), (4000, false))
@@ -715,6 +721,27 @@ end
                 )[1]
             )
         )
+    end
+end
+
+@testset "Zygote through out-of-place ShardedForm" begin
+    @variables u[1:4]
+    exprs = [u[mod1(i, 4)] * i for i in 1:8]
+    input = [1.0, 2.0, 3.0, 4.0]
+    expected = [6.0, 8.0, 10.0, 12.0]
+    function sharded(cutoff)
+        return build_function(
+            exprs, collect(u); parallel = Symbolics.ShardedForm(cutoff, 2), expression = Val(false),
+            iip_config = (true, false)
+        )[1]
+    end
+
+    split = sharded(1)
+    @test_throws "is not supported by a split `ShardedForm`" Zygote.gradient(sum ∘ split, input)
+    @test ForwardDiff.gradient(sum ∘ split, input) == expected
+    # functions that are not split differentiate as before
+    for cutoff in (nothing, 8)
+        @test Zygote.gradient(sum ∘ sharded(cutoff), input)[1] == expected
     end
 end
 

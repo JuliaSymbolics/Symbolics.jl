@@ -43,6 +43,11 @@ struct SerialForm <: ParallelForm end
 Split a long array construction into nested functions where each function calls
 `ncalls` other functions, and the leaf functions populate at most `cutoff` number
 of items in the array. If `multithread` is true, uses threading.
+
+The out-of-place function applies `cutoff` only if it has at most 32 arguments and needs at
+most 256 leaf functions, which populate at most 128 items each; otherwise each of the
+`ncalls` groups is built as one array. A split out-of-place function cannot be
+differentiated with Zygote; use forward mode or `cutoff = nothing`.
 """
 struct ShardedForm{multithreaded} <: ParallelForm
     cutoff::Union{Nothing, Int}
@@ -562,8 +567,12 @@ end
 # splitting only makes progress with at least two parts of at least one element
 function _splits(s, closed_args, arr)
     return s.cutoff !== nothing && s.ncalls >= 2 && length(arr) > max(s.cutoff, 1) &&
-        length(closed_args) <= _MAX_SHARD_ARGS
+        length(closed_args) <= _MAX_SHARD_ARGS &&
+        # the fewest parts possible, checked before the slices are built
+        s.ncalls * cld(length(arr), _part_limit(s)) <= _MAX_SHARD_PARTS
 end
+
+_part_limit(s) = clamp(s.cutoff, 1, _MAX_SHARD_PART)
 
 # Every part is passed all the arguments. Beyond 32 the calls allocate and compile so much
 # that splitting is slower than building each group as one array.
@@ -580,7 +589,7 @@ const _MAX_SHARD_PARTS = 256
 # the slices of a split group: split recursively until none is longer than `cutoff`
 function _shard_slices(s, arr)
     per_part = ceil(Int, length(arr) / s.ncalls)
-    limit = clamp(s.cutoff, 1, _MAX_SHARD_PART)
+    limit = _part_limit(s)
     return reduce(
         vcat, [
             length(slice) > limit ? _shard_slices(s, slice) : [slice]

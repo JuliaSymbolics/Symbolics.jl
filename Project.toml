@@ -42,6 +42,7 @@ SymbolicUtils = "d1185830-fcd6-423d-90d6-eec64667417b"
 TermInterface = "8ea1fca8-c5ef-4a55-8b96-4e9afe9c9a3c"
 
 [weakdeps]
+ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 D3Trees = "e3df1716-f71e-5df9-9e2d-98e193103c45"
 Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
@@ -55,6 +56,7 @@ SymPy = "24249f21-da20-56a4-8eb1-6a02cf4ae2e6"
 SymPyPythonCall = "bc8888f7-b21e-4b7c-a06a-5d9c9496438c"
 
 [extensions]
+SymbolicsChainRulesCoreExt = "ChainRulesCore"
 SymbolicsD3TreesExt = "D3Trees"
 SymbolicsDistributionsExt = "Distributions"
 SymbolicsForwardDiffExt = "ForwardDiff"
@@ -73,6 +75,7 @@ Accessors = "0.1"
 ArrayInterface = "7.9"
 BenchmarkTools = "1.0"
 Bijections = "0.1, 0.2"
+ChainRulesCore = "1"
 CommonWorldInvalidations = "1"
 ComponentArrays = "0.15"
 ConstructionBase = "1.5.7"
@@ -129,6 +132,7 @@ Pkg = "1"
 Random = "1"
 Serialization = "1"
 Test = "1"
+Zygote = "0.7"
 
 [extras]
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
@@ -152,6 +156,7 @@ SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 SnoopCompile = "aa65fe97-06da-5843-b5b1-d5d13cad87d2"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+Zygote = "e88e6eb3-aa80-5325-afca-941959d7151f"
 
 [targets]
-test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays"]
+test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays", "Zygote"]
