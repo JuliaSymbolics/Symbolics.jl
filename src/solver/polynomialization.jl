@@ -324,7 +324,7 @@ function detect_sqrtpoly(lhs, var)
         end
     end
 
-    isequal(sqrt_term_n + poly_term_n, lhs)
+    return isequal(sqrt_term_n + poly_term_n, lhs)
 end
 
 function attract_and_solve_sqrtpoly(lhs, var)
@@ -371,7 +371,8 @@ function attract_and_solve_sqrtpoly(lhs, var)
 
     for root in roots
         if isapprox(
-            value(substitute(lhs, Dict(var => eval(Symbolics.toexpr(root))); fold = Val(true))), 0, atol = 1e-4)
+                value(substitute(lhs, Dict(var => eval(Symbolics.toexpr(root))); fold = Val(true))), 0, atol = 1.0e-4
+            )
             push!(answers, root)
         end
     end

@@ -79,7 +79,7 @@ end
 """
 Diagonalize matrix A, returning matrix S with eigenvectors as columns and diagonal matrix D with eigenvalues
 """
-function diagonalize(A::Matrix{<:Number})::Tuple{Matrix{<:Number},Matrix{<:Number}}
+function diagonalize(A::Matrix{<:Number})::Tuple{Matrix{<:Number}, Matrix{<:Number}}
     eigs::Eigen = symbolic_eigen(A)
     S = eigs.vectors
     D = diagm(eigs.values)
@@ -93,18 +93,18 @@ Replacement for `LinearAlgebra.eigen` function that uses symbolic functions to a
 function symbolic_eigen(A::Matrix{<:Number})
     λ = variable(:ℰ) # eigenvalue
     v = variables(:𝓋, 1:size(A, 1)) # vector of subscripted variables to represent eigenvector
-    
+
     # find eigenvalues first
-    p = det(λ*I - A) ~ 0 # polynomial to solve
+    p = det(λ * I - A) ~ 0 # polynomial to solve
     values = symbolic_solve(p, λ) # solve polynomial
     values = map(unwrap_const, values)
     # then, find eigenvectors
     S::Matrix{Number} = Matrix(I, size(A, 1), 0) # matrix storing vertical eigenvectors
     for value in values
-        eqs = (value*I - A) * v# .~ zeros(size(A, 1)) # equations to give eigenvectors
+        eqs = (value * I - A) * v # .~ zeros(size(A, 1)) # equations to give eigenvectors
         eqs = substitute(eqs, Dict(v[1] => 1)) # set first element to 1 to constrain solution space
 
-        sol = symbolic_solve(eqs[1:end-1], v[2:end]) # solve all but one equation (because of constraining solutions above)
+        sol = symbolic_solve(eqs[1:(end - 1)], v[2:end]) # solve all but one equation (because of constraining solutions above)
 
         # parse multivar solutions into Vector (in order)
         if sol[1] isa Dict

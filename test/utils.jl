@@ -1,8 +1,8 @@
 using Symbolics
 import Symbolics: symbolic_to_float, var_from_nested_derivative, unwrap, value,
-                  isblock, flatten_expr!, get_variables, get_differential_vars,
-                  is_singleton, diff2term, tosymbol, lower_varname,
-                  degree, coeff
+    isblock, flatten_expr!, get_variables, get_differential_vars,
+    is_singleton, diff2term, tosymbol, lower_varname,
+    degree, coeff
 using Symbolics: gather_factor
 import SymbolicUtils
 using SymbolicUtils: symtype
@@ -39,13 +39,34 @@ using Test
     @test isequal(sorted_vars3, Set([c, t, x, y]))
 end
 
+@testset "get_variables with an allowlist" begin
+    @variables x y z w
+    ex = x + y * z + sin(w)
+    ux, uy = unwrap(x), unwrap(y)
+    expected = Set([ux, uy])
+
+    for allowed in ([x, y], [ux, uy], Set([ux, uy]), Set{Any}([ux, uy]), keys(Dict(ux => 1, uy => 2)))
+        @test isequal(Set(get_variables(ex, allowed)), expected)
+        buffer = Set()
+        Symbolics.get_variables!(buffer, ex, allowed)
+        @test isequal(buffer, expected)
+    end
+
+    # `IdSet` compares with `===`, but allowlist membership is decided by `isequal`
+    ux_meta = SymbolicUtils.setmetadata(ux, Symbolics.VariableDefaultValue, 1.0)
+    @test isequal(ux_meta, ux) && ux_meta !== ux
+    idset = Base.IdSet{Any}()
+    push!(idset, ux_meta)
+    @test isequal(only(get_variables(ex, idset)), ux)
+end
+
 @testset "symbolic_to_float" begin
     @variables x
-    @test symbolic_to_float((1//2 * x)/x) isa Rational{Int}
-    @test symbolic_to_float((1/2 * x)/x) isa Float64
-    @test symbolic_to_float((1//2)*√(279//4)) isa Float64
-    @test symbolic_to_float((big(1)//2)*√(279//4)) isa BigFloat
-    @test symbolic_to_float((-1//2)*√(279//4)) isa Float64
+    @test symbolic_to_float((1 // 2 * x) / x) isa Rational{Int}
+    @test symbolic_to_float((1 / 2 * x) / x) isa Float64
+    @test symbolic_to_float((1 // 2) * √(279 // 4)) isa Float64
+    @test symbolic_to_float((big(1) // 2) * √(279 // 4)) isa BigFloat
+    @test symbolic_to_float((-1 // 2) * √(279 // 4)) isa Float64
 end
 
 @testset "var_from_nested_derivative" begin
@@ -107,7 +128,17 @@ end
 @testset "isblock" begin
     @test isblock([Expr(:block, :(x + y))]) == true
     @test isblock([Expr(:call, :f, x, y)]) == false
-    @test isblock([Expr(:block, :(begin x; y; end))]) == true
+    @test isblock(
+        [
+            Expr(
+                :block, :(
+                    begin
+                        x; y
+                    end
+                )
+            ),
+        ]
+    ) == true
     @test isblock([Expr(:return, :(x + y))]) == false
 end
 
@@ -115,7 +146,13 @@ end
     expr = Expr(:block, :(x + y))
     @test flatten_expr!(expr.args) == Any[:(x + y)]
 
-    expr2 = Expr(:block, :(begin x + y; z; end))
+    expr2 = Expr(
+        :block, :(
+            begin
+                x + y; z
+            end
+        )
+    )
     @test flatten_expr!(expr2.args) == Any[:(x + y), :z]
 end
 
@@ -167,17 +204,17 @@ end
     @test isequal(expand(gather_factor(3x + 2x, x) - 5x), 0)
 
     # issue example: collect w.r.t. x
-    expr = a*b*x + a*b + b*x
+    expr = a * b * x + a * b + b * x
     gx = gather_factor(expr, x)
     @test isequal(expand(gx - expr), 0)
-    @test isequal(Symbolics.coeff(gx, x), a*b + b)
+    @test isequal(Symbolics.coeff(gx, x), a * b + b)
     # constant part (x^0) should equal a*b; verify via expand after subtracting
-    @test isequal(expand(gx - (a*b + b)*x - a*b), 0)
+    @test isequal(expand(gx - (a * b + b) * x - a * b), 0)
 
     # collect w.r.t. b
     gb = gather_factor(expr, b)
     @test isequal(expand(gb - expr), 0)
-    @test isequal(Symbolics.coeff(gb, b), a*x + a + x)
+    @test isequal(Symbolics.coeff(gb, b), a * x + a + x)
 
     # quadratic in x
     quad = x^2 + 2x + 1
@@ -187,20 +224,20 @@ end
     @test isequal(Symbolics.coeff(gq, x), 2)
 
     # higher-degree terms
-    expr2 = a*x^2 + b*x^2 + a*x
+    expr2 = a * x^2 + b * x^2 + a * x
     gx2 = gather_factor(expr2, x)
     @test isequal(expand(gx2 - expr2), 0)
     @test isequal(Symbolics.coeff(gx2, x^2), a + b)
     @test isequal(Symbolics.coeff(gx2, x), a)
 
     # constant-only expression (no sym)
-    @test isequal(gather_factor(a*b, x), a*b)
+    @test isequal(gather_factor(a * b, x), a * b)
 
     # expr is already just sym
     @test isequal(gather_factor(x, x), x)
 
     # multi-symbol: sequential collection
-    expr3 = a*x + b*x + a*y + b*y
+    expr3 = a * x + b * x + a * y + b * y
     gxy = gather_factor(expr3, [x, y])
     @test isequal(expand(gxy - expr3), 0)
 end
@@ -295,7 +332,7 @@ end
     @test any(isequal(Symbolics.value(Dt(u))), diff_vars4)
 
     # Test with duplicates (should be unique)
-    expr5 = Dt(u) + 2*Dt(u) + sin(Dt(u))
+    expr5 = Dt(u) + 2 * Dt(u) + sin(Dt(u))
     diff_vars5 = Symbolics.get_differential_vars(expr5)
     @test length(diff_vars5) == 1
     @test isequal(diff_vars5[1], Dt(u))
@@ -308,7 +345,7 @@ end
     strings = string.(diff_vars6_sorted)
     @test issorted(strings)
 
-    # Test with varlist restriction  
+    # Test with varlist restriction
     target_vars = [Symbolics.value(Dt(u)), Symbolics.value(Dx(u))]
     expr7 = Dt(u) + Dx(u) + Dt(v) + u
     diff_vars7 = Symbolics.get_differential_vars(expr7, target_vars)
@@ -377,8 +414,8 @@ end
     @variables x y
     num_den(x) = (numerator(x), denominator(x))
     @test num_den(x) == (x, 1)
-    @test num_den(1/x) == (1, x)
-    @test num_den(x/y) == (x, y)
+    @test num_den(1 / x) == (1, x)
+    @test num_den(x / y) == (x, y)
 end
 
 @testset "factors and terms" begin
@@ -387,7 +424,7 @@ end
     @test Set(factors(0)) == Set(Num[0])
     @test Set(factors(1)) == Set(Num[1])
     @test Set(factors(x)) == Set([x])
-    @test Set(factors(x*y*z)) == Set([x, y, z])
+    @test Set(factors(x * y * z)) == Set([x, y, z])
 
     @test Set(terms(0)) == Set(Num[0])
     @test Set(terms(x)) == Set([x])
@@ -414,7 +451,7 @@ Base.convert(::Type{Float64}, a::OrderOnlyFloat) = Float64(a.v)
 
 @testset "evaluate" begin
     @variables x y
-    eqn_1 = x ~ y 
+    eqn_1 = x ~ y
     gtr = x ≳ y
     ltr = x ≲ y
 
