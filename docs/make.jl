@@ -73,7 +73,7 @@ makedocs(
                 "manual/taylor.md",
                 "manual/sparsity_detection.md",
                 "manual/limits.md",
-                "manual/fourier.md",
+                "manual/distributions.md",
             ],
 
             "manual/misc.md",

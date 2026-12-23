@@ -285,17 +285,17 @@ end
     )
 end
 
-# signal primitives #
-#-------------------#
+# distributions #
+#---------------#
 
-# ForwardDiff >= 1 breaks ties between equal values with the partials, which would move the
-# point values at jumps, kinks and impulses.
+# ForwardDiff >= 1 breaks ties between equal values with the partials, which would move
+# pointwise values at discontinuities, corners, and singular supports.
 Symbolics._primal(x::Dual) = Symbolics._primal(value(x))
 issymbolic(x::Dual) = issymbolic(value(x))
 issymbolic(x) = x isa Num
 
 # `Dual` promotes the value together with the slopes, so a floating-point slope would round an
-# exact value onto a jump or kink.
+# exact value onto a discontinuity or corner.
 function Symbolics._signed(x::Dual{T}) where {T}
     return Dual{T}(Symbolics._signed(value(x)), map(Symbolics._signed, partials(x).values))
 end
@@ -303,7 +303,8 @@ end
 Symbolics._widen(x::Dual{T}) where {T} = Dual{T}(Symbolics._widen(value(x)), partials(x))
 Symbolics._value_type(::Type{Dual{T, V, N}}) where {T, V, N} = Dual{T, Symbolics._value_type(V), N}
 
-# Piecewise constant: a number has zero slope even at a jump, where the derivative would throw.
+# Piecewise constant: a number has zero slope even at a jump discontinuity, where the
+# distributional derivative would throw.
 for (f, slope) in (
         (:heaviside, :(Symbolics.dirac(v))),
         (:rect, :(Symbolics._dirac_at(v, -0.5, 0) - Symbolics._dirac_at(v, 0.5, 0))),

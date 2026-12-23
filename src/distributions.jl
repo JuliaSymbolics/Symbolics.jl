@@ -1,11 +1,11 @@
-# Signal primitives. They are `public` but not exported: names such as `rect` and `tri`
-# would clash with user code.
+# Tempered distributions (generalized functions). They are `public` but not exported: names
+# such as `rect` and `tri` would clash with user code.
 
 """
     heaviside(t)
 
-Heaviside step function: `0` for `t < 0`, `1/2` at `t = 0` and `1` for `t > 0`.
-Its derivative is [`dirac`](@ref Symbolics.dirac).
+Heaviside step function: `0` for `t < 0`, `1/2` at `t = 0`, and `1` for `t > 0`.
+Its distributional derivative is [`dirac`](@ref Symbolics.dirac).
 """
 heaviside(t::Real) = (1 + sign(t)) / 2
 
@@ -20,7 +20,7 @@ _signed(x::Rational{Bool}) = Rational{Int}(x)
 _signed(x::T) where {T <: Unsigned} = signed(widen(T))(x)
 _signed(x::Rational{T}) where {T <: Unsigned} = Rational{signed(widen(T))}(x)
 
-# A rational stays exact: a float would round a later subtraction onto a jump or kink.
+# A rational stays exact: a float would round a later subtraction onto a discontinuity or corner.
 _value_type(::Type{T}) where {T} = float(T)
 _value_type(::Type{T}) where {T <: Rational} = T
 # signed, because these zeros get negative factors in derivatives
@@ -34,7 +34,9 @@ _widen(x::Rational) = Rational{BigInt}(x)
 """
     rect(t)
 
-Rectangular pulse: `1` for `|t| < 1/2`, `1/2` at `|t| = 1/2` and `0` otherwise.
+Rectangular (normalized boxcar) function: `1` for `|t| < 1/2`, `1/2` at `|t| = 1/2`, and
+`0` for `|t| > 1/2`.
+Its distributional derivative is `dirac(t + 1/2) - dirac(t - 1/2)`.
 """
 rect(t::Real) = heaviside(-_rect_root(t))
 function rect(t::ExactReal)
@@ -47,10 +49,11 @@ end
 """
     tri(t)
 
-Triangular pulse `max(1 - |t|, 0)`.
+Triangular function `max(1 - |t|, 0)`, the convolution of [`rect`](@ref Symbolics.rect)
+with itself.
 """
 function tri(t::Real)
-    # Subtract only inside the pulse: unsigned and `typemin` arguments would wrap.
+    # Subtract only inside the support: unsigned and `typemin` arguments would wrap.
     isnan(t) || -1 < t < 1 || return zero(t)
     return t < 0 ? one(t) + t : one(t) - t
 end
@@ -64,7 +67,7 @@ tri(t::Union{Bool, Rational{Bool}}) = tri(_signed(t))
 # wider than the current precision onto it.
 _rect_root(t) = t < 0 ? -1 // 2 - t : t - 1 // 2
 _rect_root(t::ExactReal) = abs(_widen(t)) - 1 // 2
-# changes sign at each of the kinks -1, 0 and 1
+# changes sign at each point of non-differentiability: -1, 0 and 1
 _tri_root(t) = (t - 1) * t * (t + 1)
 function _tri_root(t::ExactReal)
     w = _widen(t)
@@ -77,7 +80,7 @@ _tri_right(t::ExactReal) = -1 < t <= 0 ? one(t) + t : zero(t)
 _tri_left(t::Union{Bool, Rational{Bool}}) = _tri_left(_signed(t))
 _tri_right(t::Union{Bool, Rational{Bool}}) = _tri_right(_signed(t))
 
-# Derivative of `tri`. Only compares, so nothing is rounded away or wraps.
+# Weak derivative of `tri`. Only compares, so nothing is rounded away or wraps.
 function dtri(t::Real)
     isnan(t) && return float(t)
     twice = (-1 <= t < 0) + (-1 < t < 0) - (0 < t <= 1) - (0 < t < 1)
@@ -86,21 +89,22 @@ function dtri(t::Real)
     return oftype(float(t), twice / 2)
 end
 
-# Strips dual numbers, whose perturbations must not decide where an impulse sits.
+# Strips dual numbers, whose perturbations must not shift evaluation onto the support of a
+# singular distribution.
 _primal(x) = x
 
-const _IMPULSE_MESSAGE = "a Dirac impulse is a distribution and has no value here"
+const _SINGULAR_DISTRIBUTION_MESSAGE = "a singular distribution has no pointwise value on its support"
 
-# Value of an impulse located where `r == 0`.
-function _impulse(r::Real, t::Real)
-    iszero(_primal(r)) && throw(DomainError(t, _IMPULSE_MESSAGE))
+# Pointwise evaluation of a singular distribution supported where `r == 0`.
+function _singular_eval(r::Real, t::Real)
+    iszero(_primal(r)) && throw(DomainError(t, _SINGULAR_DISTRIBUTION_MESSAGE))
     return isnan(r) ? float(r) : zero(_value_type(typeof(r)))
 end
 
 # `dirac(t - a, n)`. Compares `t` with `a` instead of subtracting, which can wrap or overflow
 # for exact arguments.
 function _dirac_at(t::Real, a::Real, n::Integer)
-    _signed(_primal(t)) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
+    _signed(_primal(t)) == a && throw(DomainError(t, _SINGULAR_DISTRIBUTION_MESSAGE))
     return isnan(t) ? float(t) : zero(_value_type(typeof(t)))
 end
 
@@ -108,12 +112,13 @@ end
     dirac(t)
     dirac(t, n)
 
-Dirac delta distribution, or its `n`-th derivative for an integer `n >= 0`.
+Dirac delta distribution, or its `n`-th distributional derivative for an integer `n >= 0`.
 
-Numerically it is `0` for `t != 0` and throws a `DomainError` at `t = 0`, so that generated
-code never silently produces `Inf`.
+As a singular distribution supported at `t = 0`, pointwise evaluation returns `0` for
+`t != 0` and throws a `DomainError` at `t = 0`, so that generated code never silently
+produces `Inf`.
 """
-dirac(t::Real) = _impulse(t, t)
+dirac(t::Real) = _singular_eval(t, t)
 function dirac(t::Real, n::Integer)
     _check_order(n)
     return dirac(t)
@@ -127,17 +132,18 @@ end
 """
     diraccomb(t, T)
 
-Dirac comb with period `T > 0`, the sum of `dirac(t - k * T)` over all integers `k`.
+Dirac comb (Shah distribution) with period `T > 0`, the tempered distribution given by
+the sum of `dirac(t - k * T)` over all integers `k`.
 
-Numerically it is `0` away from the impulses and throws a `DomainError` where `t` is a
-multiple of `T`. That test is exact: a floating-point `t` within rounding error of a
-multiple of `T` can evaluate to `0`. Two different irrational constants, such as `π` and `ℯ`,
-throw an `ArgumentError`, because this cannot be decided for them.
+Pointwise evaluation returns `0` away from its support (integer multiples of `T`) and
+throws a `DomainError` on it. That test is exact: a floating-point `t` within rounding
+error of a multiple of `T` can evaluate to `0`. Two different irrational constants, such
+as `π` and `ℯ`, throw an `ArgumentError`, because divisibility cannot be decided for them.
 """
 function diraccomb(t::Real, T::Real)
     _primal(T) > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
     # an exact remainder needs the plain values, not duals
-    value = _impulse(_comb_remainder(_primal(t), _primal(T)), t)
+    value = _singular_eval(_comb_remainder(_primal(t), _primal(T)), t)
     R = promote_type(typeof(t), typeof(T))
     # an exact type has no `NaN`, which only an infinite rational produces
     return convert(isnan(value) ? float(R) : _value_type(R), value)
@@ -165,7 +171,7 @@ function _comb_remainder(t::Real, T::Real)
     t isa AbstractIrrational && T isa rational && return float(t)  # never a multiple of a rational
     if t isa AbstractIrrational && T isa AbstractIrrational
         t === T && return 0.0
-        # rounding either one could miss an impulse
+        # rounding either one could miss a point in the support
         throw(ArgumentError("diraccomb cannot decide whether $t is a multiple of $T"))
     end
     if t isa rational && isfinite(t)
@@ -221,8 +227,9 @@ end
 @register_derivative _tri_left(t) 1 ifelse(t < 0, 0, -1)
 @register_derivative _tri_right(t) 1 ifelse(t <= 0, 1, 0)
 
-# `dirac` and `diraccomb` are deliberately not registered: they are zero on both sides of an
-# impulse, so rewriting them as piecewise functions would silently replace them by zero.
+# `dirac` and `diraccomb` are deliberately not registered: as singular distributions they
+# vanish on both sides of every point in their support, so rewriting them as piecewise
+# functions would silently replace them by zero.
 @register_discontinuity heaviside(t) t 0 1
 @register_discontinuity rect(t) _rect_root(t) 1 0
 @register_discontinuity tri(t) _tri_root(t) _tri_left(t) _tri_right(t)

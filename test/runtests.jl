@@ -175,8 +175,8 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Laplace transform test" begin
             include("laplace.jl")
         end
-        @safetestset "Signal functions Test" begin
-            include("signal_functions.jl")
+        @safetestset "Distributions Test" begin
+            include("distributions.jl")
         end
         @safetestset "Partial Fraction Decomposition Test" begin
             include("partialfractions.jl")

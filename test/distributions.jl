@@ -48,7 +48,7 @@ end
     @test dirac(typemin(Int)) == dirac(typemax(UInt)) == 0
 end
 
-@testset "exact arguments near the kinks and their limits" begin
+@testset "exact arguments near discontinuities and corners" begin
     m = typemax(Int)
     xs = (
         (m - 1) // m, -(m - 1) // m, m // (m - 1), 1 // m, -1 // m, (m ÷ 2) // m, m // 2,
@@ -171,7 +171,7 @@ end
     end
 end
 
-@testset "derivative of tri near its kinks" begin
+@testset "derivative of tri near its corners" begin
     f = build_function(d(tri(t)), t; expression = Val{false})
     @test f.([-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0]) == [0, 0.5, 1, 0, -1, -0.5, 0]
     m = typemax(Int)
@@ -222,24 +222,24 @@ end
 
 @testset "ForwardDiff keeps exact rational values" begin
     Dual, fd = ForwardDiff.Dual, ForwardDiff.derivative
-    pulses(u) = tri(tri(u))
-    generated = build_function(pulses(t), t; expression = Val{false})
+    composed(u) = tri(tri(u))
+    generated = build_function(composed(t), t; expression = Val{false})
     x = 1 // 10^17
-    for f in (pulses, generated), (v, slope) in ((x, 1), (-x, -1))
+    for f in (composed, generated), (v, slope) in ((x, 1), (-x, -1))
         @test fd(f, v) == slope
         @test ForwardDiff.value(f(Dual(v, one(v)))) === x
     end
-    @test fd(u -> fd(pulses, u), x) == 0
+    @test fd(u -> fd(composed, u), x) == 0
     @test fd(u -> diraccomb(tri(u), 1), x) == 0
-    # a jump next to a kink
+    # a jump discontinuity next to a corner
     @test fd(u -> tri(heaviside(u) - u), x) == 1
-    # the mean of the sides at each kink, as an exact slope
+    # the mean of the one-sided limits at each corner, as an exact slope
     for (v, mean) in ((-1, 1 // 2), (0, 0 // 1), (1, -1 // 2))
         @test fd(tri, v // 1) === mean
     end
 
     for U in (UInt, UInt8, UInt128, Bool)
-        @test fd(pulses, one(U) // one(U)) == 0
+        @test fd(composed, one(U) // one(U)) == 0
         @test fd(tri, one(U) // one(U)) == -1 // 2
         @test fd(tri, zero(U) // one(U)) == 0
         for f in (
@@ -267,7 +267,7 @@ end
     )
     half = 1 // 2
     mean_slope(q) = -1 < q < 0 ? 1 : 0 < q < 1 ? -1 : q == -1 ? half : q == 1 ? -half : 0
-    # (function, value, slope, where the symbolic slope is an impulse)
+    # (function, value, slope, where the distributional derivative is singular)
     table = (
         (heaviside, q -> (1 + sign(q)) // 2, q -> 0, q -> q == 0),
         (rect, q -> abs(q) < half ? 1 : abs(q) == half ? half : 0, q -> 0, q -> abs(q) == half),
@@ -279,14 +279,14 @@ end
         (right_continuous_function(tri), q -> -1 < q <= 0 ? 1 + q : 0, q -> q <= 0 ? 1 : 0, q -> false),
     )
     compile(ex) = build_function(ex, t; expression = Val{false})
-    for (f, value, slope, impulse) in table
+    for (f, value, slope, singular) in table
         g, dg = compile(f(t)), compile(d(f(t)))
         for x in inputs
             q = Rational{BigInt}(x)
             @test f(x) == value(q)
             @test g(x) == value(q)
             @test fd(f, x) == slope(q)
-            if impulse(q)
+            if singular(q)
                 @test_throws DomainError dg(x)
             else
                 @test dg(x) == slope(q)
@@ -340,7 +340,7 @@ end
     for U in (Int, UInt, Bool)
         @test rect(zero(U) // one(U)) isa Rational
     end
-    # subtracting a pulse value or an off-support zero must not round onto a kink
+    # subtracting a regular distribution value or an off-support zero must not round onto a corner
     for (f, v, slope) in (
             (u -> tri(rect(u) - u), x, 1),
             (u -> tri(heaviside(u) - u), x, 1),
@@ -359,7 +359,7 @@ end
     @test tri(rect(x) - x) === x
 end
 
-@testset "substitution into primitives with several arguments" begin
+@testset "substitution into distributions with several arguments" begin
     @variables b
     for ex in (
             dirac(a, 1), dirac(a, 2), d(dirac(t)), d(d(dirac(t))), diraccomb(a, T), d(diraccomb(t, T)),
@@ -458,7 +458,7 @@ end
     @test_throws ArgumentError fd(u -> diraccomb(a, u), 0.3)
 end
 
-@testset "expanded pulse derivatives at exact extreme arguments" begin
+@testset "expanded distributional derivatives at exact extreme arguments" begin
     m = typemax(Int64)
     exs = (d(rect(t)), d(d(rect(t))), d(d(tri(t))), d(d(d(tri(t)))))
     off = (m, typemin(Int64), typemax(UInt), m // 1, typemin(Int64) // 1, 1 // m, UInt(2), 2.0^70)
@@ -469,8 +469,8 @@ end
             @test at(ex, t => x) == 0
         end
     end
-    impulses = ((1 // 2, -1 // 2, 0.5, -0.5f0), (-1, 0, 1, UInt(0), UInt(1), Int64(-1) // Int64(1), -1.0))
-    for (ex, xs) in zip(exs, (impulses[1], impulses[1], impulses[2], impulses[2]))
+    supports = ((1 // 2, -1 // 2, 0.5, -0.5f0), (-1, 0, 1, UInt(0), UInt(1), Int64(-1) // Int64(1), -1.0))
+    for (ex, xs) in zip(exs, (supports[1], supports[1], supports[2], supports[2]))
         f = build_function(ex, t; expression = Val{false})
         for x in xs
             @test_throws DomainError f(x)
@@ -535,7 +535,7 @@ end
     @test at(dirac(t, 1), t => 2.0) == 0
     @test at(diraccomb(t, T), Dict(t => 0.5, T => 1.0)) == 0
     @test_throws DomainError at(dirac(t), t => 0)
-    # without folding, an impulse at 0 stays symbolic
+    # without folding, a singular distribution at 0 stays symbolic
     @test isequal(substitute(dirac(t), t => 0), dirac(Num(0)))
 end
 
@@ -589,7 +589,7 @@ end
             @test g(f)(x) isa Symbolics.SymbolicT
         end
     end
-    # both sides of a jump or kink keep the type of the argument
+    # both sides of a discontinuity or corner keep the type of the argument
     for f in (rect, tri, Symbolics.dtri, left_continuous_function(tri), right_continuous_function(tri)),
             v in (-2.0, -0.5f0, 0.5, big"2.0", Float16(2))
         @test @inferred(f(v)) isa typeof(v)
@@ -609,9 +609,9 @@ end
     end
 end
 
-# Both sides of an impulse are zero, so a registration would let a piecewise rewrite
-# replace it by zero. They must stay opaque.
-@testset "impulses are not registered discontinuities" begin
+# Singular distributions vanish on both sides of every point in their support, so a
+# registration would let a piecewise rewrite replace them by zero. They must stay opaque.
+@testset "singular distributions are not registered discontinuities" begin
     for f in (dirac, diraccomb),
             g in (rootfunction, left_continuous_function, right_continuous_function)
         @test_throws MethodError g(f)
