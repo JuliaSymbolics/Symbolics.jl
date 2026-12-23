@@ -548,6 +548,9 @@ function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto)
         return whole
     end
     slices = _shard_slices(s, arr)
+    if s.ncalls * length(slices) > _MAX_SHARD_PARTS
+        return whole
+    end
     parts = map(slices) do slice
         Func(closed_args, [], Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice))))
     end
@@ -569,6 +572,10 @@ const _MAX_SHARD_ARGS = 32
 # Longest tuple a part returns. A large `cutoff` splits further than it asks, since Julia
 # takes very long to compile, or fails on, functions returning tuples of thousands.
 const _MAX_SHARD_PART = 128
+
+# Most parts, over all groups, that a function is split into. Every part adds to what the
+# first call allocates, so thousands of tiny parts cost far more than they save.
+const _MAX_SHARD_PARTS = 256
 
 # the slices of a split group: split recursively until none is longer than `cutoff`
 function _shard_slices(s, arr)

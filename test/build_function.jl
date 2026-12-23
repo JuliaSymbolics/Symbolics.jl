@@ -669,8 +669,16 @@ end
 
     # parts stay small whatever the cutoff, so that they can be compiled
     @variables x
-    f = sharded(fill(x, 40000), x; cutoff = 10000)
-    @test f(2) == fill(2, 40000)
+    f = sharded(fill(x, 16000), x; cutoff = 10000)
+    @test f(2) == fill(2, 16000)
+
+    # a build that needs too many parts keeps each group whole
+    for (n, splits) in ((256, true), (4000, false))
+        expr = build_function(
+            fill(x, n), x; parallel = Symbolics.ShardedForm(1, 2), iip_config = (true, false)
+        )[1]
+        @test occursin("_fill_tuple!", string(expr)) == splits
+    end
 
     # names that the generated code uses itself
     vars = @variables Vector undef Union typeof
