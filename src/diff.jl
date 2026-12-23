@@ -1471,60 +1471,89 @@ function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::B
     return H
 end
 
-# For a sum `op`, map each of `vars` to the addends of `expand_derivatives(op)` that contain
-# it, so that differentiating by one variable need not visit the whole sum. Returns `nothing`
-# if `op` is not a sum, or has a term for which containment does not decide whether the
-# derivative is zero.
-function _addends_by_var(op, vars; kwargs...)
+# For a sum `op`, map each variable in `columns` to the addends of `expand_derivatives(op)`
+# that contain it, so that differentiating by it need not visit the whole sum. Returns
+# `nothing` if `op` is not a sum, or has a term for which containment does not decide whether
+# the derivative is zero.
+function _addends_by_var(op, columns; kwargs...)
     op isa SymbolicT && SU.isadd(op) || return nothing
-    all(v -> unwrap(v) isa SymbolicT && !SU.is_array_shape(shape(unwrap(v))), vars) || return nothing
+    all(v -> v isa SymbolicT && !SU.is_array_shape(shape(v)), columns) || return nothing
     expanded = expand_derivatives(op, false; kwargs...)
     SU.isadd(expanded) && !SU.is_array_shape(shape(expanded)) || return nothing
-    addends = Dict{SymbolicT, Vector{SymbolicT}}(unwrap(v) => SymbolicT[] for v in vars)
-    haskey(addends, expanded) && return nothing
-    visited = IdDict{SymbolicT, SymbolicT}()
+    slots = Dict{SymbolicT, Int}(v => k for (k, v) in enumerate(columns))
+    haskey(slots, expanded) && return nothing
+    addends = [SymbolicT[] for _ in columns]
+    cache = IdDict{SymbolicT, BitSet}()
     for term in arguments(expanded)
-        symtype(term) <: Number && _record_addend!(addends, visited, term, term) || return nothing
+        symtype(term) <: Number || return nothing
+        deps = _dependencies!(cache, slots, term)
+        deps === nothing && return nothing
+        foreach(k -> push!(addends[k], term), deps)
     end
-    return addends
+    return Dict{SymbolicT, Vector{SymbolicT}}(v => addends[k] for (v, k) in slots)
 end
 
-# Append `term` to the list of every variable occurring in its subexpression `ex`. Returns
-# `false` on reaching a node that `executediff` or `occursin_info` treat specially: array
-# expressions (other than the indexee of a `getindex`), reductions, integrals and vector
-# calculus operators.
-function _record_addend!(addends, visited, ex::SymbolicT, term::SymbolicT)
-    get(visited, ex, nothing) === term && return true
-    visited[ex] = term
-    SU.is_array_shape(shape(ex)) && return false
-    list = get(addends, ex, nothing)
-    # `ex` may be one of several distinct objects that are `isequal` to the same variable
-    list === nothing || (!isempty(list) && last(list) === term) || push!(list, term)
-    record = child -> _record_addend!(addends, visited, child, term)
-    return @match ex begin
-        BSImpl.Const() => true
-        BSImpl.Sym() => true
-        BSImpl.AddMul() => all(record, arguments(ex))
-        BSImpl.Div(; num, den) => record(num) && record(den)
+# Shared by every expression containing none of the variables. Never mutated.
+const _NO_DEPENDENCIES = BitSet()
+
+# The `slots` of the variables occurring in `ex`, or `nothing` on reaching a node that
+# `executediff` or `occursin_info` treat specially: array expressions (other than the indexee
+# of a `getindex`), reductions, integrals and vector calculus operators. The returned set may
+# be shared between entries of `cache`, so it must not be mutated.
+function _dependencies!(cache, slots, ex::SymbolicT)
+    cached = get(cache, ex, nothing)
+    cached === nothing || return cached
+    SU.is_array_shape(shape(ex)) && return nothing
+    deps = @match ex begin
+        BSImpl.Const() => _NO_DEPENDENCIES
+        BSImpl.Sym() => _NO_DEPENDENCIES
+        BSImpl.AddMul() => _union_dependencies!(cache, slots, arguments(ex))
+        BSImpl.Div(; num, den) => _union_dependencies!(cache, slots, (num, den))
         BSImpl.Term(; f, args) && if f === getindex end => begin
             # only elements of array variables, such as `x[i]` and `u(t)[i]`
             arr = args[1]
             inner = @match arr begin
                 BSImpl.Sym() => ()
                 BSImpl.Term(; f = g, args = gargs) && if g isa SymbolicT end => gargs
-                _ => return false
+                _ => return nothing
             end
-            all(record, inner) && all(record, @view args[2:end])
+            _union_dependencies!(cache, slots, Iterators.flatten((inner, @view args[2:end])))
         end
         BSImpl.Term(; f, args) => begin
             (
                 f isa Union{Integral, LazyVectorOperator} || f === LinearAlgebra.dot ||
                     f === LinearAlgebra.norm || f === adjoint
-            ) && return false
-            all(record, args)
+            ) && return nothing
+            _union_dependencies!(cache, slots, args)
         end
-        _ => false
+        _ => nothing
     end
+    deps === nothing && return nothing
+    # `ex` may be one of several distinct objects that are `isequal` to the same variable
+    slot = get(slots, ex, 0)
+    slot == 0 || (deps = union(deps, slot))
+    cache[ex] = deps
+    return deps
+end
+
+# Copies only when two children depend on different variables
+function _union_dependencies!(cache, slots, children)
+    deps = _NO_DEPENDENCIES
+    owned = false
+    for child in children
+        childdeps = _dependencies!(cache, slots, child)
+        childdeps === nothing && return nothing
+        issubset(childdeps, deps) && continue
+        if isempty(deps)
+            deps = childdeps
+        elseif owned
+            union!(deps, childdeps)
+        else
+            deps = union(deps, childdeps)
+            owned = true
+        end
+    end
+    return deps
 end
 
 """
@@ -1546,8 +1575,9 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     fill!(exprs, 0)
 
     # grouping the addends walks the whole objective, which only pays off over several columns
-    one_column = allequal(j for (i, j) in zip(I, J) if j <= i)
-    addends = one_column ? nothing : _addends_by_var(value(op), vars; kwargs...)
+    columns = unique(j for (i, j) in zip(I, J) if j <= i)
+    addends = length(columns) < 2 ? nothing :
+        _addends_by_var(value(op), [unwrap(vars[j]) for j in columns]; kwargs...)
 
     prev_j = 0
     d = nothing

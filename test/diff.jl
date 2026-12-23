@@ -2014,6 +2014,9 @@ end
             expand_derivatives(Differential(vars[i])(d); kw...)
         end
         @test isequal(vals, ref)
+        # only the requested columns are grouped
+        odd = findall(isodd, J)
+        @test isequal(Symbolics.sparsehessian_vals(op, vars, I[odd], J[odd]; kw...), vals[odd])
         # a request for a single column differentiates the whole objective instead
         for j in 1:n
             col = findall(==(j), J)
@@ -2030,10 +2033,32 @@ end
     check((a + b)^2 + c^2 + sin(a + b), [a + b, c])
     check(ifelse(a > 0, a^2, b^3) + max(b, c)^2 + opaque_addend(a, c), [a, b, c])
     check(Num(am) * b + a^2 * c + sin(Num(am) * a), [a, b, c])
+    # subexpressions shared between addends, with and without requested variables
+    shared = sin(sum(X))
+    check(a^2 + b^2 + sum(cos(i * shared) for i in 1:4), [a; b; X])
+    check(sum(cos(i * shared) * a for i in 1:4) + shared * b + X[1] * X[2], [X; a; b])
     # terms that are differentiated as part of the whole objective
     check(sum(x .^ 2) + a^2, [a, b])
     check(integral(t^2 * b) + b^2 + c, [a, b, c])
     check(X[1]' * X[1] + sin.(x)[2] + a^2, [X[1], X[2], a])
+
+    # grouping stores lists for the requested columns only
+    op = unwrap(a^2 + b^2 + sum(cos(i * shared) for i in 1:4))
+    groups = Symbolics._addends_by_var(op, unwrap.([a, b]))
+    @test length(groups) == 2 && all(==(1) ∘ length, values(groups))
+
+    # and visits a shared subexpression once, not once per addend
+    function grouping_bytes(n)
+        @variables y[1:n]
+        s = sin(sum(sin.(collect(y))))
+        op = unwrap(a^2 + b^2 + sum(cos(i * s) for i in 1:n))
+        columns = unwrap.([a, b])
+        Symbolics._addends_by_var(op, columns)
+        return @allocated Symbolics._addends_by_var(op, columns)
+    end
+    grouping_bytes(10)
+    # linear growth gives a ratio near 4, quadratic near 16
+    @test grouping_bytes(400) < 8 * grouping_bytes(100)
 
     err = Symbolics.DerivativeNotDefinedError
     @test_throws err Symbolics.sparsehessian_vals(
