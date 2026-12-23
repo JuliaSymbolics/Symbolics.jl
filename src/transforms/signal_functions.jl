@@ -12,9 +12,18 @@ heaviside(t::Real) = (1 + sign(t)) / 2
 # Integers and rationals wrap or overflow, so only compare them, never do arithmetic first.
 const ExactReal = Union{Integer, Rational}
 
-# Base cannot compare a `Rational{Bool}` with a float.
-_comparable(x) = x
-_comparable(x::Rational{Bool}) = Rational{Int}(x)
+# Unsigned and `Bool` arguments cannot hold a negative slope, and Base cannot compare a
+# `Rational{Bool}` with a float.
+_signed(x) = x
+_signed(x::Bool) = Int(x)
+_signed(x::Rational{Bool}) = Rational{Int}(x)
+_signed(x::T) where {T <: Unsigned} = signed(widen(T))(x)
+_signed(x::Rational{T}) where {T <: Unsigned} = Rational{signed(widen(T))}(x)
+
+# For polynomials, which would overflow a machine integer.
+_widen(x) = x
+_widen(x::Integer) = big(x)
+_widen(x::Rational) = Rational{BigInt}(x)
 
 """
     rect(t)
@@ -24,7 +33,7 @@ Rectangular pulse: `1` for `|t| < 1/2`, `1/2` at `|t| = 1/2` and `0` otherwise.
 rect(t::Real) = heaviside(-_rect_root(t))
 function rect(t::ExactReal)
     value = one(float(t))
-    t = _comparable(t)
+    t = _signed(t)
     -0.5 < t < 0.5 && return value
     return t == 0.5 || t == -0.5 ? value / 2 : zero(value)
 end
@@ -46,7 +55,7 @@ end
 # wider than the current precision onto it.
 _rect_root(t) = t < 0 ? -1 // 2 - t : t - 1 // 2
 function _rect_root(t::ExactReal)
-    t = _comparable(t)
+    t = _signed(t)
     return (t < -0.5 || t > 0.5) - (-0.5 < t < 0.5)
 end
 # changes sign at each of the kinks -1, 0 and 1
@@ -80,7 +89,7 @@ end
 # `dirac(t - a, n)`. Compares `t` with `a` instead of subtracting, which can wrap or overflow
 # for exact arguments.
 function _dirac_at(t::Real, a::Real, n::Integer)
-    _comparable(_primal(t)) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
+    _signed(_primal(t)) == a && throw(DomainError(t, _IMPULSE_MESSAGE))
     return isnan(t) ? float(t) : zero(float(t))
 end
 
@@ -111,7 +120,8 @@ Dirac comb with period `T > 0`, the sum of `dirac(t - k * T)` over all integers 
 
 Numerically it is `0` away from the impulses and throws a `DomainError` where `t` is a
 multiple of `T`. That test is exact: a floating-point `t` within rounding error of a
-multiple of `T` can evaluate to `0`.
+multiple of `T` can evaluate to `0`. Two different irrational constants, such as `π` and `ℯ`,
+throw an `ArgumentError`, because this cannot be decided for them.
 """
 function diraccomb(t::Real, T::Real)
     _primal(T) > 0 || throw(DomainError(T, "the period of diraccomb must be positive"))
@@ -135,11 +145,16 @@ end
 
 # Zero exactly when `t` is a multiple of `T`.
 function _comb_remainder(t::Real, T::Real)
-    t, T = _comparable(t), _comparable(T)
+    t, T = _signed(t), _signed(T)
     # Integers, rationals and floats are all rationals, so decide exactly. `rem` of `Float64`s is
     # exact; other types could overflow, or round at a lower precision.
     rational = Union{ExactReal, AbstractFloat}
     t isa AbstractIrrational && T isa rational && return float(t)  # never a multiple of a rational
+    if t isa AbstractIrrational && T isa AbstractIrrational
+        t === T && return 0.0
+        # rounding either one could miss an impulse
+        throw(ArgumentError("diraccomb cannot decide whether $t is a multiple of $T"))
+    end
     if t isa rational && isfinite(t)
         T isa AbstractIrrational && return float(t)  # only `0` is a multiple of an irrational
         if T isa rational && isfinite(T)
@@ -181,8 +196,10 @@ dirac(t::Num, n::Integer) = Num(dirac(unwrap(t), n))
 @register_symbolic _tri_root(t)
 @register_symbolic _tri_left(t)
 @register_symbolic _tri_right(t)
+@register_symbolic _widen(t)
+@register_derivative _widen(t) 1 COMMON_ONE
 @register_derivative _rect_root(t) 1 sign(t)
-@register_derivative _tri_root(t) 1 3 * t^2 - 1
+@register_derivative _tri_root(t) 1 3 * _widen(t)^2 - 1
 @register_derivative _tri_left(t) 1 ifelse(t < 0, 0, -1)
 @register_derivative _tri_right(t) 1 ifelse(t <= 0, 1, 0)
 

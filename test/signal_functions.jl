@@ -254,6 +254,66 @@ end
     @test fd(u -> fd(tri, u), UInt(1) // UInt(4)) == 0
 end
 
+# Every value and slope on exact arguments that wrap, overflow or cannot hold a sign, against
+# the same formula in `Rational{BigInt}`.
+@testset "hostile exact arguments" begin
+    fd = ForwardDiff.derivative
+    m, u = typemax(Int), typemax(UInt)
+    inputs = (
+        UInt(0), UInt(1), u, UInt8(0), UInt8(1), UInt128(0), typemax(UInt128), false, true,
+        0, 1, -1, typemin(Int), m, typemin(Int8), 1 // m, -1 // m, typemin(Int) // 1, m // 1,
+        (m - 1) // m, UInt(0) // UInt(1), UInt(1) // u, u // UInt(1), UInt(1) // UInt(2),
+        false // true, true // true, big(0), big(2)^80, 1 // big(10)^40,
+    )
+    half = 1 // 2
+    mean_slope(q) = -1 < q < 0 ? 1 : 0 < q < 1 ? -1 : q == -1 ? half : q == 1 ? -half : 0
+    # (function, value, slope, where the symbolic slope is an impulse)
+    table = (
+        (heaviside, q -> (1 + sign(q)) // 2, q -> 0, q -> q == 0),
+        (rect, q -> abs(q) < half ? 1 : abs(q) == half ? half : 0, q -> 0, q -> abs(q) == half),
+        (tri, q -> max(1 - abs(q), 0), mean_slope, q -> false),
+        (Symbolics.dtri, mean_slope, q -> 0, q -> q in (-1, 0, 1)),
+        (rootfunction(rect), q -> sign(abs(q) - half), sign, q -> false),
+        (rootfunction(tri), q -> sign((q - 1) * q * (q + 1)), q -> 3q^2 - 1, q -> false),
+        (left_continuous_function(tri), q -> 0 <= q < 1 ? 1 - q : 0, q -> q < 0 ? 0 : -1, q -> false),
+        (right_continuous_function(tri), q -> -1 < q <= 0 ? 1 + q : 0, q -> q <= 0 ? 1 : 0, q -> false),
+    )
+    compile(ex) = build_function(ex, t; expression = Val{false})
+    for (f, value, slope, impulse) in table
+        g, dg = compile(f(t)), compile(d(f(t)))
+        for x in inputs
+            q = Rational{BigInt}(x)
+            @test f(x) == value(q)
+            @test g(x) == value(q)
+            @test fd(f, x) == slope(q)
+            if impulse(q)
+                @test_throws DomainError dg(x)
+            else
+                @test dg(x) == slope(q)
+            end
+        end
+    end
+    root = rootfunction(tri)
+    d2root = compile(d(d(root(t))))
+    for x in inputs
+        q = Rational{BigInt}(x)
+        @test d2root(x) == 6q
+        @test fd(v -> fd(root, v), x) == 6q
+    end
+end
+
+Base.@irrational thirdπ big(π) / 3
+
+@testset "diraccomb with two irrationals" begin
+    comb = build_function(diraccomb(t, T), t, T; expression = Val{false})
+    for f in (diraccomb, comb)
+        @test_throws DomainError f(π, π)
+        for (x, period) in ((π, thirdπ), (thirdπ, π), (π, ℯ))
+            @test_throws ArgumentError f(x, period)
+        end
+    end
+end
+
 @testset "Boolean rationals" begin
     one_, zero_ = true // true, false // true
     @test rect(one_) == 0

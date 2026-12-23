@@ -295,14 +295,12 @@ issymbolic(x::Dual) = issymbolic(value(x))
 issymbolic(x) = x isa Num
 
 # `Dual` promotes the value together with the slopes, so a floating-point slope would round an
-# exact value onto a jump or kink. The slopes can also be negative, which unsigned and `Bool`
-# rationals cannot hold.
-signed_rationals(x) = x
-signed_rationals(x::Rational{Bool}) = Rational{Int}(x)
-signed_rationals(x::Rational{T}) where {T <: Unsigned} = Rational{signed(widen(T))}(x)
-function signed_rationals(x::Dual{T}) where {T}
-    return Dual{T}(signed_rationals(value(x)), map(signed_rationals, partials(x).values))
+# exact value onto a jump or kink.
+function Symbolics._signed(x::Dual{T}) where {T}
+    return Dual{T}(Symbolics._signed(value(x)), map(Symbolics._signed, partials(x).values))
 end
+# the identity, so the partials stay as they are
+Symbolics._widen(x::Dual{T}) where {T} = Dual{T}(Symbolics._widen(value(x)), partials(x))
 
 # Piecewise constant: a number has zero slope even at a jump, where the derivative would throw.
 for (f, slope) in (
@@ -314,7 +312,7 @@ for (f, slope) in (
         ),
     )
     @eval function Symbolics.$f(x::Dual{T}) where {T}
-        x = signed_rationals(x)
+        x = Symbolics._signed(x)
         v = value(x)
         y = Symbolics.$f(v)
         issymbolic(v) || return Dual{T}(y, zero(partials(x)))
@@ -323,11 +321,11 @@ for (f, slope) in (
 end
 for (f, slope) in (
         (:tri, :(Symbolics.dtri(v))), (:dirac, :(Symbolics.dirac(v, 1))),
-        (:_rect_root, :(sign(v))), (:_tri_root, :(3 * v^2 - 1)), (:_tri_left, :(ifelse(v < 0, zero(v), -one(v)))),
+        (:_rect_root, :(sign(v))), (:_tri_root, :(3 * Symbolics._widen(v)^2 - 1)), (:_tri_left, :(ifelse(v < 0, zero(v), -one(v)))),
         (:_tri_right, :(ifelse(v <= 0, one(v), zero(v)))),
     )
     @eval function Symbolics.$f(x::Dual{T}) where {T}
-        x = signed_rationals(x)
+        x = Symbolics._signed(x)
         v = value(x)
         return Dual{T}(Symbolics.$f(v), $slope * partials(x))
     end
