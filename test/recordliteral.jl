@@ -188,7 +188,10 @@ end
     @test Base.invokelatest(f, 1.0, 2.0) == RLPair(1.0, 2.0)
 
     # A field projected out of a literal generates that field's expression.
-    g = eval(build_function(
-        SymStruct{RLPair}(unwrap(RLPair(q1 + 1, q2))).x, q1, q2; expression = Val{true}))
+    g = eval(
+        build_function(
+            SymStruct{RLPair}(unwrap(RLPair(q1 + 1, q2))).x, q1, q2; expression = Val{true}
+        )
+    )
     @test Base.invokelatest(g, 1.0, 2.0) == 2.0
 end

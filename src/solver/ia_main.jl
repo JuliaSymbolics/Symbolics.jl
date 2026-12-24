@@ -2,17 +2,17 @@ using Symbolics
 
 const SAFE_ALTERNATIVES = Dict(log => slog, sqrt => ssqrt, cbrt => scbrt)
 
-function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, periodic_roots = true)
+function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, periodic_roots = true)
     rhs = Vector{Any}([0])
     original_lhs = deepcopy(lhs)
     lhs = unwrap(lhs)
 
     old_lhs = nothing
-    
+
     while !isequal(lhs, var)
         subs, poly = filter_poly(lhs, var)
 
-        if check_polynomial(poly, strict=false)
+        if check_polynomial(poly, strict = false)
             roots = []
             new_var = gensym()
             new_var = (@variables $new_var)[1]
@@ -41,14 +41,14 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                         lhs_roots[i] = maketerm(T, _op, _args, _meta)
                         push!(roots, lhs_roots[i])
                     else
-                        push!(roots, substitute(lhs_roots[i], Dict(new_var=>rhs[j]), fold=Val(false)))
+                        push!(roots, substitute(lhs_roots[i], Dict(new_var => rhs[j]), fold = Val(false)))
                     end
                 end
             end
             return roots, conditions
         end
 
-        if isequal(old_lhs, lhs) 
+        if isequal(old_lhs, lhs)
             warns && @warn("This expression cannot be solved with the methods available to ia_solve. Try a numerical method instead.")
             return nothing, conditions
         end
@@ -121,7 +121,7 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
             elseif var_in_base && !var_in_pow
                 lhs = args[1]
                 s, power = filter_stuff(args[2])
-                rhs = map(sol ->^(sol, 1 / power), rhs)
+                rhs = map(sol -> ^(sol, 1 / power), rhs)
             else
                 lhs = args[2]
                 rhs = map(sol -> /(slog(sol), slog(args[1])), rhs)
@@ -137,8 +137,9 @@ function isolate(lhs, var; warns=true, conditions=[], complex_roots = true, peri
                 period = fundamental_period(oper)
                 rhs = map(
                     sol -> invop(sol) +
-                           *(period, new_var),
-                    rhs)
+                        *(period, new_var),
+                    rhs
+                )
                 @info string(new_var) * " ϵ" * " Ζ"
             else
                 rhs = map(sol -> invop(sol), rhs)
@@ -182,7 +183,7 @@ function attract(lhs, var; warns = true, complex_roots = true, periodic_roots = 
             return nothing, conditions
         end
     end
-    
+
     new_var = collect(keys(sub))[1]
     new_var_val = collect(values(sub))[1]
 
@@ -312,14 +313,14 @@ function ia_solve(lhs, var; warns = true, complex_roots = true, periodic_roots =
         warns && @warn("Var not present in given expression")
         return nothing
     elseif nx == 1
-       sols, conditions = isolate(lhs, var; warns = warns, complex_roots, periodic_roots)
+        sols, conditions = isolate(lhs, var; warns = warns, complex_roots, periodic_roots)
     elseif nx > 1
         sols, conditions = attract(lhs, var; warns = warns, complex_roots, periodic_roots)
     end
 
     isequal(sols, nothing) && return nothing
 
-    
+
     filtered_sols = []
     for i in eachindex(sols)
         if length(get_variables(sols[i])) > 0
@@ -329,7 +330,7 @@ function ia_solve(lhs, var; warns = true, complex_roots = true, periodic_roots =
         domain_error = false
         for j in eachindex(conditions)
             condition, t = conditions[j]
-            cond_val = unwrap_const(substitute(condition, Dict(var=>eval(toexpr(sols[i]))); fold = Val(true)))
+            cond_val = unwrap_const(substitute(condition, Dict(var => eval(toexpr(sols[i]))); fold = Val(true)))
             cond_val isa Complex && continue
             domain_error |= !t(cond_val, 0)
         end
