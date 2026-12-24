@@ -426,7 +426,9 @@ _reg_cplx_fn(x::Complex) = abs2(x)
 
         for ex in (sqrt(z), log(z), sin(im * z))
             fn = build_function(ex, z; expression = Val(false), nanmath = true)
-            @test isfinite(fn(1.0 + 2.0im))
+            pt = 1.0 + 2.0im
+            expected = ex === sqrt(z) ? sqrt(pt) : ex === log(z) ? log(pt) : sin(im * pt)
+            @test fn(pt) ≈ expected
         end
 
         @variables a::Real b::Real c::Real d::Real
@@ -446,6 +448,116 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         fdiv = build_function(zc / wc, a, b, c, d; expression = Val(false))
         @test fdiv(1.0e200, 1.0e200, 1.0e200, 2.0e200) ≈ (1.0e200 + 1.0e200im) / (1.0e200 + 2.0e200im)
 
-        @test latexify(2 * x^(1 + 2im)) isa AbstractString
+        @test occursin(raw"2 ~ x^{1+2\mathit{i}}", string(latexify(2 * x^(1 + 2im))))
+    end
+
+    @testset "Review regressions: Complex{Num} opt-in, tr/logdet, hessian, sym_lu, sparsity, vector calculus, diffeqs, LogExpFunctions" begin
+        @variables x::Real y::Real a::Real b::Real z::Complex w::Complex n::Int
+        cart = Complex(a, b)
+
+        # Num with Complex{Num} stays Complex{Num} (no Term(complex, ...) leak).
+        for ex in (x + cart, cart + x, x - cart, cart - x, x * cart, cart * x, cart / x, x / cart, x^cart)
+            @test ex isa Complex{Num}
+        end
+        @test isequal(cart - a, Complex(Num(0), b))
+        @test iszero(simplify(CNum(z \ cart) - (z \ (a + im * b))))
+        @test isequal(im^Num(2), CNum(-1))
+
+        # Cartesian elementary functions beyond exp/sin/cos/log/sqrt.
+        for fop in (tan, sinh, cosh, tanh, asin, acos, atan, asinh, acosh, atanh)
+            ex = fop(cart)
+            @test ex isa Complex{Num}
+            fn = build_function(ex, a, b; expression = Val(false))
+            @test fn(0.3, 0.4) ≈ fop(0.3 + 0.4im)
+        end
+        @test isequal(Complex(Num(1.0), Num(2.0))^0.5, Complex{Num}((1.0 + 2.0im)^0.5))
+
+        # CNum predicates, isapprox (rtol & Inf), == with BasicSymbolic, isequal/hash with Complex{Num}.
+        @test isinteger(CNum(n))
+        @test Num(CNum(1 + 0im)) == Num(1)
+        @test CNum(1.0 + 1.0e-12im) ≈ CNum(1.0)
+        @test CNum(1.0 + 1.0e-12) ≈ 1.0
+        @test CNum(Inf) ≈ CNum(Inf)
+        @test (z == unwrap(z)) isa Num
+        @test !isequal(z, Complex(z))
+        @test which(Symbolics.NaNMath.sin, Tuple{CNum}).module === Symbolics.NaNMath
+        @test !hasmethod(cbrt, Tuple{CNum})
+        @test !hasmethod(atan, Tuple{CNum, CNum})
+        @test atan(z) isa CNum
+
+        # tr and logdet preserve real vs complex domains on dense and sparse matrices.
+        Mr = [x 1; 1 y]
+        Mc = [z 1; 1 w]
+        @test logdet(Mr) isa Num
+        @test logdet(Mc) isa CNum
+        @test tr(sparse(Mr)) isa Num
+        @test tr(sparse(Mc)) isa CNum
+        @test logdet(sparse(Mr)) isa Num
+        @test logdet(sparse(Mc)) isa CNum
+
+        # hessian with constant complex first partials + Differential(::Complex).
+        @test iszero(Symbolics.hessian(im * x, [x])[1, 1])
+        @test iszero(Symbolics.hessian(im * z, [z])[1, 1])
+        @test iszero(Differential(x)(1 + 2im))
+
+        # sym_lu / lu / det / inv on Matrix{Complex{Num}}.
+        Mcart = [Complex(a, b) Complex(Num(1), Num(0)); Complex(Num(1), Num(0)) Complex(x, y)]
+        @test lu(Mcart; check = false) isa LinearAlgebra.LU
+        @test det(Mcart; laplace = false) isa Complex{Num}
+        @test inv(Mcart; laplace = false) isa Matrix{Complex{Num}}
+
+        # jacobian_sparsity and sparsejacobian on Complex{Num} vectors (including nested Term(complex, ...)).
+        @test nnz(Symbolics.jacobian_sparsity([cart], [a, b])) == 2
+        @test nnz(Symbolics.sparsejacobian([cart], [a, b])) == 2
+        @test scalarize(sin(cart)) isa Complex{Num}
+        @test nnz(Symbolics.sparsejacobian([sin(cart)], [a, b])) == 2
+
+        # LinearExpander and hessian_sparsity / islinear on Complex{Num}.
+        ac, bc, islin = Symbolics.linear_expansion(cart, a)
+        @test islin && isone(ac) && iszero(simplify(bc - im * b))
+        @test Symbolics.islinear(cart, [a, b])
+
+        # Vector calculus and NormalDerivative with CNum.
+        @test Grad([z, w])(z^2 + w) isa Symbolics.Arr{CNum, 1}
+        @test Grad([x, y])(1 + 2im) isa Symbolics.Arr{CNum, 1}
+        @test Laplacian([z, w])(z^2) isa CNum
+        @test iszero(Symbolics.derivative(Laplacian([z, w]), z))
+        Dn = NormalDerivative(Symbolics.DomainSets.UnitInterval())
+        @test Dn(z) isa CNum
+
+        # show(::MIME"text/latex", ::Complex{Num}) and arrays of Complex{Num}.
+        @test showable(MIME"text/latex"(), cart)
+        @test occursin(raw"a + b ~ \mathit{i}", sprint(show, MIME"text/latex"(), cart))
+        @test showable(MIME"text/latex"(), [cart])
+
+        # LogExpFunctions on CNum and Complex{Num}.
+        @test Symbolics.LogExpFunctions.log1pexp(z) isa CNum
+        @test Symbolics.LogExpFunctions.log1pexp(cart) isa Complex{Num}
+        @test Symbolics.LogExpFunctions.logaddexp(z, w) isa CNum
+        @test Symbolics.LogExpFunctions.logsumexp([z, w]) isa CNum
+
+        # Mixed-domain semilinear_form residual eltype & Complex{Num} vars.
+        A_sl, c_sl = semilinear_form([x + a, x + z], [x])
+        @test c_sl isa Vector{CNum}
+        @test size(A_sl) == (2, 1)
+
+        # SparseMatrixCSC{CNum} build_function.
+        S_c = sparse([1, 2], [1, 2], [z, w], 2, 2)
+        fS = build_function(S_c, z, w; expression = Val(false))[1]
+        @test fS(1 + im, 2 - im) == sparse([1, 2], [1, 2], [1 + im, 2 - im], 2, 2)
+
+        # Complex{Num} conditionals.
+        for op in (ifelse, ifelse_eager, ifelse_branching)
+            @test op(x > 0, cart, Complex(x, y)) isa Complex{Num}
+            @test op(x > 0, z, cart) isa CNum
+            @test op(x > 0, cart, z) isa CNum
+        end
+
+        # CNum laplace and direct inverse_transform_rules for 1 / (a - s) (no Nemo required).
+        @variables t s f(..) F(..)
+        @test iszero(simplify(Symbolics.laplace(CNum(im * exp(2t)), f, t, F, s) - im / (s - 2)))
+        ws = Symbolics.inverse_transform_rules(F, s, f, t)
+        @test iszero(simplify(Symbolics.wrap(ws(Symbolics.value(1 / (3 - s)))) + exp(3t)))
+        @test iszero(simplify(Symbolics.wrap(ws(Symbolics.value(1 / (a - s)))) + exp(a * t)))
     end
 end

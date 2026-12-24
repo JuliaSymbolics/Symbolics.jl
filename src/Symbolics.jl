@@ -295,9 +295,10 @@ for T in [Num, Complex{Num}]
         SymbolicUtils.hasmetadata(x::$T, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
 
         Broadcast.broadcastable(x::$T) = x
-        SymbolicUtils.scalarize(x::$T) = $T(scalarize(unwrap(x)))
     end
 end
+SymbolicUtils.scalarize(x::Num) = Num(scalarize(unwrap(x)))
+SymbolicUtils.scalarize(x::Complex{Num}) = Complex{Num}(scalarize(real(x)), scalarize(imag(x)))
 
 # Symbolic solver
 include("solver/preprocess.jl")

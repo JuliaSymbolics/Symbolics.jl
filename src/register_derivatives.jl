@@ -158,9 +158,10 @@ import DiffRules
 # real-path differentiation or leaves the derivative unevaluated.
 const _REAL_ONLY_DIFFRULES = Set(
     (
-        (:Base, :abs2), (:Base, :hypot),
-        (:Base, :asec), (:Base, :acsc), (:Base, :asecd), (:Base, :acscd), (:Base, :acsch),
-        (:SpecialFunctions, :besselix),
+        (:Base, :abs2, 1), (:Base, :hypot, 2), (:Base, :atan, 2),
+        (:Base, :asec, 1), (:Base, :acsc, 1), (:Base, :asecd, 1), (:Base, :acscd, 1), (:Base, :acsch, 1),
+        (:SpecialFunctions, :besselix, 2), (:SpecialFunctions, :besseljx, 2), (:SpecialFunctions, :besselyx, 2),
+        (:SpecialFunctions, :airybix, 1), (:SpecialFunctions, :airybiprimex, 1),
     )
 )
 for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :SpecialFunctions, :NaNMath))
@@ -174,7 +175,7 @@ for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :Specia
         end
 
         # Using the macro here doesn't work somehow.
-        if (modu, fun) in _REAL_ONLY_DIFFRULES
+        if (modu, fun, arity) in _REAL_ONLY_DIFFRULES
             @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
                 all(a -> symtype(a) <: Real, args) || return nothing
                 return $SConst($expr)

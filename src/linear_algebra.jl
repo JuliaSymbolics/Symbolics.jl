@@ -11,6 +11,8 @@ nterms(t::Num) = nterms(unwrap(t))
 nterms(t::Num, cache) = nterms(unwrap(t), cache)
 nterms(t::CNum) = nterms(unwrap(t))
 nterms(t::CNum, cache) = nterms(unwrap(t), cache)
+nterms(t::Complex{Num}) = nterms(real(t)) + nterms(imag(t))
+nterms(t::Complex{Num}, cache) = nterms(real(t), cache) + nterms(imag(t), cache)
 
 """
     sym_lu(A; check = true)
@@ -300,7 +302,7 @@ a pre-constructed cache of `LinearExpander`s maintained by the user.
 """
 function linear_expansion(
         ts::AbstractArray{T}, xs::AbstractArray{S}; get_linear_expander_of = LinearExpander
-    ) where {T <: Union{SymbolicScalar, SymbolicT, Equation}, S <: Union{SymbolicT, SymbolicScalar}}
+    ) where {T <: Union{SymbolicScalar, Complex{Num}, SymbolicT, Equation}, S <: Union{SymbolicT, SymbolicScalar}}
     ts = vec(ts)
     xs = vec(xs)
     A = Matrix{SymbolicT}(undef, length(ts), length(xs))
@@ -310,6 +312,8 @@ function linear_expansion(
             return t.rhs - t.lhs
         elseif t isa SymbolicScalar
             return unwrap(t)
+        elseif t isa Complex{Num}
+            return unwrap(CNum(t))
         else
             return t
         end
@@ -419,6 +423,7 @@ function (lex::LinearExpander)(t::Equation)
 end
 
 (lex::LinearExpander)(t::SymbolicScalar) = lex(unwrap(t))
+(lex::LinearExpander)(t::Complex{Num}) = lex(unwrap(CNum(t)))
 
 const SUPPORTS_LINEAR_EXPANDER_NEED_REMAINDER = true
 
@@ -562,6 +567,15 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                 a = isequal(truea, falsea) ? truea : ifelse(cond, truea, falsea)
                 b = isequal(trueb, falseb) ? trueb : ifelse(cond, trueb, falseb)
                 return (a, b, true)
+            elseif f === complex
+                if length(args) == 2
+                    a1, b1, l1 = _linear_expansion_recurse(lex, args[1])
+                    l1 || return (COMMON_ZERO, COMMON_ZERO, false)
+                    a2, b2, l2 = _linear_expansion_recurse(lex, args[2])
+                    l2 || return (COMMON_ZERO, COMMON_ZERO, false)
+                    return (a1 + im * a2, b1 + im * b2, true)
+                end
+                return _linear_expansion_recurse(lex, args[1])
             elseif f === LinearAlgebra.dot
                 a, b = args
                 sh = SymbolicUtils.shape(a)

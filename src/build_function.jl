@@ -632,7 +632,7 @@ function _make_sparse_array(arr, similarto)
         # Empty `nzval` has no eltype to infer; `Int` matches literal constants.
         output_eltype = isempty(arr.nzval) ? Int : nothing
         E = eltype(arr)
-        vecT = Vector{is_wrapper_type(E) ? wraps_type(E) : symtype(E)}
+        vecT = Vector{is_wrapper_type(E) ? wraps_type(E) : E}
         newarr = _make_array(arr.nzval, vecT, output_eltype)
         return Let([Assignment(:__reference, term(copy, nzmap(Returns(true), arr)))], term(set_nzval, :__reference, newarr), true)
     end

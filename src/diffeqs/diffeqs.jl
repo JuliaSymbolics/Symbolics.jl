@@ -324,6 +324,8 @@ function const_coeff_solve(eq::SymbolicLinearODE)
     solution = sum(eq.C .* solutions)
     if solution isa Complex && isequal(imag(solution), 0)
         solution = real(solution)
+    elseif solution isa CNum
+        solution = wrap(unwrap(solution))
     end
 
     return solution
@@ -437,10 +439,10 @@ function exp_trig_particular_solution(eq::SymbolicLinearODE)
     p = characteristic_polynomial(eq, 𝓈)
     Ds = Differential(𝓈)
     z = r + b * im
-    denominator = substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => z))
+    denominator = expand(substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => z)))
     while SymbolicUtils._iszero(denominator)
         k += 1
-        denominator = substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => z))
+        denominator = expand(substitute_in_deriv(expand_derivatives((Ds^k)(p)), Dict(𝓈 => z)))
     end
 
     u, v = reim(denominator)

@@ -61,7 +61,7 @@ iszero(CNum(c) - (x + im * y))
 To go the other way, split a `CNum` into its parts:
 
 ```@example complex
-Complex(z)
+typeof(Complex(z)), reim(Complex(z))
 ```
 
 ## Differentiation
@@ -88,4 +88,5 @@ variables.
 
 ```@docs
 CNum
+Symbolics.SymbolicScalar
 ```

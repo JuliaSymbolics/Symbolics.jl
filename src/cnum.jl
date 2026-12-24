@@ -30,7 +30,7 @@ is known to be real.
 
 `Complex{Num}` remains available as an explicit Cartesian container via `Complex(x, y)` or
 `Complex(z)`. Mixing `Complex{Num}` with `CNum` promotes to `CNum`, and `CNum(c)` converts
-a `Complex{Num}` to atomic form. See the manual page on complex numbers.
+a `Complex{Num}` to atomic form. See [Complex numbers](@ref complex_numbers).
 """
 CNum
 
@@ -40,8 +40,13 @@ CNum(x::DomainSets.Point{<:Number}) = CNum(x.x)::CNum
 
 function Num(x::CNum)
     raw = unwrap(x)
-    symtype(raw) <: Real || throw(InexactError(:Num, Num, x))
-    return Num(raw)
+    if symtype(raw) <: Real
+        return Num(raw)
+    elseif SymbolicUtils.isconst(raw)
+        v = unwrap_const(raw)
+        isreal(v) && return Num(real(v))
+    end
+    throw(InexactError(:Num, Num, x))
 end
 
 SymbolicUtils.unwrap(x::CNum) = x.val
@@ -50,19 +55,23 @@ SymbolicUtils.symtype(x::CNum) = symtype(unwrap(x))
 Base.nameof(x::CNum) = nameof(value(x))
 
 # Exclude real-only ordered/discontinuous ops, NaNMath (real-only), `//` (Rational ctor),
-# and real-valued projections (defined concretely below).
+# 2-arg `atan` (1-arg `atan` defined below), real-only SpecialFunctions, and real-valued
+# projections (defined concretely below).
 SymbolicUtils.@number_methods(
     CNum,
     CNum(f(unwrap(a))),
     CNum(f(unwrap(a), unwrap(b))),
     [
-        conj, real, imag, abs, abs2, angle, hypot, cis, cispi, transpose, //, isfinite,
-        max, min, mod, rem, copysign, signbit, ceil, floor, factorial,
+        abs, abs2, angle, hypot, cis, cispi, //, isfinite,
+        cbrt, atan, max, min, mod, rem, copysign, signbit, ceil, floor, factorial,
+        SpecialFunctions.erfinv, SpecialFunctions.erfcinv,
         NaNMath.sin, NaNMath.cos, NaNMath.tan, NaNMath.asin, NaNMath.acos,
         NaNMath.acosh, NaNMath.atanh, NaNMath.log, NaNMath.log2,
         NaNMath.log10, NaNMath.lgamma, NaNMath.log1p, NaNMath.sqrt, NaNMath.pow,
     ],
 )
+
+Base.atan(x::CNum) = CNum(atan(unwrap(x)))
 
 Base.conj(x::CNum) = CNum(conj(unwrap(x)))
 Base.real(x::CNum) = Num(real(unwrap(x)))
@@ -118,10 +127,17 @@ Base.isnan(x::CNum) =
     SymbolicUtils.isconst(unwrap(x)) && isnan(unwrap_const(unwrap(x)))
 Base.isfinite(x::CNum) =
     !SymbolicUtils.isconst(unwrap(x)) || isfinite(unwrap_const(unwrap(x)))
-Base.isinteger(x::CNum) =
-    SymbolicUtils.isconst(unwrap(x)) && isinteger(unwrap_const(unwrap(x)))
+function Base.isinteger(x::CNum)
+    raw = unwrap(x)
+    symtype(raw) <: Integer && return true
+    return SymbolicUtils.isconst(raw) && isinteger(unwrap_const(raw))
+end
 
 function Base.isapprox(a::CNum, b::CNum; kw...)
+    va, vb = value(a), value(b)
+    if !(va isa BasicSymbolic{VartypeT}) && !(vb isa BasicSymbolic{VartypeT})
+        return isapprox(va, vb; kw...)
+    end
     err = value(a - b)
     err isa BasicSymbolic{VartypeT} && return false
     return isapprox(err, 0.0; kw...)
@@ -156,7 +172,7 @@ end
 # Symbolic equality (mirrors `Num` without defining ordering `<`, `<=`, etc.).
 for f in (:(==), :(!=))
     @eval Base.$f(a::CNum, b::CNum) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val))
-    for T in (Number, AbstractFloat, Complex, AbstractIrrational, Num)
+    for T in (Number, AbstractFloat, Complex, AbstractIrrational, Num, BasicSymbolic)
         @eval begin
             Base.$f(a::CNum, b::$T) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val))
             Base.$f(a::$T, b::CNum) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val))
@@ -169,6 +185,8 @@ Base.hash(x::CNum, h::UInt) = hash(unwrap(x), h)::UInt
 Base.isequal(a::CNum, b::CNum) = isequal(value(a), value(b))::Bool
 Base.isequal(a::CNum, b::Num) = isequal(value(a), value(b))::Bool
 Base.isequal(a::Num, b::CNum) = isequal(value(a), value(b))::Bool
+Base.isequal(::CNum, ::Complex{Num}) = false
+Base.isequal(::Complex{Num}, ::CNum) = false
 for T in (Number, AbstractFloat, Complex, AbstractIrrational, BasicSymbolic)
     @eval begin
         Base.isequal(a::CNum, b::$T) = isequal(value(a), value(b))::Bool
@@ -186,12 +204,16 @@ for T in (Real, Complex, BasicSymbolic, Num)
     end
 end
 
-# Scalar conditionals with CNum branches.
+# Scalar conditionals with CNum and Complex{Num} branches.
 Base.ifelse(x::Num, y::CNum, z) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 Base.ifelse(x::Num, y, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 Base.ifelse(x::Num, y::CNum, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 Base.ifelse(x::Num, y::CNum, z::Num) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 Base.ifelse(x::Num, y::Num, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::CNum, z::Complex{Num}) = ifelse(x, y, CNum(z))
+Base.ifelse(x::Num, y::Complex{Num}, z::CNum) = ifelse(x, CNum(y), z)
+Base.ifelse(x::Num, y::Complex{Num}, z::Complex{Num}) =
+    Complex{Num}(ifelse(x, real(y), real(z)), ifelse(x, imag(y), imag(z)))
 
 function Base.show(io::IO, x::CNum)
     warn_load_latexify()
