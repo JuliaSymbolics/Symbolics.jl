@@ -49,7 +49,7 @@ function scbrt(n)
     n = unwrap(n)
 
     if n isa Real
-    isnan(n) && return n
+        isnan(n) && return n
         return cbrt(n)
     end
 
@@ -90,7 +90,7 @@ SymbolicUtils.promote_shape(::typeof(slog), @nospecialize(sh::SymbolicUtils.Shap
     substitute(@derivative_rule(log(x), I), log => slog)
 end
 
-const RootsOf = (SymbolicUtils.@syms roots_of(poly,var))[1]
+const RootsOf = (SymbolicUtils.@syms roots_of(poly, var))[1]
 
 Base.show(io::IO, f::typeof(ssqrt)) = print(io, "√")
 Base.show(io::IO, r::typeof(scbrt)) = print(io, "∛")
@@ -101,7 +101,7 @@ function check_expr_validity(expr)
     valid_type = false
     st = symtype(expr)
     if type_expr <: Number || type_expr == Num || st <: Real ||
-       type_expr == Complex{Num} || st <: Complex{Real}
+            type_expr == Complex{Num} || st <: Complex{Real}
         valid_type = true
     end
     iscall(unwrap(expr)) && @assert !hasderiv(unwrap(expr)) "Differential equations are not currently supported"
@@ -110,7 +110,7 @@ function check_expr_validity(expr)
 end
 function check_x(x)
     iscall(unwrap(x)) && @assert !hasderiv(unwrap(x)) "Differential equations are not currently supported"
-    @assert is_singleton(unwrap(x)) "Expected a variable, got $x"
+    return @assert is_singleton(unwrap(x)) "Expected a variable, got $x"
 end
 
 
@@ -173,7 +173,7 @@ end
 function comp_rational(x, y)
     x, y = bigify(unwrap(x)), bigify(unwrap(y))
     if !(unwrap(x) isa AbstractFloat || x isa Complex) &&
-       !(unwrap(y) isa AbstractFloat || y isa Complex)
+            !(unwrap(y) isa AbstractFloat || y isa Complex)
         r = x // y
         return r
     end

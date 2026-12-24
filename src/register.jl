@@ -39,20 +39,22 @@ macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block
     ret_type = isnothing(ret_type) ? Real : ret_type
     N = length(args′)
     symbolicT = Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
-    inner = :(function $f($(args′...))
-        args = ($(argnames...),)
-        if Base.Cartesian.@nany $N i -> args[i] isa $symbolicT
-            args = Base.Cartesian.@ntuple $N i -> $Const{$VartypeT}(args[i])
-            $Term{$VartypeT}($f, $(SymbolicUtils.ArgsT){$VartypeT}(args); type = $ret_type, shape = $(SymbolicUtils.ShapeVecT()))
-        else
-            $f($(argnames...))
+    inner = :(
+        function $f($(args′...))
+            args = ($(argnames...),)
+            return if Base.Cartesian.@nany $N i -> args[i] isa $symbolicT
+                args = Base.Cartesian.@ntuple $N i -> $Const{$VartypeT}(args[i])
+                $Term{$VartypeT}($f, $(SymbolicUtils.ArgsT){$VartypeT}(args); type = $ret_type, shape = $(SymbolicUtils.ShapeVecT()))
+            else
+                $f($(argnames...))
+            end
         end
-    end)
+    )
     fexpr = wrap_func_expr(__module__, inner, wrap_arrays, args_list)
 
     if define_promotion
         type_args = [:($name::$Type) for name in argnames]
-        T = type_T_tag(f,argnames)
+        T = type_T_tag(f, argnames)
         promote_expr = quote
             if $ftype === DataType || $ftype === Union || $ftype === UnionAll
                 function (::$typeof($promote_symtype))(::Type{$T}, $(type_args...)) where {$T <: $f}
@@ -60,19 +62,19 @@ macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block
                 end
                 function (::$(typeof(SymbolicUtils.promote_shape)))(::Type{$T}, args::$(SymbolicUtils.ShapeT)...) where {$T <: $f}
                     @nospecialize args
-                    $(SymbolicUtils.ShapeVecT)()
+                    return $(SymbolicUtils.ShapeVecT)()
                 end
             else
                 (::$typeof($promote_symtype))(::$ftype, $(type_args...)) = $ret_type
                 function (::$(typeof(SymbolicUtils.promote_shape)))(::$ftype, args::$(SymbolicUtils.ShapeT)...)
                     @nospecialize args
-                    $(SymbolicUtils.ShapeVecT)()
+                    return $(SymbolicUtils.ShapeVecT)()
                 end
             end
         end
         fexpr = :($fexpr; $promote_expr)
     end
-    esc(fexpr)
+    return esc(fexpr)
 end
 
 function destructure_registration_expr(expr)
@@ -100,14 +102,14 @@ function destructure_registration_expr(expr)
     else
         :($typeof($f))
     end
-    f, ftype, argnames, Ts, ret_type
+    return f, ftype, argnames, Ts, ret_type
 end
 
-function type_T_tag(f,argnames)
+function type_T_tag(f, argnames)
     T = :T
-    for i in 1:length(argnames) + 1
+    for i in 1:(length(argnames) + 1)
         if T == f || T in argnames
-            T = Symbol(:_,T)
+            T = Symbol(:_, T)
         else
             break
         end
@@ -173,23 +175,25 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
     N = length(args′)
     symbolicT = Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
     assigns = macroexpand(@__MODULE__, :(Base.Cartesian.@nexprs $N i -> ($argnames[i] = args[i])))
-    inner = :(function $f($(args′...))
-        args = ($(argnames...),)
-        if Base.Cartesian.@nany $N i -> args[i] isa $symbolicT
-            args = Base.Cartesian.@ntuple $N i -> $Const{$VartypeT}(args[i])
-            $assigns
-            $shape_expr
-            eltype = $eltype ∘ $symtype
-            type = if nd == -1
-                $container_type{$eltype_expr}
+    inner = :(
+        function $f($(args′...))
+            args = ($(argnames...),)
+            return if Base.Cartesian.@nany $N i -> args[i] isa $symbolicT
+                args = Base.Cartesian.@ntuple $N i -> $Const{$VartypeT}(args[i])
+                $assigns
+                $shape_expr
+                eltype = $eltype ∘ $symtype
+                type = if nd == -1
+                    $container_type{$eltype_expr}
+                else
+                    $container_type{$eltype_expr, nd}
+                end
+                $Term{$VartypeT}($f, $(SymbolicUtils.ArgsT){$VartypeT}(args); type, shape = sh)
             else
-                $container_type{$eltype_expr, nd}
+                $f($(argnames...))
             end
-            $Term{$VartypeT}($f, $(SymbolicUtils.ArgsT){$VartypeT}(args); type, shape = sh)
-        else
-            $f($(argnames...))
         end
-    end)
+    )
     fexpr = wrap_func_expr(caller, inner, wrap_arrays, args_list)
 
     if define_promotion
@@ -233,7 +237,7 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
             $shape_expr
             return sh
         end
-        T = type_T_tag(f,argnames)
+        T = type_T_tag(f, argnames)
         promote_expr = quote
             if $ftype === DataType || $ftype === Union || $ftype === UnionAll
                 function (::$typeof($promote_symtype))(::Type{$T}, $(type_args...)) where {$T <: $f}
@@ -302,5 +306,5 @@ empty list, generates the default combinations.
 """
 macro register_array_symbolic(expr, block, define_promotion = true, wrap_arrays = true)
     f, ftype, argnames, Ts, ret_type = destructure_registration_expr(expr)
-    esc(register_array_symbolic(f, ftype, argnames, Ts, ret_type, block, define_promotion, wrap_arrays, __module__))
+    return esc(register_array_symbolic(f, ftype, argnames, Ts, ret_type, block, define_promotion, wrap_arrays, __module__))
 end

@@ -1,3 +1,6 @@
+# SymbolicsNemoExt adds a `BigInt` method, as `Primes.factor` is slow on large integers.
+_factor_integer(n::Integer) = Primes.factor(n)
+
 # Alex: make sure `Num`s are not processed here as they'd break it.
 _postprocess_root(x) = x
 
@@ -12,7 +15,7 @@ function _postprocess_root(x::Number)
     # N//1 + M//1*im => N + M*im
     if x isa Complex{Rational{T}} where {T <: Integer}
         if isone(denominator(real(x))) && isone(denominator(imag(x)))
-            return numerator(real(x)) + numerator(imag(x))*im
+            return numerator(real(x)) + numerator(imag(x)) * im
         end
     end
 
@@ -47,8 +50,10 @@ function _postprocess_root(x::SymbolicUtils.BasicSymbolic)
 
     # sqrt(0), cbrt(0) => 0
     # sqrt(1), cbrt(1) => 1
-    if (oper === sqrt || oper === cbrt || oper === ssqrt ||
-        oper === scbrt)
+    if (
+            oper === sqrt || oper === cbrt || oper === ssqrt ||
+                oper === scbrt
+        )
         arg = arguments(x)[1]
         if SymbolicUtils._iszero(arg) || SymbolicUtils._isone(arg)
             return arg
@@ -81,12 +86,12 @@ function _postprocess_root(x::SymbolicUtils.BasicSymbolic)
     if (oper === sqrt || oper === ssqrt)
         function squarefree_decomp(x::Integer)
             square, squarefree = big(1), big(1)
-            for (p, d) in collect(Primes.factor(abs(x)))
+            for (p, d) in collect(_factor_integer(abs(x)))
                 q, r = divrem(d, 2)
                 square *= p^q
                 squarefree *= p^r
             end
-            square, squarefree
+            return square, squarefree
         end
         arg = value(arguments(x)[1])
         if arg isa Integer
@@ -168,7 +173,7 @@ function postprocess_root(x)
         end
         isequal(typeof(old_x), typeof(x)) && isequal(old_x, x) && return x
     end
-    x # unreachable
+    return x # unreachable
 end
 
 
