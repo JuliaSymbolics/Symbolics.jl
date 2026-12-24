@@ -26,4 +26,3 @@ jobs:
           julia-version: '1'
           rev: '${{ github.event.pull_request.base.sha }},${{ github.sha }}'
           bench-on: '${{ github.sha }}'
-          job-summary: '${{ github.event.pull_request.head.repo.fork }}'
