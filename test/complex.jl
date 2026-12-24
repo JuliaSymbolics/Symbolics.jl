@@ -59,13 +59,13 @@ end
 end
 
 @testset "powers and ssqrt/scbrt of complex-valued expressions" begin
-    @variables t pd
+    @variables t pd zc::Complex
     numeric(ex, d) = unwrap_const(Symbolics.value(substitute(ex, d; fold = Val(true))))
     numeric(ex::Complex{Num}, d) = complex(numeric(real(ex), d), numeric(imag(ex), d))
 
     @test numeric((1 + 2im)^t, Dict(t => 2)) == -3 + 4im
     @test @inferred((1 + 2im)^t) isa Complex{Num}
-    @test @inferred(z^t) isa Complex{Num}
+    @test @inferred(zc^t) isa Complex{Num}
 
     w = 2 - 54cos(-t) + im * (-54sin(-t))
     p = w^0.5
