@@ -3,13 +3,13 @@ for (T1, T2) in Iterators.product([Number, BasicSymbolic{VartypeT}, Num], [Integ
         continue
     end
     @eval function Base.binomial(a::$T1, b::$T2)
-        binomial(unwrap(a), unwrap(b))
+        return binomial(unwrap(a), unwrap(b))
     end
 end
 
 @register_derivative sign(x) 1 COMMON_ZERO
 @register_derivative signbit(x) 1 COMMON_ZERO
-@register_derivative abs(x) 1 ifelse(signbit(x),-one(x),one(x))
+@register_derivative abs(x) 1 ifelse(signbit(x), -one(x), one(x))
 @register_derivative min(x, y) 1 ifelse(x < y, one(x), zero(x))
 @register_derivative min(x, y) 2 ifelse(x < y, zero(y), one(y))
 @register_derivative max(x, y) 1 ifelse(x > y, one(x), zero(x))
@@ -27,11 +27,13 @@ end
 @register_symbolic Base.randn(x)
 
 function SymbolicUtils.promote_symtype(::typeof(fma), ::Type{<:Real}, ::Type{<:Real}, ::Type{<:Real})
-    Real
+    return Real
 end
-function SymbolicUtils.promote_shape(::typeof(fma), ::SymbolicUtils.ShapeT,
-        ::SymbolicUtils.ShapeT, ::SymbolicUtils.ShapeT)
-    SymbolicUtils.ShapeVecT()
+function SymbolicUtils.promote_shape(
+        ::typeof(fma), ::SymbolicUtils.ShapeT,
+        ::SymbolicUtils.ShapeT, ::SymbolicUtils.ShapeT
+    )
+    return SymbolicUtils.ShapeVecT()
 end
 
 function Base.fma(a::Num, b::Num, c::Num)
@@ -51,7 +53,7 @@ for (T1, T2, T3) in Iterators.product(Iterators.repeated((Num, BasicSymbolic{Var
         continue
     end
     @eval function Base.clamp(a::$T1, b::$T2, c::$T3)
-        wrap(clamp(unwrap(a), unwrap(b), unwrap(c)))
+        return wrap(clamp(unwrap(a), unwrap(b), unwrap(c)))
     end
 end
 
@@ -82,13 +84,13 @@ for (T1, T2) in Iterators.product(Iterators.repeated([AbstractArray, Arr, BasicS
         continue
     end
     @eval function Base.union(a::$T1, b::$T2)
-        union(unwrap(a), unwrap(b))
+        return union(unwrap(a), unwrap(b))
     end
     @eval function Base.intersect(a::$T1, b::$T2)
-        intersect(unwrap(a), unwrap(b))
+        return intersect(unwrap(a), unwrap(b))
     end
     @eval function Base.issubset(a::$T1, b::$T2)
-        issubset(unwrap(a), unwrap(b))
+        return issubset(unwrap(a), unwrap(b))
     end
 end
 Base.intersect(a::AbstractRange, b::Arr{<:Any, 1}) = intersect(a, unwrap(b))

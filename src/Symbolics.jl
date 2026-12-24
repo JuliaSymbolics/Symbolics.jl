@@ -11,66 +11,66 @@ import PrecompileTools: @recompile_invalidations
 @recompile_invalidations begin
     import CommonWorldInvalidations
 
-import DocStringExtensions, Markdown
-using DocStringExtensions: FIELDS, SIGNATURES, TYPEDEF, TYPEDSIGNATURES
+    import DocStringExtensions, Markdown
+    using DocStringExtensions: FIELDS, SIGNATURES, TYPEDEF, TYPEDSIGNATURES
 
-import LinearAlgebra
-using LinearAlgebra: Adjoint, Eigen, I, LU, LowerTriangular, SingularException,
-    Transpose, UnitLowerTriangular, UpperTriangular, cond, det, diag, diagm, isdiag,
-    istril, istriu, lu, mul!, norm, tril
+    import LinearAlgebra
+    using LinearAlgebra: Adjoint, Eigen, I, LU, LowerTriangular, SingularException,
+        Transpose, UnitLowerTriangular, UpperTriangular, cond, det, diag, diagm, isdiag,
+        istril, istriu, lu, mul!, norm, tril
 
-import Primes
+    import Primes
 
-import Setfield
+    import Accessors
 
     import DomainSets: Domain, DomainSets
     import IntervalSets
 
-import TermInterface
-using TermInterface: sorted_arguments
-import TermInterface: maketerm, iscall, operation, arguments, metadata
+    import TermInterface
+    using TermInterface: sorted_arguments
+    import TermInterface: maketerm, iscall, operation, arguments, metadata
 
-import SymbolicUtils: Term, Sym, BasicSymbolic, Const,
-    FnType, @rule, Rewriters, substitute, symtype, shape, unwrap, unwrap_const,
-    promote_symtype, isadd, ismul, ispow, isterm, issym, isdiv, BSImpl, scalarize,
-    Operator, _iszero, _isone, search_variables, search_variables!, ArgsT, ROArgsT,
-    ifelse_eager, ifelse_branching, Unknown
-import SymbolicUtils as SU
+    import SymbolicUtils: Term, Sym, BasicSymbolic, Const,
+        FnType, @rule, Rewriters, substitute, symtype, shape, unwrap, unwrap_const,
+        promote_symtype, isadd, ismul, ispow, isterm, issym, isdiv, BSImpl, scalarize,
+        Operator, _iszero, _isone, search_variables, search_variables!, ArgsT, ROArgsT,
+        ifelse_eager, ifelse_branching, Unknown
+    import SymbolicUtils as SU
 
-import SymbolicUtils.Code
-using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let,
-    LiteralExpr, MakeArray, SetArray, SpawnFetch
+    import SymbolicUtils.Code
+    using SymbolicUtils.Code: Assignment, AtIndex, DestructuredArgs, Func, Let,
+        LiteralExpr, MakeArray, SetArray, SpawnFetch
 
-import SymbolicUtils.Rewriters: Chain, Prewalk, Fixpoint
+    import SymbolicUtils.Rewriters: Chain, Prewalk, Fixpoint
 
-import SymbolicUtils.Code: toexpr
+    import SymbolicUtils.Code: toexpr
 
-import ArrayInterface
-import RuntimeGeneratedFunctions
-using RuntimeGeneratedFunctions: @RuntimeGeneratedFunction, RuntimeGeneratedFunction, drop_expr
-import MacroTools
+    import ArrayInterface
+    import RuntimeGeneratedFunctions
+    using RuntimeGeneratedFunctions: @RuntimeGeneratedFunction, RuntimeGeneratedFunction, drop_expr
+    import MacroTools
 
-import SymbolicIndexingInterface
-using SymbolicIndexingInterface: ArraySymbolic, NotSymbolic, ScalarSymbolic, getname,
-    hasname, symbolic_type
+    import SymbolicIndexingInterface
+    using SymbolicIndexingInterface: ArraySymbolic, NotSymbolic, ScalarSymbolic, getname,
+        hasname, symbolic_type
 
-import SymbolicLimits
+    import SymbolicLimits
 
-using ADTypes: ADTypes
+    using ADTypes: ADTypes
 
-import SymbolicUtils
-using SymbolicUtils: @acrule, @syms, IRStructure, SafeReal, SymReal, TreeReal, expand,
-    flatten_fractions, getmetadata, hasmetadata, setmetadata, simplify,
-    simplify_fractions, term, vartype
+    import SymbolicUtils
+    using SymbolicUtils: @acrule, @syms, IRStructure, SafeReal, SymReal, TreeReal, expand,
+        flatten_fractions, getmetadata, hasmetadata, setmetadata, simplify,
+        simplify_fractions, term, vartype
 
-import MatchMaker
-RuntimeGeneratedFunctions.init(@__MODULE__)
+    import MatchMaker
+    RuntimeGeneratedFunctions.init(@__MODULE__)
 
-import SciMLPublic: @public
+    import SciMLPublic: @public
 
-using Moshi.Match: @match
+    using Moshi.Match: @match
 
-import Preferences: @load_preference
+    import Preferences: @load_preference
 end
 
 using SymbolicUtils: @arrayop, @makearray, @rule, BS, Rewriters, RuleSet,
@@ -90,10 +90,12 @@ elseif DEFAULT_VARTYPE_PREF == "SafeReal"
 elseif DEFAULT_VARTYPE_PREF == "TreeReal"
     TreeReal
 else
-    error("""
-    Invalid vartype preference: $DEFAULT_VARTYPE_PREF. Must be one of "SymReal", \
-    "SafeReal" or "TreeReal".
-    """)
+    error(
+        """
+        Invalid vartype preference: $DEFAULT_VARTYPE_PREF. Must be one of "SymReal", \
+        "SafeReal" or "TreeReal".
+        """
+    )
 end
 const COMMON_ONE = SymbolicUtils.one_of_vartype(VartypeT)
 const COMMON_ZERO = SymbolicUtils.zero_of_vartype(VartypeT)
@@ -127,7 +129,7 @@ include("wrapper-types.jl")
     include("num.jl")
 end
 function (s::SymbolicUtils.Substituter)(x::Num)
-    Num(s(unwrap(x)))
+    return Num(s(unwrap(x)))
 end
 
 
@@ -277,8 +279,8 @@ include("partialfractions.jl")
 export partial_frac_decomposition
 
 # Hacks to make wrappers "nicer"
-const NumberTypes = Union{AbstractFloat,Integer,Complex{<:AbstractFloat},Complex{<:Integer}}
-(::Type{T})(x::SymbolicUtils.BasicSymbolic) where {T<:NumberTypes} = throw(ArgumentError("Cannot convert Sym to $T since Sym is symbolic and $T is concrete. Use `substitute` to replace the symbolic unwraps."))
+const NumberTypes = Union{AbstractFloat, Integer, Complex{<:AbstractFloat}, Complex{<:Integer}}
+(::Type{T})(x::SymbolicUtils.BasicSymbolic) where {T <: NumberTypes} = throw(ArgumentError("Cannot convert Sym to $T since Sym is symbolic and $T is concrete. Use `substitute` to replace the symbolic unwraps."))
 for T in [Num, Complex{Num}]
     @eval begin
         #(::Type{S})(x::$T) where {S<:Union{NumberTypes,AbstractArray}} = S(Symbolics.unwrap(x))::S
@@ -471,7 +473,7 @@ sol = sympy_ode_solve(expr, f, x)  # Returns C1*exp(2*x)
 function sympy_ode_solve end
 
 export symbolics_to_sympy, sympy_to_symbolics
-export sympy_linear_solve, sympy_algebraic_solve, sympy_integrate, sympy_limit, sympy_simplify,sympy_ode_solve
+export sympy_linear_solve, sympy_algebraic_solve, sympy_integrate, sympy_limit, sympy_simplify, sympy_ode_solve
 
 """
     symbolics_to_sympy_pythoncall(expr)
@@ -616,18 +618,23 @@ export sympy_pythoncall_linear_solve, sympy_pythoncall_algebraic_solve, sympy_py
 function __init__()
     Base.Experimental.register_error_hint(TypeError) do io, exc
         if exc.expected == Bool && exc.got isa Num
-            println(io,
-                "\nA symbolic expression appeared in a Boolean context. This error arises in situations where Julia expects a Bool, like ")
+            println(
+                io,
+                "\nA symbolic expression appeared in a Boolean context. This error arises in situations where Julia expects a Bool, like "
+            )
             printstyled(io, "if boolean_condition", color = :blue)
             printstyled(
                 io, "\t\t use ifelse(boolean_condition, then branch, else branch)\n",
-                color = :green)
+                color = :green
+            )
             printstyled(io, "x && y", color = :blue)
             printstyled(io, "\t\t\t\t use x & y\n", color = :green)
             printstyled(io, "boolean_condition ? a : b", color = :blue)
             printstyled(io, "\t use ifelse(boolean_condition, a, b)\n", color = :green)
-            print(io,
-                "but a symbolic expression appeared instead of a Bool. For help regarding control flow with symbolic variables, see https://docs.sciml.ai/ModelingToolkit/dev/basics/FAQ/#How-do-I-handle-if-statements-in-my-symbolic-forms?")
+            print(
+                io,
+                "but a symbolic expression appeared instead of a Bool. For help regarding control flow with symbolic variables, see https://docs.sciml.ai/ModelingToolkit/dev/basics/FAQ/#How-do-I-handle-if-statements-in-my-symbolic-forms?"
+            )
         end
     end
     SymbolicUtils.hashcons(RootsOf, true)
@@ -636,7 +643,7 @@ function __init__()
     SymbolicUtils.hashcons(COMMON_ZERO, true)
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
     SymbolicUtils.hashcons(IIP_ALLOCATOR, true)
-    _init_laplace_rulesets()
+    return _init_laplace_rulesets()
 end
 
 export inverse, left_inverse, right_inverse, @register_inverse, has_inverse, has_left_inverse, has_right_inverse
@@ -645,6 +652,7 @@ include("inverse.jl")
 export rootfunction, left_continuous_function, right_continuous_function, @register_discontinuity,
     majorization_function, minorization_function, approximation_function
 include("discontinuities.jl")
+include("distributions.jl")
 
 include("despecialize.jl")
 
@@ -668,9 +676,9 @@ include("despecialize.jl")
         x + y
         x * y
         x / y
-        x ^ y
-        x ^ 5
-        6 ^ x
+        x^y
+        x^5
+        6^x
         x - y
         -y
         2y
@@ -687,8 +695,8 @@ include("despecialize.jl")
         SymbolicUtils.symtype(y)
         f(x)
         (5x / 5)
-        expand((x + y) ^ 2)
-        simplify(x ^ (1//2) + (sin(x) ^ 2 + cos(x) ^ 2) + 2(x + y) - x - y)
+        expand((x + y)^2)
+        simplify(x^(1 // 2) + (sin(x)^2 + cos(x)^2) + 2(x + y) - x - y)
         ex = x + 2y + sin(x)
         rules1 = Dict(x => y)
         rules2 = Dict(x => 1)
@@ -707,8 +715,8 @@ include("despecialize.jl")
         x + y
         x * y
         x / y
-        x ^ y
-        x ^ 5
+        x^y
+        x^5
         # 6 ^ x
         x - y
         -y
@@ -741,7 +749,7 @@ include("despecialize.jl")
         # substitute(ex, rules2; fold = fold2)
         q[1]
         q'q
-        
+
     end
 end
 

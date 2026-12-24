@@ -8,7 +8,7 @@ basic_symbolic_wrapper = getfield(parentmodule(basic_symbolic), nameof(basic_sym
 const QUALIFIED_ACCESS_IGNORE = (
     :BlasInt, :Cartesian, :Experimental, :ParseError, :ReshapedArray,
     :Unknown, :acos, :acosh, :alignment, :asin, :atanh, :checknonsingular,
-    :cos, :diffrule, :diffrules, :eval, :getdoc, :log, :log10, :log1p,
+    :cos, :decompose, :diffrule, :diffrules, :eval, :getdoc, :log, :log10, :log1p,
     :log2, :max, :min, :nocolor, :power_by_squaring, :register_error_hint,
     :AbstractCompressedVector, :AbstractSparseMatrixCSC, :AbstractTriangular,
     :Slice, :StaticArray, :TwicePrecision, :TypedEndpointsInterval,
