@@ -1,4 +1,4 @@
-Base.:^(a::Complex{<:Real}, b::Num) = wrap(term(^, unwrap(a), unwrap(b)))
+Base.:^(a::Complex{<:Real}, b::Num) = Complex{Num}(term(^, unwrap(a), unwrap(b)))
 
 # The solver builds roots from Nemo factor dictionaries, whose iteration order is
 # hash-dependent, so without an explicit sort the returned root order can change
