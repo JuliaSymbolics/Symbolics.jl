@@ -2,16 +2,17 @@
 
 using Symbolics
 using Symbolics: TruncatedSeries, _series_monomial, _series_valuation, _ts_clean,
-                 _series_coeff_at, _series_scale, SeriesDict
+    _series_coeff_at, _series_scale, SeriesDict
 using Test
 
 @variables a b
 
 # build a series from `exponent => coefficient` pairs, truncated at `order`
 function _truncated_series(pairs, order)
-    TruncatedSeries(
+    return TruncatedSeries(
         _ts_clean(Dict(Rational{Int}(e) => c for (e, c) in pairs), Rational{Int}(order)),
-        Rational{Int}(order))
+        Rational{Int}(order)
+    )
 end
 
 # tolerant zero check for symbolic cancellation
@@ -30,7 +31,7 @@ _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
     @testset "valuation" begin
         @test _series_valuation(_truncated_series([0 => 1, 1 => 2], 3)) == 0
         @test _series_valuation(_truncated_series([-2 => 1, 0 => 2], 3)) == -2   # Laurent
-        @test _series_valuation(_truncated_series([1//2 => 1], 3)) == 1//2       # Puiseux
+        @test _series_valuation(_truncated_series([1 // 2 => 1], 3)) == 1 // 2       # Puiseux
         @test _series_valuation(_truncated_series(SeriesDict(), 3)) == 3  # empty -> order
     end
 
@@ -70,7 +71,7 @@ _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
         @test _series_valuation(p) == -1
         @test p.order == 2   # min(3+0, 3+(-1))
 
-        ph = _series_monomial(1, 1//2, 2)   # x^(1/2) * x^(1/2) = x
+        ph = _series_monomial(1, 1 // 2, 2)   # x^(1/2) * x^(1/2) = x
         sq = ph * ph
         @test _series_coeff_at(sq, 1) == 1
         @test _series_valuation(sq) == 1
