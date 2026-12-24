@@ -323,7 +323,17 @@ end
     ]
 end
 
-@register_symbolic LinearAlgebra.tr(x::AbstractMatrix)
+@wrapped function LinearAlgebra.tr(x::AbstractMatrix)
+    return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
+        T = symtype(x)
+        retT = T <: AbstractArray ? eltype(T) : Number
+        Term{VartypeT}(LinearAlgebra.tr, SArgsT((Const{VartypeT}(x),)); type = retT, shape = SymbolicUtils.ShapeVecT())
+    else
+        LinearAlgebra.tr(x)
+    end
+end
+SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.tr), T::Type) = T <: AbstractArray ? eltype(T) : Number
+SymbolicUtils.promote_shape(::typeof(LinearAlgebra.tr), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 
 # Eigenvalues of a symbolic matrix have no closed form, so `eigmax`/`eigmin`
 # build unevaluated symbolic terms (like `tr`) rather than computing numerically;
@@ -335,7 +345,18 @@ end
 # reaches a numeric factorization and errors. `logdet` rather than `log(det(x))`
 # because the two differ for a negative determinant, and callers that analyse the
 # expression need the atom preserved.
-@register_symbolic LinearAlgebra.logdet(x::AbstractMatrix)
+@wrapped function LinearAlgebra.logdet(x::AbstractMatrix)
+    return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
+        T = symtype(x)
+        retT = (T <: AbstractArray && eltype(T) <: Real) ? Real : Number
+        Term{VartypeT}(LinearAlgebra.logdet, SArgsT((Const{VartypeT}(x),)); type = retT, shape = SymbolicUtils.ShapeVecT())
+    else
+        LinearAlgebra.logdet(x)
+    end
+end
+SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.logdet), T::Type) =
+    (T <: AbstractArray && eltype(T) <: Real) ? Real : Number
+SymbolicUtils.promote_shape(::typeof(LinearAlgebra.logdet), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 
 # The default (p = 2) operator norm is the largest singular value, which has no closed
 # form; without this it reaches `svdvals!` and errors on a symbolic matrix.

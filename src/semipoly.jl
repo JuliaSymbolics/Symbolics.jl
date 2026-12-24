@@ -157,7 +157,7 @@ function semipolynomial_form(exprs::AbstractArray, vars, degree::Real; consts = 
         @warn "Degree for semi-polynomial form should be ≥ 0"
         return fill(SemipolyDictT(), size(exprs)), exprs
     end
-    if any(iswrapped, vars)
+    if any(is_symbolic_wrapped, vars)
         vars = map(unwrap, vars)
     end
     if !(vars isa AbstractSet)
@@ -185,6 +185,13 @@ Returns a tuple of two elements:
 """
 polynomial_coeffs(expr, vars) = semipolynomial_form(expr, vars, Inf)
 
+function _wrap_semipoly_coefficients(xs)
+    isempty(xs) && return Num[]
+    ys = wrap.(xs)
+    T = mapreduce(typeof, promote_type, ys)
+    return T.(ys)
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -198,7 +205,7 @@ function semilinear_form(exprs::AbstractArray, vars)
 
     I = Int[]
     J = Int[]
-    V = Num[]
+    V = BasicSymbolic{VartypeT}[]
 
     for (i, d) in enumerate(ds)
         for (k, v) in d
@@ -208,7 +215,7 @@ function semilinear_form(exprs::AbstractArray, vars)
         end
     end
 
-    return sparse(I, J, V, length(exprs), length(vars)), wrap.(nls)
+    return sparse(I, J, _wrap_semipoly_coefficients(V), length(exprs), length(vars)), wrap.(nls)
 end
 
 """
@@ -234,14 +241,14 @@ function semiquadratic_form(exprs, vars)
     m, n = length(exprs), length(vars)
     I1 = Int[]
     J1 = Int[]
-    V1 = Num[]
+    V1 = BasicSymbolic{VartypeT}[]
 
     I2 = Int[]
     J2 = Int[]
-    V2 = Num[]
+    V2 = BasicSymbolic{VartypeT}[]
 
     v2_I = Int[]
-    v2_V = Num[]
+    v2_V = BasicSymbolic{VartypeT}[]
 
     for (i, d) in enumerate(ds)
         for (k, v) in d
@@ -275,10 +282,13 @@ function semiquadratic_form(exprs, vars)
         end
     end
 
+    V1 = _wrap_semipoly_coefficients(V1)
+    V2 = _wrap_semipoly_coefficients(V2)
+    v2_V = _wrap_semipoly_coefficients(v2_V)
 
     #v2 = SparseVector(div(n * (n + 1), 2), v2_I, v2_V) # When it works in the future
     # until then
-    v2 = zeros(Num, div(n * (n + 1), 2))
+    v2 = zeros(eltype(v2_V), div(n * (n + 1), 2))
     v2[v2_I] .= v2_V
 
     return tuple(

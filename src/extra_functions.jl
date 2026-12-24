@@ -7,9 +7,9 @@ for (T1, T2) in Iterators.product([Number, BasicSymbolic{VartypeT}, Num], [Integ
     end
 end
 
-@register_derivative sign(x) 1 COMMON_ZERO
+@register_derivative sign(x) 1 (symtype(x) <: Real ? COMMON_ZERO : nothing)
 @register_derivative signbit(x) 1 COMMON_ZERO
-@register_derivative abs(x) 1 ifelse(signbit(x), -one(x), one(x))
+@register_derivative abs(x) 1 (symtype(x) <: Real ? ifelse(signbit(x), -one(x), one(x)) : nothing)
 @register_derivative min(x, y) 1 ifelse(x < y, one(x), zero(x))
 @register_derivative min(x, y) 2 ifelse(x < y, zero(y), one(y))
 @register_derivative max(x, y) 1 ifelse(x > y, one(x), zero(x))
@@ -104,7 +104,7 @@ for f in (
     )
     @eval begin
         (f::$(typeof(f)))(a::Num, b::AbstractFloat) = invoke(f, Tuple{Num, Real}, a, b)
-        (f::$(typeof(f)))(a::Num, b::Complex) = invoke(f, Tuple{Num, Number}, a, b)
+        (f::$(typeof(f)))(a::Num, b::Complex) = wrap(f(unwrap(a), b))
     end
 end
 for T in (Signed, Rational, Float32, Float64)

@@ -309,7 +309,7 @@ function _shards_to_rgfs(mod::Module, ex)
     return Expr(ex.head, args...)
 end
 
-toexpr(n::Num, st) = toexpr(value(n), st)
+toexpr(n::SymbolicScalar, st) = toexpr(value(n), st)
 
 function fill_array_with_zero!(x::AbstractArray)
     if eltype(x) <: AbstractArray
@@ -631,7 +631,9 @@ function _make_sparse_array(arr, similarto)
     else
         # Empty `nzval` has no eltype to infer; `Int` matches literal constants.
         output_eltype = isempty(arr.nzval) ? Int : nothing
-        newarr = _make_array(arr.nzval, Vector{symtype(eltype(arr))}, output_eltype)
+        E = eltype(arr)
+        vecT = Vector{is_wrapper_type(E) ? wraps_type(E) : symtype(E)}
+        newarr = _make_array(arr.nzval, vecT, output_eltype)
         return Let([Assignment(:__reference, term(copy, nzmap(Returns(true), arr)))], term(set_nzval, :__reference, newarr), true)
     end
 end
