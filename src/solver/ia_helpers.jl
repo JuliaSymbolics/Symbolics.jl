@@ -30,8 +30,10 @@ function n_func_occ(expr, var)
     expr = unwrap(expr)
     !iscall(expr) && return n_occurrences(expr, var)
     args, cur_oper = arguments(expr), operation(expr)
-    counted_ops = [sqrt, cbrt, sin, log, log2, log10, cos, tan,
-        asin, acos, atan, exp, ssqrt, scbrt, slog]
+    counted_ops = [
+        sqrt, cbrt, sin, log, log2, log10, cos, tan,
+        asin, acos, atan, exp, ssqrt, scbrt, slog,
+    ]
     n = 0
 
     if cur_oper === (*) || cur_oper === (+)
@@ -52,17 +54,17 @@ function n_func_occ(expr, var)
             args_arg = arguments(arg)
             oper_arg = operation(arg)
             function is_var_outside(arg)
-                check_poly_inunivar(arg, var) && !outside && n_occurrences(arg, var) != 0
+                return check_poly_inunivar(arg, var) && !outside && n_occurrences(arg, var) != 0
             end
             case_1_pow = oper_arg === (^) && n_occurrences(args_arg[2], var) == 0 &&
-                         n_occurrences(args_arg[1], var) != 0 &&
-                         check_poly_inunivar(args_arg[1], var) &&
-                         n_occurrences(arg, var) != 0 && !(value(args_arg[2]) isa Number)
+                n_occurrences(args_arg[1], var) != 0 &&
+                check_poly_inunivar(args_arg[1], var) &&
+                n_occurrences(arg, var) != 0 && !(value(args_arg[2]) isa Number)
             case_2_pow = oper_arg === (^) && n_occurrences(args_arg[2], var) != 0 &&
-                         n_occurrences(args_arg[1], var) == 0
+                n_occurrences(args_arg[1], var) == 0
             case_3_pow = oper_arg === (^) && n_occurrences(args_arg[2], var) == 0 &&
-                         n_occurrences(args_arg[1], var) != 0 &&
-                         !check_poly_inunivar(args_arg[1], var)
+                n_occurrences(args_arg[1], var) != 0 &&
+                !check_poly_inunivar(args_arg[1], var)
 
             # any transcedental operation and the case:  (weird_transcedental_f(x))^(something)
             if any(isequal(oper, op) for op in counted_ops) || case_3_pow
@@ -142,7 +144,7 @@ function find_logandexpon(arg, var, oper, poly_index)
 
     for a in args_arg
         if n_occurrences(a, var) != 0 && iscall(a) && operation(a) == (oper) &&
-           check_poly_inunivar(arguments(a)[poly_index], var)
+                check_poly_inunivar(arguments(a)[poly_index], var)
             oper_term = a
         elseif n_occurrences(a, var) == 0
             constant_term = a
@@ -171,13 +173,13 @@ function ia_conditions!(args...; kwargs...) end
 
 for fn in [log, log2, log10, NaNMath.log, NaNMath.log2, NaNMath.log10, slog]
     @eval function ia_conditions!(::typeof($fn), lhs, rhs, conditions)
-        push!(conditions, (lhs, >))
+        return push!(conditions, (lhs, >))
     end
 end
 
 for fn in [log1p, NaNMath.log1p]
     @eval function ia_conditions!(::typeof($fn), lhs, rhs, conditions)
-        push!(conditions, (lhs - 1, >))
+        return push!(conditions, (lhs - 1, >))
     end
 end
 
@@ -186,6 +188,7 @@ for fn in [sqrt, NaNMath.sqrt, ssqrt]
         for r in rhs
             push!(conditions, (r, >=))
         end
+        return
     end
 end
 
@@ -200,9 +203,9 @@ See also: [`fundamental_period`](@ref)
 is_periodic(f) = false
 
 for fn in [
-    sin, cos, tan, csc, sec, cot, NaNMath.sin, NaNMath.cos, NaNMath.tan, sind, cosd, tand,
-    cscd, secd, cotd, cospi
-]
+        sin, cos, tan, csc, sec, cot, NaNMath.sin, NaNMath.cos, NaNMath.tan, sind, cosd, tand,
+        cscd, secd, cotd, cospi,
+    ]
     @eval is_periodic(::typeof($fn)) = true
 end
 

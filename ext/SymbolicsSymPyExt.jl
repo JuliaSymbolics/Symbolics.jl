@@ -63,7 +63,7 @@ function Symbolics.sympy_to_symbolics(sympy_expr, vars)
     # Convert Python/SymPy notation to Julia notation
     expr_str = string(sympy_expr)
     expr_str = replace(expr_str, "**" => "^")  # Convert exponentiation
-    Symbolics.parse_expr_to_symbolic(Meta.parse(expr_str), dict)
+    return Symbolics.parse_expr_to_symbolic(Meta.parse(expr_str), dict)
 end
 
 function Symbolics.sympy_linear_solve(A, b)
@@ -74,20 +74,22 @@ function Symbolics.sympy_linear_solve(A, b)
     sol_sympy = A_mat \ b_vec
     all_expressions = vcat(vec(A), b)
     vars = Symbolics.get_variables(all_expressions)
-    [sympy_to_symbolics(s, vars) for s in sol_sympy]
+    return [sympy_to_symbolics(s, vars) for s in sol_sympy]
 end
 
 function Symbolics.sympy_algebraic_solve(expr, var)
     expr_sympy = expr isa AbstractVector ? map(symbolics_to_sympy, expr) :
-                 symbolics_to_sympy(expr)
+        symbolics_to_sympy(expr)
     var_sympy = var isa AbstractVector ? map(symbolics_to_sympy, var) :
-                symbolics_to_sympy(var)
+        symbolics_to_sympy(var)
     sol_sympy = SymPy.solve(expr_sympy, var_sympy, dict = true)
     vars = var isa AbstractVector ? var : [var]
     if expr isa AbstractVector
         varmap = Dict(string(Symbol(v)) => v for v in vars)
-        return [Dict(varmap[string(k)] => sympy_to_symbolics(v, vars) for (k, v) in s)
-                for s in sol_sympy]
+        return [
+            Dict(varmap[string(k)] => sympy_to_symbolics(v, vars) for (k, v) in s)
+                for s in sol_sympy
+        ]
     else
         return [sympy_to_symbolics(s[var_sympy], vars) for s in sol_sympy]
     end
@@ -97,7 +99,7 @@ function Symbolics.sympy_integrate(expr, var)
     expr_sympy = symbolics_to_sympy(expr)
     var_sympy = symbolics_to_sympy(var)
     result_sympy = SymPy.integrate(expr_sympy, var_sympy)
-    sympy_to_symbolics(result_sympy, Symbolics.get_variables(expr))
+    return sympy_to_symbolics(result_sympy, Symbolics.get_variables(expr))
 end
 
 function Symbolics.sympy_limit(expr, var, val)
@@ -105,13 +107,13 @@ function Symbolics.sympy_limit(expr, var, val)
     var_sympy = symbolics_to_sympy(var)
     val_sympy = symbolics_to_sympy(val)
     result_sympy = SymPy.limit(expr_sympy, var_sympy => val_sympy)
-    sympy_to_symbolics(result_sympy, Symbolics.get_variables(expr))
+    return sympy_to_symbolics(result_sympy, Symbolics.get_variables(expr))
 end
 
 function Symbolics.sympy_simplify(expr)
     expr_sympy = symbolics_to_sympy(expr)
     result_sympy = SymPy.simplify(expr_sympy)
-    sympy_to_symbolics(result_sympy, Symbolics.get_variables(expr))
+    return sympy_to_symbolics(result_sympy, Symbolics.get_variables(expr))
 end
 
 function Symbolics.sympy_ode_solve(expr, func, var)
@@ -131,7 +133,7 @@ function Symbolics.sympy_ode_solve(expr, func, var)
     push!(parsing_vars, value(var))
     push!(parsing_vars, operation(func_val))
     unwrapped_vars = unique(parsing_vars)
-    sympy_to_symbolics(sol_expr, unwrapped_vars)
+    return sympy_to_symbolics(sol_expr, unwrapped_vars)
 end
 
 end

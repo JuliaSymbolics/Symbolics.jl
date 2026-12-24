@@ -14,7 +14,7 @@ const RecordLiteralArg = Union{
     # An array of symbolics is a symbolic argument too, the same way `@register_symbolic`
     # treats one. Without this a field written as `[1.0, q]` is taken for a concrete
     # vector and the struct's own constructor tries to convert `q` to the field's type.
-    AbstractArray{<:Union{Num, SymbolicT, SymStruct}}
+    AbstractArray{<:Union{Num, SymbolicT, SymStruct}},
 }
 
 """
@@ -57,7 +57,7 @@ Return `true` if `x` is a symbolic struct literal (see [`RecordLiteral`](@ref)).
 is_record_literal(x) = false
 is_record_literal(x::SymStruct) = is_record_literal(unwrap(x))
 function is_record_literal(x::SymbolicT)
-    @match x begin
+    return @match x begin
         BSImpl.Term(; f) => f isa RecordLiteral
         _ => false
     end
@@ -109,9 +109,14 @@ the type the field will eventually hold.
 function record_literal_term(::Type{T}, args; check::Bool = true) where {T}
     nf = fieldcount(T)
     if length(args) != nf
-        throw(ArgumentError(LazyString(
-            "Cannot build a symbolic literal of `", T, "`: it has ", nf,
-            " fields but ", length(args), " arguments were given.")))
+        throw(
+            ArgumentError(
+                LazyString(
+                    "Cannot build a symbolic literal of `", T, "`: it has ", nf,
+                    " fields but ", length(args), " arguments were given."
+                )
+            )
+        )
     end
     cargs = ArgsT{VartypeT}()
     sizehint!(cargs, nf)
@@ -124,7 +129,8 @@ function record_literal_term(::Type{T}, args; check::Bool = true) where {T}
         push!(cargs, BSImpl.Const{VartypeT}(ua))
     end
     return BSImpl.Term{VartypeT}(
-        RecordLiteral{T}(), cargs; type = T, shape = SU.ShapeVecT())
+        RecordLiteral{T}(), cargs; type = T, shape = SU.ShapeVecT()
+    )
 end
 
 function _type_without(@nospecialize(a), @nospecialize(b))
@@ -177,16 +183,26 @@ function check_record_field_symtype(::Type{T}, i::Int, aT) where {T}
         # symtype lives on each element, not on the container - so there is nothing to
         # check against the field. Containers of ordinary values still are checked.
         ae <: Union{Num, SymbolicT, SymStruct} && return nothing
-        ae <: fe || fe <: ae || throw(ArgumentError(LazyString(
-            "Cannot build a symbolic literal of `", T, "`: field `", fieldname(T, i),
-            "` holds `", fe, "`, which is unrelated to the `", ae,
-            "` held by the argument given for it.")))
+        ae <: fe || fe <: ae || throw(
+            ArgumentError(
+                LazyString(
+                    "Cannot build a symbolic literal of `", T, "`: field `", fieldname(T, i),
+                    "` holds `", fe, "`, which is unrelated to the `", ae,
+                    "` held by the argument given for it."
+                )
+            )
+        )
         return nothing
     end
-    aT <: fT || fT <: aT || throw(ArgumentError(LazyString(
-        "Cannot build a symbolic literal of `", T, "`: field `", fieldname(T, i),
-        "` has type `", fT, "`, which is unrelated to the symtype `", aT,
-        "` of the argument given for it.")))
+    aT <: fT || fT <: aT || throw(
+        ArgumentError(
+            LazyString(
+                "Cannot build a symbolic literal of `", T, "`: field `", fieldname(T, i),
+                "` has type `", fT, "`, which is unrelated to the symtype `", aT,
+                "` of the argument given for it."
+            )
+        )
+    )
     return nothing
 end
 
@@ -197,7 +213,7 @@ function SymbolicUtils.show_call(io::IO, @nospecialize(f::RecordLiteral), x::Sym
     @match x begin
         BSImpl.Term(; args) => join(io, args, ", ")
     end
-    print(io, ")")
+    return print(io, ")")
 end
 
 function SymbolicUtils.Code.function_to_expr(

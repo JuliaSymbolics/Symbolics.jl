@@ -6,11 +6,11 @@ using SymbolicUtils.Code: toexpr, LiteralExpr
 import ..limit2
 
 _repr(x) = replace(repr(toexpr(LiteralExpr(x)) |> Base.remove_linenums!), "Main." => "")
-function test_funcs(name, f, args...; broken=false)
+function test_funcs(name, f, args...; broken = false)
     outplace, inplace = build_function(f, args...; checkbounds = true)
-    if broken
-        @test_broken open(x->read(x, String), "build_function_tests/$name-outplace.jl") == _repr(outplace)
-        @test_broken open(x->read(x, String), "build_function_tests/$name-inplace.jl") == _repr(outplace)
+    return if broken
+        @test_broken open(x -> read(x, String), "build_function_tests/$name-outplace.jl") == _repr(outplace)
+        @test_broken open(x -> read(x, String), "build_function_tests/$name-inplace.jl") == _repr(outplace)
     else
         @test_reference "build_function_tests/$name-outplace.jl" _repr(outplace)
         @test_reference "build_function_tests/$name-inplace.jl" _repr(inplace)
@@ -25,7 +25,7 @@ end
     test_funcs("transpose", @arrayop((i, j), x[j, i]), x)
 
     # Simple test with ArrayOp and Term
-    test_funcs("transpose-term", @arrayop((i, j), x[j, i], term=x'), x)
+    test_funcs("transpose-term", @arrayop((i, j), x[j, i], term = x'), x)
 
     # Partial view set to an arrayop
     # @makearray y[1:6, 1:6] begin
@@ -60,7 +60,7 @@ end
 
     @variables u[1:5, 1:5]
     n = 5
-    y = @arrayop (i, j) u[limit2(i-1, n), limit2(j+1,n)] i in 1:n j in 1:n
+    y = @arrayop (i, j) u[limit2(i - 1, n), limit2(j + 1, n)] i in 1:n j in 1:n
     test_funcs("manual-limits", y, u)
 
     z = @arrayop (i, j) y[j, i]
