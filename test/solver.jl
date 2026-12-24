@@ -934,6 +934,53 @@ end
             @test sort(imags) ≈ expected
         end
     end
+
+    @testset "canonical float matching ignores ambient BigFloat precision" begin
+        @variables x
+        v_f32 = Float64(Float32(sqrt(0.5)))
+        v_near = 0.7071067811921239
+        for prec in (24, 32, 256)
+            setprecision(BigFloat, prec) do
+                check_exact_periodic_solve(sin, asin, sqrt(0.5), pi / 4, 2pi, x)
+                check_exact_periodic_solve(cos, acos, sqrt(0.5), pi / 4, 2pi, x)
+                check_preserved_inverse(sin, asin, v_f32, 2pi, x)
+                check_preserved_inverse(cos, acos, v_near, 2pi, x)
+            end
+        end
+        x512 = setprecision(() -> sqrt(BigFloat(0.5)), BigFloat, 512)
+        perturbed = setprecision(() -> x512 + BigFloat("1e-100"), BigFloat, 512)
+        setprecision(BigFloat, 256) do
+            exact_term = Symbolics.term(asin, x512; type = Real)
+            @test isapprox(Symbolics.symbolic_to_float(Symbolics.convert_consts(exact_term)), pi / 4; atol = 4eps(float(pi)))
+            @test has_no_float_literals(Symbolics.postprocess_root(exact_term))
+
+            # `eq.lhs - eq.rhs` evaluates `-perturbed` at ambient precision, so test the
+            # matcher directly on the unrounded 512-bit value.
+            pert_term = Symbolics.term(asin, perturbed; type = Real)
+            @test isequal(Symbolics.convert_consts(pert_term), pert_term)
+            @test isequal(inverse_arguments(Symbolics.postprocess_root(pert_term), asin), Any[perturbed])
+        end
+    end
+
+    @testset "postprocess_root keeps nonzero imaginary parts" begin
+        for z in (complex(1.0, eps(Float64)), ComplexF64(-sqrt(0.5), 1.0e-18))
+            res = Symbolics.postprocess_root(Symbolics.term(acos, z; type = Complex{Real}))
+            @test isequal(inverse_arguments(res, acos), Any[z])
+            got = Symbolics.symbolic_to_float(res)
+            ref = acos(z)
+            @test isapprox(real(got), real(ref); rtol = 1.0e-12, atol = 0.0)
+            @test isapprox(imag(got), imag(ref); rtol = 1.0e-12, atol = 0.0)
+        end
+        res_real = Symbolics.postprocess_root(Symbolics.term(asin, complex(0.5, 0.0); type = Complex{Real}))
+        @test has_no_float_literals(res_real)
+        @test isempty(inverse_arguments(res_real, asin))
+        @test isapprox(Symbolics.symbolic_to_float(res_real), pi / 6; atol = 4eps(float(pi)))
+    end
+
+    @testset "convert_consts handles typemin rational without overflow" begin
+        expr = Symbolics.term(atan, typemin(Int) // 1)
+        @test isequal(Symbolics.convert_consts(expr), expr)
+    end
 end
 
 @testset "Parameterized algebraic inverses remain differentiable" begin

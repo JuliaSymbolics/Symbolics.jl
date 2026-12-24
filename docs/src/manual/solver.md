@@ -117,8 +117,9 @@ returned; the other branch, here `-π/3 + 2πk`, is not.
 
 An exact angle is used only if the right-hand side is exactly a canonical value
 (such as `1//2` or `Symbolics.term(sqrt, 3)/2`), or is a floating-point number
-equal to that value rounded to its type (within one ulp for irrational values,
-such as `sqrt(2)/2`). Other right-hand sides, including nearby ones such as
+equal to that value rounded to its own precision (within one ulp for
+irrational values, such as `sqrt(2)/2`), independent of ambient `BigFloat`
+precision. Other right-hand sides, including nearby ones such as
 `0.5 + 1e-9`, keep the inverse unevaluated: `cos(x) ~ 1//3` returns
 `acos(1//3) + var"##N"*(2*π)`.
 

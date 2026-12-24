@@ -198,7 +198,10 @@ end
 # `v * abs(v)` as an exact rational, or `nothing` if `v` is not provably of that form.
 function exact_signed_square(v)
     v = value(v)
-    v isa Union{Integer, Rational} && return Rational{BigInt}(v) * abs(v)
+    if v isa Union{Integer, Rational}
+        b = Rational{BigInt}(v)
+        return b * abs(b)
+    end
     iscall(v) || return nothing
     op, args = operation(v), arguments(v)
     if op === sqrt || op === ssqrt
@@ -217,20 +220,46 @@ function exact_signed_square(v)
     return nothing
 end
 
+# Exact rational value of a finite float, independent of ambient `BigFloat` precision.
+exact_float_rational(x::BigFloat) = setprecision(() -> Rational{BigInt}(x), BigFloat, precision(x))
+exact_float_rational(x::AbstractFloat) = Rational{BigInt}(x)
+
 # A float matches a representable canonical input exactly, and an irrational one to within
-# one ulp of its correctly rounded value, covering e.g. `1 / sqrt(3)` computed in floats.
+# one ulp of its correctly rounded value in the input's own precision.
 function canonical_angle(table, v::AbstractFloat)
+    isfinite(v) || return nothing
+    av = abs(v)
+    r = exact_float_rational(av)
+    r2 = r^2
+    p = prevfloat(av)
+    n = nextfloat(av)
+    pp = prevfloat(p)
+    nn = nextfloat(n)
+    bounds = if isfinite(pp) && isfinite(p) && isfinite(n) && isfinite(nn) && pp >= 0
+        lo = (exact_float_rational(pp) + exact_float_rational(p)) // 2
+        hi = (exact_float_rational(n) + exact_float_rational(nn)) // 2
+        (lo^2, hi^2)
+    else
+        nothing
+    end
     for (key, angle) in table
-        c = oftype(v, sign(key) * sqrt(big(abs(key))))
-        representable = Rational{BigInt}(c)^2 == abs(key)
-        (v == c || (!representable && prevfloat(c) <= v <= nextfloat(c))) && return angle
+        if iszero(key)
+            iszero(v) && return angle
+            continue
+        end
+        (iszero(av) || sign(v) != sign(key)) && continue
+        k = abs(key)
+        r2 == k && return angle
+        kn, kd = numerator(k), denominator(k)
+        (isqrt(kn)^2 == kn && isqrt(kd)^2 == kd) && continue
+        bounds !== nothing && bounds[1] < k < bounds[2] && return angle
     end
     return nothing
 end
 
-# A real root obtained as a root of unity times a magnitude has a rounding-level `imag`.
+# Only treat a complex float as real when its imaginary part is exactly zero.
 function canonical_angle(table, v::Complex{<:AbstractFloat})
-    abs(imag(v)) <= eps(abs(real(v))) || return nothing
+    iszero(imag(v)) || return nothing
     return canonical_angle(table, real(v))
 end
 

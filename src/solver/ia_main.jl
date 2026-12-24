@@ -112,10 +112,16 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
 
                 if complex_roots
                     for i in eachindex(rhs)
+                        r = ^(rhs[i], (1 // power))
                         for k in 0:(a2 - 1)
-                            r = ^(rhs[i], (1 // power))
-                            c = *(2 * (k), pi) * im / power
-                            root = r * Base.MathConstants.e^c
+                            root = if k == 0
+                                r
+                            elseif iseven(power) && k == power ÷ 2
+                                -r
+                            else
+                                c = *(2 * (k), pi) * im / power
+                                r * Base.MathConstants.e^c
+                            end
                             push!(new_roots, root)
                         end
                     end
