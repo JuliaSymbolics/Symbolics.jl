@@ -1,3 +1,5 @@
+_normalize_symtype(T) = (T <: Complex && T isa UnionAll) ? Complex{Base.real(T)} : T
+
 """
     @register_symbolic(expr, define_promotion = true, Ts = [Real])
 
@@ -26,8 +28,6 @@ symbolic overloads to generate. Each tuple must match the positional argument
 count and include a symbolic type. Omitting `signatures`, or using an empty
 list, generates the default combinations.
 """
-_normalize_symtype(T) = T === Complex ? Complex{Real} : T
-
 macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block = :(begin end))
     if Meta.isexpr(define_promotion, :block)
         block, define_promotion = define_promotion, true
@@ -186,10 +186,11 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
                 $assigns
                 $shape_expr
                 eltype = $eltype ∘ $symtype
+                etype = $_normalize_symtype($eltype_expr)
                 type = if nd == -1
-                    $container_type{$eltype_expr}
+                    $container_type{etype}
                 else
-                    $container_type{$eltype_expr, nd}
+                    $container_type{etype, nd}
                 end
                 $Term{$VartypeT}($f, $(SymbolicUtils.ArgsT){$VartypeT}(args); type, shape = sh)
             else
@@ -227,7 +228,7 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
             f = $fn_arg_name
             container_type = $container_type
             nd = $promote_nd
-            etype = $eltype_expr
+            etype = $_normalize_symtype($eltype_expr)
             if nd == -1
                 return container_type{etype}
             else

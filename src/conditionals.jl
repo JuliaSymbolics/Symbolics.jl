@@ -13,6 +13,10 @@ for op in (:ifelse_eager, :ifelse_branching)
         $op(c::Num, x::CNum, y::CNum) = CNum($op(unwrap(c), unwrap(x), unwrap(y)))
         $op(c::Num, x::CNum, y::Num) = CNum($op(unwrap(c), unwrap(x), unwrap(y)))
         $op(c::Num, x::Num, y::CNum) = CNum($op(unwrap(c), unwrap(x), unwrap(y)))
+        $op(c::Num, x::CNum, y::Complex{Num}) = $op(c, x, CNum(y))
+        $op(c::Num, x::Complex{Num}, y::CNum) = $op(c, CNum(x), y)
+        $op(c::Num, x::Complex{Num}, y::Complex{Num}) =
+            Complex{Num}($op(c, real(x), real(y)), $op(c, imag(x), imag(y)))
 
         $op(c::Num, x::Arr{T, N}, y) where {T, N} = wrap($op(unwrap(c), unwrap(x), unwrap(y)))
         $op(c::Num, x, y::Arr{T, N}) where {T, N} = wrap($op(unwrap(c), unwrap(x), unwrap(y)))

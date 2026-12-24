@@ -210,6 +210,7 @@ z2 = c + d * im
 complex_equal(x, y) = iszero(simplify_fractions(expand(x - y)))
 @test complex_equal(a / im, -a * im)
 @test complex_equal(z1 * 2, Complex(2a, 2b))
+@test complex_equal(2z1, Complex(2a, 2b))
 @test isequal(simplify_fractions(z1 / z1), 1)
 @test complex_equal(z1 / z2, Complex((a * c + b * d) / (c^2 + d^2), (b * c - a * d) / (c^2 + d^2)))
 @test complex_equal(1 / z2, Complex(c / (c^2 + d^2), -d / (c^2 + d^2)))

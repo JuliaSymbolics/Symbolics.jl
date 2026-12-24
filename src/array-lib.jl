@@ -220,7 +220,7 @@ for T in (LinearAlgebra.Adjoint, LinearAlgebra.Transpose)
 end
 
 Base.exp(m::Matrix{Num}) = Arr{Num, 2}(exp(SConst(m)))
-Base.exp(m::Matrix{Complex{Num}}) = Arr{Complex{Num}, 2}(exp(SConst(m)))
+Base.exp(m::Matrix{Complex{Num}}) = wrap(exp(SConst(m)))
 
 function Base.transpose(x::Arr{T, N}) where {T, N}
     return Arr{T, 2}(Base.transpose(unwrap(x)))
@@ -291,6 +291,9 @@ end
 function LinearAlgebra.dot(x::Arr{T}, y::Arr{T}) where {T}
     return T(LinearAlgebra.dot(unwrap(x), unwrap(y)))
 end
+function LinearAlgebra.dot(x::Arr{T}, y::Arr{S}) where {T, S}
+    return promote_type(T, S)(LinearAlgebra.dot(unwrap(x), unwrap(y)))
+end
 
 #################### REGISTRATION ################
 
@@ -325,9 +328,10 @@ end
 
 @wrapped function LinearAlgebra.tr(x::AbstractMatrix)
     return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
-        T = symtype(x)
+        cx = Const{VartypeT}(x)
+        T = symtype(cx)
         retT = T <: AbstractArray ? eltype(T) : Number
-        Term{VartypeT}(LinearAlgebra.tr, SArgsT((Const{VartypeT}(x),)); type = retT, shape = SymbolicUtils.ShapeVecT())
+        Term{VartypeT}(LinearAlgebra.tr, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
     else
         LinearAlgebra.tr(x)
     end
@@ -347,9 +351,10 @@ SymbolicUtils.promote_shape(::typeof(LinearAlgebra.tr), @nospecialize(sh::Symbol
 # expression need the atom preserved.
 @wrapped function LinearAlgebra.logdet(x::AbstractMatrix)
     return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
-        T = symtype(x)
+        cx = Const{VartypeT}(x)
+        T = symtype(cx)
         retT = (T <: AbstractArray && eltype(T) <: Real) ? Real : Number
-        Term{VartypeT}(LinearAlgebra.logdet, SArgsT((Const{VartypeT}(x),)); type = retT, shape = SymbolicUtils.ShapeVecT())
+        Term{VartypeT}(LinearAlgebra.logdet, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
     else
         LinearAlgebra.logdet(x)
     end

@@ -72,7 +72,7 @@ const SN = CNum
         fout, fout! = build_function(arr, z; expression = Val(false))
         @test fout(0.2 + 0.7im) ≈ [0.2 + 0.7im, exp(im * (0.2 + 0.7im)), 1 + im * (0.2 + 0.7im)]
 
-        @test expand((x + im)^2) isa SN
+        @test isequal(expand((x + im)^2), x^2 + 2im * x - 1)
 
         D = Differential(x)
         de = expand_derivatives(D(1 + exp(im * x)))
@@ -87,7 +87,7 @@ const SN = CNum
 
     @testset "#341 expansion and #1116 degree" begin
         @variables z::Complex x::Real
-        @test expand((z + 1)^3) isa SN
+        @test isequal(expand((z + 1)^3), z^3 + 3z^2 + 3z + 1)
         @test Symbolics.degree(im + x, x) == 1
     end
 

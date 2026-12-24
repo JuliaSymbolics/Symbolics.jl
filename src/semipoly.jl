@@ -201,7 +201,7 @@ Returns a tuple of a sparse matrix `A`, and a residual vector `c` such that,
 function semilinear_form(exprs::AbstractArray, vars)
     ds, nls = semipolynomial_form(exprs, vars, 1; consts = false)
 
-    idxmap = Dict(v => i for (i, v) in enumerate(vars))
+    idxmap = Dict(unwrap(v) => i for (i, v) in enumerate(vars))
 
     I = Int[]
     J = Int[]
@@ -215,7 +215,7 @@ function semilinear_form(exprs::AbstractArray, vars)
         end
     end
 
-    return sparse(I, J, _wrap_semipoly_coefficients(V), length(exprs), length(vars)), wrap.(nls)
+    return sparse(I, J, _wrap_semipoly_coefficients(V), length(exprs), length(vars)), _wrap_semipoly_coefficients(nls)
 end
 
 """
@@ -236,7 +236,7 @@ The result is arranged such that, `A * vars + B * v2 + c` is the same as `exprs`
 function semiquadratic_form(exprs, vars)
     ds, nls = semipolynomial_form(exprs, vars, 2; consts = false)
 
-    idxmap = Dict(v => i for (i, v) in enumerate(vars))
+    idxmap = Dict(unwrap(v) => i for (i, v) in enumerate(vars))
 
     m, n = length(exprs), length(vars)
     I1 = Int[]
@@ -295,7 +295,7 @@ function semiquadratic_form(exprs, vars)
         sparse(I1, J1, V1, m, n),
         sparse(I2, J2, V2, m, div(n * (n + 1), 2)),
         v2,
-        wrap.(nls)
+        _wrap_semipoly_coefficients(nls)
     )
 end
 

@@ -1,5 +1,11 @@
 include("cnum.jl")
 
+"""
+    SymbolicScalar
+
+Type union `Union{Num, CNum}` covering both built-in atomic symbolic scalar wrappers:
+[`Num`](@ref) (`<: Real`) and [`CNum`](@ref) (`<: Number`).
+"""
 const SymbolicScalar = Union{Num, CNum}
 is_symbolic_wrapped(x) = iswrapped(x) || x isa Complex{Num}
 
@@ -7,12 +13,16 @@ wrapper_types(::Type{Number}) = (Num, CNum, Complex{Num})
 wrapper_types(::Type{<:Complex}) = (CNum, Complex{Num})
 _is_symbolic_arg_type(::Type{Complex{Num}}) = true
 
-Base.promote_rule(::Type{Complex{T}}, ::Type{Num}) where {T <: Real} = CNum
-Base.promote_rule(::Type{Num}, ::Type{Complex{T}}) where {T <: Real} = CNum
+const ConcreteReal = Union{AbstractFloat, Integer, Rational, AbstractIrrational}
+
+Base.promote_rule(::Type{Complex{T}}, ::Type{Num}) where {T <: ConcreteReal} = CNum
+Base.promote_rule(::Type{Num}, ::Type{Complex{T}}) where {T <: ConcreteReal} = CNum
 Base.promote_rule(::Type{Complex{Num}}, ::Type{CNum}) = CNum
 Base.promote_rule(::Type{CNum}, ::Type{Complex{Num}}) = CNum
 
-for C in (Complex, Complex{Bool})
+# Concrete Julia Complex values combined with `Num` widen to atomic `CNum`.
+# `Complex{Num}` mixed with `Num` stays Cartesian `Complex{Num}` via `promote_rule`.
+for C in (Complex{<:ConcreteReal}, Complex{Bool})
     @eval begin
         Base.:+(x::Num, z::$C) = CNum(unwrap(x) + z)
         Base.:+(z::$C, x::Num) = CNum(z + unwrap(x))
@@ -22,15 +32,15 @@ for C in (Complex, Complex{Bool})
         Base.:*(z::$C, x::Num) = CNum(z * unwrap(x))
         Base.:/(x::Num, z::$C) = CNum(unwrap(x) / z)
         Base.:/(z::$C, x::Num) = CNum(z / unwrap(x))
+        Base.:^(x::Num, z::$C) = CNum(unwrap(x)^z)
+        Base.:^(z::$C, x::Num) = CNum(z^unwrap(x))
     end
 end
 
-const ConcreteReal = Union{AbstractFloat, Integer, Rational, AbstractIrrational}
-Base.:^(a::Complex{T}, b::Num) where {T <: ConcreteReal} = CNum(term(^, a, unwrap(b)))
-Base.:^(a::Num, b::Complex) = CNum(unwrap(a)^unwrap(b))
-Base.:^(a::Num, b::Complex{Bool}) = CNum(unwrap(a)^unwrap(b))
+Base.:/(x::Num, z::Complex{Num}) = Complex{Num}(term(/, unwrap(x), unwrap(z); type = Complex{Real}))
+Base.:^(x::Num, z::Complex{Num}) = Complex{Num}(term(^, unwrap(x), unwrap(z); type = Complex{Real}))
 
-for f in (:+, :-, :*, :/, :^)
+for f in (:+, :-, :*, :/, :\, :^)
     @eval begin
         Base.$f(a::CNum, b::Complex{Num}) = $f(a, CNum(b))
         Base.$f(a::Complex{Num}, b::CNum) = $f(CNum(a), b)
@@ -97,19 +107,16 @@ end
 # Route them through `_cartesian_call` so generated code invokes Base's complex methods.
 function _cartesian_call(f::F, z::Complex{Num}, args...)::Complex{Num} where {F}
     raw = unwrap(z)
-    if SymbolicUtils.isconst(raw) && all(SymbolicUtils.isconst, args)
+    if SymbolicUtils.isconst(raw) && all(a -> !(a isa BasicSymbolic) || SymbolicUtils.isconst(a), args)
         result = f(unwrap_const(raw), map(unwrap_const, args)...)
         return Complex{Num}(result)
     end
     return Complex{Num}(term(f, raw, args...; type = Complex{Real}))
 end
 
-Base.exp(z::Complex{Num}) = _cartesian_call(exp, z)
-Base.sin(z::Complex{Num}) = _cartesian_call(sin, z)
-Base.cos(z::Complex{Num}) = _cartesian_call(cos, z)
-Base.log(z::Complex{Num}) = _cartesian_call(log, z)
-Base.sqrt(z::Complex{Num}) = _cartesian_call(sqrt, z)
-Base.inv(z::Complex{Num}) = _cartesian_call(inv, z)
+for f in (:exp, :sin, :cos, :tan, :sinh, :cosh, :tanh, :asin, :acos, :atan, :asinh, :acosh, :atanh, :log, :sqrt, :inv)
+    @eval Base.$f(z::Complex{Num}) = _cartesian_call($f, z)
+end
 Base.:/(x::Complex{Num}, y::Complex{Num}) = _cartesian_call(/, x, unwrap(y))
 Base.:^(z::Complex{Num}, p::AbstractFloat) = _cartesian_call(^, z, unwrap(p))
 Base.:^(z::Complex{Num}, p::Rational) = _cartesian_call(^, z, unwrap(p))

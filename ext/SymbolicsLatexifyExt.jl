@@ -272,11 +272,11 @@ end
     end
 end
 
-Base.show(io::IO, ::MIME"text/latex", x::Symbolics.SymbolicScalar) = print(io, "\$\$ " * latexify(x) * " \$\$")
+Base.show(io::IO, ::MIME"text/latex", x::Union{Symbolics.SymbolicScalar, Complex{Num}}) = print(io, "\$\$ " * latexify(x) * " \$\$")
 Base.show(io::IO, ::MIME"text/latex", x::SymbolicUtils.BasicSymbolic) = print(io, "\$\$ " * latexify(x) * " \$\$")
 Base.show(io::IO, ::MIME"text/latex", x::Equation) = print(io, "\$\$ " * latexify(x) * " \$\$")
 Base.show(io::IO, ::MIME"text/latex", x::Vector{Equation}) = print(io, "\$\$ " * latexify(x) * " \$\$")
-Base.show(io::IO, ::MIME"text/latex", x::AbstractArray{<:Symbolics.SymbolicScalar}) = print(io, "\$\$ " * latexify(x) * " \$\$")
+Base.show(io::IO, ::MIME"text/latex", x::AbstractArray{<:Union{Symbolics.SymbolicScalar, Complex{Num}}}) = print(io, "\$\$ " * latexify(x) * " \$\$")
 
 # Iterate a node's metadata, dispatching to the `Symbolics._toexpr_metadata` hook for
 # each context. The per-context hook (and the `Symbolics._toexpr_op` hook used below) is

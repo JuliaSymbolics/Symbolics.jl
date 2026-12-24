@@ -40,7 +40,7 @@ struct Differential <: Operator
     end
     Differential(x::Union{Num, CNum, Arr}, order = 1) = Differential(unwrap(x), order)
     Differential(::CallAndWrap, order = 1) = throw(ArgumentError("Cannot take derivative with respect to a symbolic function."))
-    Differential(::Union{AbstractFloat, Integer}) = error("D(::Number) is not a valid derivative. Derivatives must be taken w.r.t. symbolic variables.")
+    Differential(::Number) = error("D(::Number) is not a valid derivative. Derivatives must be taken w.r.t. symbolic variables.")
 end
 function (D::Differential)(x::BasicSymbolic{VartypeT})
     return @match x begin
@@ -51,7 +51,7 @@ function (D::Differential)(x::BasicSymbolic{VartypeT})
     end
 end
 
-(D::Differential)(::Union{AbstractFloat, Integer}) = Num(COMMON_ZERO)
+(D::Differential)(::Number) = Num(COMMON_ZERO)
 (D::Differential)(x::Num) = Num(D(unwrap(x)))
 (D::Differential)(x::CNum) = CNum(D(unwrap(x)))
 (D::Differential)(x::Arr{T, N}) where {T, N} = Arr{T, N}(D(unwrap(x)))
@@ -108,6 +108,7 @@ function (Dn::NormalDerivative)(x::BasicSymbolic{VartypeT})
     return BSImpl.Term{VartypeT}(Dn, SArgsT((x,)); type = symtype(x), shape = shape(x))
 end
 (Dn::NormalDerivative)(x::Num) = Num(Dn(unwrap(x)))
+(Dn::NormalDerivative)(x::CNum) = CNum(Dn(unwrap(x)))
 (Dn::NormalDerivative)(x::Arr{T, N}) where {T, N} = Arr{T, N}(Dn(unwrap(x)))
 SymbolicUtils.isbinop(::NormalDerivative) = false
 
@@ -783,7 +784,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     end
                     return SymbolicUtils.add_worker(VartypeT, summed_args)
                 end
-                throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
+                if throw_no_derivative
+                    idx = something(findfirst(p -> occursin_info(D.x, p), args), 1)
+                    throw(DerivativeNotDefinedError(arg, idx))
+                end
                 return D(arg)
             elseif f === sign && !(symtype(args[1]) <: Real)
                 throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
@@ -1265,12 +1269,12 @@ julia> Symbolics.jacobian_sparsity(exprs, vars)
 function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
     exprs = collect(exprs)
     vars = collect(vars)
-    if any(iswrapped, exprs)
+    if any(is_symbolic_wrapped, exprs)
         du = map(value, exprs)
     else
         du = exprs
     end
-    if any(iswrapped, vars)
+    if any(is_symbolic_wrapped, vars)
         u = map(value, vars)
     else
         u = vars
@@ -1586,11 +1590,11 @@ end
 # Vector Calculus
 #######################################################################################################################
 
-_check_der_wrt_const(x::Num) = _check_der_wrt_const(unwrap(x))
+_check_der_wrt_const(x::SymbolicScalar) = _check_der_wrt_const(unwrap(x))
 _check_der_wrt_const(x::SymbolicT) = SU.isconst(x) && throw(ArgumentError(lazy"Cannot take derivative w.r.t constant $x"))
 
-# Num validates for us
-_check_der_wrt_number(x::Num) = nothing
+# Num and CNum validate for us
+_check_der_wrt_number(x::SymbolicScalar) = nothing
 function _check_der_wrt_number(x::SymbolicT)
     T = symtype(x)
     T <: Number || throw(ArgumentError(lazy"Cannot take derivative w.r.t non-numeric variable $x with symtype $T"))
@@ -1630,7 +1634,7 @@ fields.
 struct Grad{E}
     vars::SArgsT
 
-    function Grad{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+    function Grad{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{SymbolicScalar, SymbolicT}}
         check || return new{E}(SArgsT(unwrap.(vars)))
         _multivariate_der_op_check(vars)
         return new{E}(SArgsT(unwrap.(vars)))
@@ -1675,6 +1679,7 @@ function (g::Grad{true})(x::SymbolicT)
 end
 (g::Grad{true})(x::Num) = Num.(g(unwrap(x)))
 (g::Grad{true})(x::CNum) = CNum.(g(unwrap(x)))
+(g::Grad)(x::Complex) = g(CNum(x))
 (g::Grad)(x::Number) = g(Num(x))
 function (g::Grad)(x::AbstractArray)
     throw(ArgumentError(lazy"`Grad` only applies to scalars. Got $x. Use `LinearAlgebra.dot($g, $x)` instead"))
@@ -1697,7 +1702,7 @@ interaction with [`expand_derivatives`](@ref).
 struct Divergence{E}
     vars::SArgsT
 
-    function Divergence{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+    function Divergence{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{SymbolicScalar, SymbolicT}}
         check || return new{E}(SArgsT(unwrap.(vars)))
         _multivariate_der_op_check(vars)
         return new{E}(SArgsT(unwrap.(vars)))
@@ -1775,7 +1780,7 @@ function (d::Divergence{E})(g::Grad{E}) where {E}
 end
 (d::Divergence)(g::Grad) = d ∘ g
 
-function LinearAlgebra.dot(g1::Grad{E}, x::Union{Grad, SymbolicT, Num, AbstractArray}) where {E}
+function LinearAlgebra.dot(g1::Grad{E}, x::Union{Grad, SymbolicT, SymbolicScalar, AbstractArray}) where {E}
     return Divergence{E}(g1.vars; check = false)(x)
 end
 
@@ -1787,7 +1792,7 @@ function LinearAlgebra.dot(v::AbstractVector, g::Grad{E}) where {E}
     return Base.Fix1(LinearAlgebra.dot, v) ∘ g
 end
 
-function LinearAlgebra.cross(g::Grad{E}, x::Union{Grad, SymbolicT, Num, AbstractArray}) where {E}
+function LinearAlgebra.cross(g::Grad{E}, x::Union{Grad, SymbolicT, SymbolicScalar, AbstractArray}) where {E}
     if !(2 <= length(g.vars) <= 3)
         throw(DimensionMismatch(lazy"`LinearAlgebra.cross` requires 2 or 3 independent variables. Got $(length(g.vars))."))
     end
@@ -1854,8 +1859,8 @@ function (lap::Laplacian)(x::AbstractArray)
 end
 
 # `Laplacian` is not a `Function`, so it needs its own methods to be applied by `derivative`
-derivative(lap::Laplacian, var::Union{SymbolicT, Num}; kwargs...) = derivative(lap(var), var; kwargs...)
-derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+derivative(lap::Laplacian, var::Union{SymbolicT, SymbolicScalar}; kwargs...) = derivative(lap(var), var; kwargs...)
+derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{SymbolicScalar, SymbolicT}, x))
 
 """
 $(TYPEDSIGNATURES)
@@ -1891,7 +1896,7 @@ struct Curl{E, N}
         return new{E, N}(vars)
     end
 
-    function Curl{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+    function Curl{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{SymbolicScalar, SymbolicT}}
         2 <= length(vars) <= 3 || throw(ArgumentError(lazy"`Curl` is only defined for 2 or 3 independent variables. Got $(length(vars))"))
         if length(vars) == 2
             return Curl{E, 2}((unwrap(vars[1]), unwrap(vars[2])); check)

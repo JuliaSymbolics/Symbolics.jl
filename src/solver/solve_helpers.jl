@@ -97,7 +97,7 @@ function check_expr_validity(expr)
     valid_type = false
     st = symtype(expr)
     if type_expr <: Number || type_expr == Num || st <: Real ||
-            type_expr == Complex{Num} || st <: Complex{Real}
+            type_expr == Complex{Num} || st <: Complex
         valid_type = true
     end
     iscall(unwrap(expr)) && @assert !hasderiv(unwrap(expr)) "Differential equations are not currently supported"
@@ -166,12 +166,14 @@ function bigify(n)
     return n
 end
 
+const _ExactRationalOperand = Union{Integer, Rational, Complex{<:Union{Integer, Rational}}}
+
 function sdiv(x, y)
-    x, y = unwrap(x), unwrap(y)
-    if x isa BasicSymbolic || y isa BasicSymbolic
-        return x / y
+    vx, vy = value(x), value(y)
+    if vx isa _ExactRationalOperand && vy isa _ExactRationalOperand
+        return vx // vy
     end
-    return x // y
+    return unwrap(x) / unwrap(y)
 end
 
 function comp_rational(x, y)

@@ -94,3 +94,4 @@ ys = Symbolics.variables(:y, 1:2)
 
 @test Symbolics.is_solution(C[1] * exp(3t) + C[2] * t * exp(3t) + 2(t^2) * exp(3t), SymbolicLinearODE(x, t, [9, -6], 4exp(3t)))
 @test Symbolics.is_solution(C[1] * exp(-t) + C[2] * t * exp(-t), (Dt^2)(x) + 2(Dt^1)(x) + x ~ 0, x, t)
+@test symbolic_solve_ode((Dt^2)(x) + x ~ 0, x, t) isa Num
