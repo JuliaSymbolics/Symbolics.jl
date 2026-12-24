@@ -14,7 +14,7 @@ function set_where(subt, supert)
     end
 
     Ts = intersect(supert.args[2:end], Ss)
-    Expr(:where, supert, Ts...)
+    return Expr(:where, supert, Ts...)
 end
 
 function _get_type_name(x::Union{Symbol, Expr})
@@ -91,7 +91,7 @@ macro symbolic_wrap(expr)
     T = _get_type_name(sig.args[1])
     supertype = set_where(sig.args[1], sig.args[2])
 
-    quote
+    return quote
         $expr
 
         Symbolics.has_symwrapper(::Type{<:$supertype}) = true
@@ -111,7 +111,7 @@ Wrap the symbolic or non-symbolic value `x` in the appropriate wrapper type.
 """
 function wrap(x)
     T = SymbolicUtils.symtype(x)
-    Symbolics.has_symwrapper(T) ?
+    return Symbolics.has_symwrapper(T) ?
         Symbolics.wrapper_type(T)(x) : x
 end
 
@@ -153,9 +153,11 @@ function parse_args_list(args_list)
 end
 
 function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
-    @assert expr.head == :function || (expr.head == :(=) &&
-                                       expr.args[1] isa Expr &&
-                                       expr.args[1].head == :call)
+    @assert expr.head == :function || (
+        expr.head == :(=) &&
+            expr.args[1] isa Expr &&
+            expr.args[1].head == :call
+    )
 
     def = splitdef(expr)
 
@@ -171,7 +173,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
     else
         self = :nothing # LOL -- in this case the argument named nothing is passed nothing
     end
-    impl_name = Symbol(fname,"_", hash(string(args)*string(kwargs)))
+    impl_name = Symbol(fname, "_", hash(string(args) * string(kwargs)))
 
     function kwargname(kwarg)
         return if kwarg isa Expr && kwarg.head in (:kw, :(...), :(::))
@@ -205,12 +207,12 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
         # However later while emitting methods we omit the one
         # method where all arguments are (1) since those are
         # expected to be defined outside Symbolics
-        if arg isa Expr && arg.head == :(::)
+        return if arg isa Expr && arg.head == :(::)
             T = Base.eval(mod, arg.args[2])
             if has_symwrapper(T)
-                Ts = (T, SymbolicT, wrapper_type(T))
+                Ts = Any[T, SymbolicT, wrapper_type(T)]
             else
-                Ts = (T, SymbolicT)
+                Ts = Any[T, SymbolicT]
             end
             if T <: AbstractArray && wrap_arrays
                 eT = eltype(T)
@@ -223,18 +225,18 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
                     (elT) -> AbstractArray{S} where {S <: elT}
                 end
                 if has_symwrapper(eT)
-                    Ts = (Ts..., _arr_type_fn(SymbolicT), _arr_type_fn(wrapper_type(eT)))
+                    push!(Ts, _arr_type_fn(SymbolicT), _arr_type_fn(wrapper_type(eT)))
                 else
-                    Ts = (Ts..., _arr_type_fn(SymbolicT))
+                    push!(Ts, _arr_type_fn(SymbolicT))
                 end
             end
             Ts
         else
-            (Any,)
+            Any[Any]
         end
     end
 
-    types = map(type_options, args)
+    types = Vector{Any}[type_options(a) for a in args]
 
     impl = :(
         function $impl_name($self, $(names...), $(kwnames...))
@@ -256,75 +258,103 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
         end
         error("Unreachable")
     end
-    # TODO: maybe don't drop first lol
     if args_list isa Union{Expr, Symbol}
         args_list = Base.eval(mod, args_list)
     end
     args_list = parse_args_list(args_list)
-    if isempty(args_list)
-        it = Iterators.drop(Iterators.product(types...), 1)
-    else
-        it = map(args_list) do signature
-            length(signature) == length(args) || throw(ArgumentError(
-                "each argument signature must match the number of positional arguments"))
-            Ts = map(signature) do T
-                T isa Type ? T : Base.eval(mod, T)
-            end
-            all(T -> T isa Type, Ts) || throw(ArgumentError(
-                "argument signatures must contain types"))
+    default_signatures = isempty(args_list)
+    signatures = Vector{Any}[]
+    if !default_signatures
+        for signature in args_list
+            length(signature) == length(args) || throw(
+                ArgumentError(
+                    "each argument signature must match the number of positional arguments"
+                )
+            )
+            Ts = Any[T isa Type ? T : Base.eval(mod, T) for T in signature]
+            all(T -> T isa Type, Ts) || throw(
+                ArgumentError(
+                    "argument signatures must contain types"
+                )
+            )
             all(i -> any(U -> Ts[i] <: U, types[i]), eachindex(Ts)) ||
                 throw(ArgumentError("argument signatures must use supported argument types"))
-            any(T -> T <: SymbolicT || is_wrapper_type(T) ||
-                (T <: AbstractArray && (T <: AbstractArray{<:SymbolicT} ||
-                    is_wrapped_array_eltype(T))), Ts) || throw(ArgumentError(
-                "each argument signature must include a symbolic argument"))
-            Ts
+            any(
+                T -> T <: SymbolicT || is_wrapper_type(T) ||
+                    (
+                    T <: AbstractArray && (
+                        T <: AbstractArray{<:SymbolicT} ||
+                            is_wrapped_array_eltype(T)
+                    )
+                ), Ts
+            ) || throw(
+                ArgumentError(
+                    "each argument signature must include a symbolic argument"
+                )
+            )
+            push!(signatures, Ts)
         end
     end
-    methods = map(it) do Ts
-        method_args = map(names, Ts) do n, T
-            :($n::$T)
-        end
+    methods = Expr[]
+    method_args = Vector{Expr}(undef, length(names))
+    impl_args = Vector{Any}(undef, length(names))
 
+    function emit_method(Ts)
         any_wrapper = false
-        impl_args = map(enumerate(names)) do (i, name)
-            if is_wrapper_type(Ts[i])
+        method_body = Expr(:block)
+        for i in eachindex(names)
+            name = names[i]
+            T = Ts[i]
+            method_args[i] = Expr(:(::), name, T)
+            if is_wrapper_type(T)
                 any_wrapper = true
-                :($unwrap($name))
-            elseif Ts[i] <: AbstractArray && is_wrapped_array_eltype(Ts[i])
+                impl_args[i] = :($unwrap($name))
+            elseif T <: AbstractArray && is_wrapped_array_eltype(T)
                 any_wrapper = true
-                :($_recursive_unwrap($name))
+                impl_args[i] = :($_recursive_unwrap($name))
             else
-                name
+                impl_args[i] = name
             end
-        end
-        implcall = :($impl_name($self, $(impl_args...), $(kwnames...)))
-        if any_wrapper
-            implcall = :($wrap($implcall))
-        end
-
-        body = Expr(:block)
-        for (i, T) in enumerate(Ts)
             if T === BasicSymbolic{VartypeT}
-                push!(body.args, :(@assert $symtype_represents($symtype($(names[i])), $(types[i][1]))))
+                push!(method_body.args, :(@assert $symtype_represents($symtype($name), $(types[i][1]))))
             elseif T <: (AbstractArray{S} where {S <: SymbolicT}) && eltype(types[i][1]) !== Any
-                push!(body.args, :(@assert $symtype($(names[i])[1]) <: $(eltype(types[i][1]))))
+                push!(method_body.args, :(@assert $symtype($name[1]) <: $(eltype(types[i][1]))))
             end
         end
-        push!(body.args, implcall)
+        implcall = Expr(:call, impl_name, self, impl_args..., kwnames...)
+        if any_wrapper
+            implcall = Expr(:call, wrap, implcall)
+        end
 
-        if isempty(kwargs)
-            :(function $fname($(method_args...))
-                  $body
-              end)
+        push!(method_body.args, implcall)
+
+        method_sig = if isempty(kwargs)
+            Expr(:call, fname, method_args...)
         else
-            :(function $fname($(method_args...); $(kwargs...))
-                  $body
-              end)
+            Expr(:call, fname, Expr(:parameters, kwargs...), method_args...)
+        end
+        function_body = quote
+            $method_body
+        end
+        return push!(methods, Expr(:function, method_sig, function_body))
+    end
+
+    if default_signatures
+        indices = CartesianIndices(Tuple(length.(types)))
+        signature_types = Vector{Any}(undef, length(types))
+        foreach(Iterators.drop(indices, 1)) do index
+            for i in eachindex(types)
+                signature_types[i] = types[i][index[i]]
+            end
+            emit_method(signature_types)
+        end
+    else
+        for Ts in signatures
+            emit_method(Ts)
         end
     end
 
-    quote
+    return quote
         $impl
         $(methods...)
     end
@@ -401,5 +431,5 @@ macro wrapped(expr, wrap_arrays = true, block = :(begin end))
     if Meta.isexpr(wrap_arrays, :block)
         block, wrap_arrays = wrap_arrays, true
     end
-    esc(wrap_func_expr(__module__, expr, wrap_arrays, registration_signatures(block)))
+    return esc(wrap_func_expr(__module__, expr, wrap_arrays, registration_signatures(block)))
 end
