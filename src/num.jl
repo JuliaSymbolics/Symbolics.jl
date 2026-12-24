@@ -8,7 +8,8 @@ const _StaticArray = StaticArraysCore.StaticArray
 @symbolic_wrap struct Num <: Real
     val::BasicSymbolic{VartypeT}
 
-    function Num(ex::BasicSymbolic{VartypeT})
+    # NOTE: The `check` optional argument is strictly INTERNAL
+    function Num(ex::BasicSymbolic{VartypeT}, ::Val{check} = Val(true)) where {check}
         # need `<: Number` instead of `<: Real` to allow the primitive `@number_methods`
         # methods below to infer. They could be made to infer `Union{Complex{Num}, Num}`
         # by manually checking the `symtype` of the result and branching instead of using
@@ -16,8 +17,8 @@ const _StaticArray = StaticArraysCore.StaticArray
         # preallocates a buffer using the inferred result type, and then tries to
         # e.g. set an integer into it, which fails because `convert(::Type{Union{..}}, ::T)`
         # doesn't work.
-        @assert symtype(ex) <: Number
-        return new(Const{VartypeT}(ex))
+        check && @assert symtype(ex) <: Number
+        return new(ex)
     end
     function Num(ex::Number)
         return new(Const{VartypeT}(unwrap(ex)))
@@ -50,8 +51,8 @@ Num(x::DomainSets.Point{<:Number}) = Num(x.x)::Num
 
 SymbolicUtils.@number_methods(
     Num,
-    Num(f(unwrap(a))),
-    Num(f(unwrap(a), unwrap(b))),
+    Num(f(unwrap(a)), Val(false)),
+    Num(f(unwrap(a), unwrap(b)), Val(false)),
     [conj, real, transpose, +, -, *, ^, //, /, \, isfinite]
 )
 
