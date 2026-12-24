@@ -156,7 +156,7 @@ julia> Symbolics.get_differential_vars(expr; sort = true)
  Differential(x, 1)(u(x, t))
 ```
 """
-function get_differential_vars(e::Num, varlist = nothing; sort::Bool = false)
+function get_differential_vars(e::SymbolicScalar, varlist = nothing; sort::Bool = false)
     return get_differential_vars(unwrap(e), varlist; sort)
 end
 function get_differential_vars(e, varlist = nothing; sort::Bool = false)
@@ -168,7 +168,7 @@ function get_differential_vars(e, varlist = nothing; sort::Bool = false)
     return vars
 end
 
-get_differential_vars!(vars, e::Num, varlist = nothing) = get_differential_vars!(vars, value(e), varlist)
+get_differential_vars!(vars, e::SymbolicScalar, varlist = nothing) = get_differential_vars!(vars, value(e), varlist)
 get_differential_vars!(vars, e, varlist = nothing) = vars
 
 get_differential_vars!(vars, e::Number, varlist = nothing) = vars
@@ -195,8 +195,8 @@ function get_differential_vars!(vars, e::Equation, varlist = nothing)
 end
 
 # Sym / Term --> Symbol
-Base.Symbol(x::Num) = Symbol(unwrap(x))
-tosymbol(t::Num; kwargs...) = tosymbol(value(t); kwargs...)
+Base.Symbol(x::SymbolicScalar) = Symbol(unwrap(x))
+tosymbol(t::SymbolicScalar; kwargs...) = tosymbol(value(t); kwargs...)
 
 """
     diff2term(x)
@@ -284,6 +284,7 @@ function diff2term(O::SymbolicT)
     return rename(inner, diff2term_name(inner, opchain))
 end
 diff2term(O::Num) = Num(diff2term(unwrap(O)))
+diff2term(O::CNum) = CNum(diff2term(unwrap(O)))
 diff2term(O::Arr{T, N}) where {T, N} = Arr{T, N}(diff2term(unwrap(O)))
 
 const DIFF2TERM_SEPARATOR = 'ˍ'
@@ -595,7 +596,7 @@ symbolic_to_float((1//2)*√(279//4)) # 4.175823272122517
 ```
 """
 function symbolic_to_float end
-symbolic_to_float(x::Num) = symbolic_to_float(unwrap(x))
+symbolic_to_float(x::SymbolicScalar) = symbolic_to_float(unwrap(x))
 symbolic_to_float(x::Number) = x
 function symbolic_to_float(x::SymbolicUtils.BasicSymbolic)
     return unwrap_const(SymbolicUtils.evaluate(x))

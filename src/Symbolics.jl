@@ -122,7 +122,7 @@ function warn_load_latexify()
     return nothing
 end
 
-export Num
+export Num, CNum
 import MacroTools: splitdef
 include("wrapper-types.jl")
 
@@ -130,12 +130,11 @@ include("wrapper-types.jl")
     include("num.jl")
 end
 function (s::SymbolicUtils.Substituter)(x::Num)
-    return Num(s(unwrap(x)))
+    return wrap(s(unwrap(x)))
 end
 
-
-include("rewrite-helpers.jl")
 include("complex.jl")
+include("rewrite-helpers.jl")
 
 """
     substitute(expr, s; fold=Val(false))
@@ -640,7 +639,6 @@ function __init__()
         end
     end
     SymbolicUtils.hashcons(RootsOf, true)
-    SymbolicUtils.hashcons(IM, true)
     SymbolicUtils.hashcons(COMMON_ONE, true)
     SymbolicUtils.hashcons(COMMON_ZERO, true)
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
@@ -658,7 +656,7 @@ include("distributions.jl")
 
 include("despecialize.jl")
 
-@public Arr, NAMESPACE_SEPARATOR, VariableDefaultValue, VariableSource
+@public Arr, NAMESPACE_SEPARATOR, SymbolicScalar, VariableDefaultValue, VariableSource
 @public _parse_vars, derivative, dstar_derivative, gradient, jacobian, sparsejacobian, dstar_jacobian, hessian, sparsehessian
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander

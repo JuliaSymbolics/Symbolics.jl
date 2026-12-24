@@ -26,6 +26,8 @@ symbolic overloads to generate. Each tuple must match the positional argument
 count and include a symbolic type. Omitting `signatures`, or using an empty
 list, generates the default combinations.
 """
+_normalize_symtype(T) = T === Complex ? Complex{Real} : T
+
 macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block = :(begin end))
     if Meta.isexpr(define_promotion, :block)
         block, define_promotion = define_promotion, true
@@ -36,7 +38,7 @@ macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block
     f, ftype, argnames, Ts, ret_type = destructure_registration_expr(expr)
 
     args′ = map((a, T) -> :($a::$T), argnames, Ts)
-    ret_type = isnothing(ret_type) ? Real : ret_type
+    ret_type = isnothing(ret_type) ? Real : :($_normalize_symtype($ret_type))
     N = length(args′)
     symbolicT = Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
     inner = :(
@@ -131,6 +133,7 @@ end
 symbolic_eltype(x) = eltype(x)
 symbolic_eltype(x::AbstractArray{BasicSymbolic{T}}) where {T} = eltype(symtype(Const{T}(x)))
 symbolic_eltype(::AbstractArray{Num}) = Real
+symbolic_eltype(::AbstractArray{CNum}) = Number
 symbolic_eltype(::AbstractArray{symT}) where {eT, symT <: Arr{eT}} = eT
 
 # An array with the given shape, so that a registered `size` expression evaluated in

@@ -153,8 +153,18 @@ end
 
 # Pre-defined derivatives
 import DiffRules
+# DiffRules formulas for these assume real arguments (e.g. using `abs`, `real`, or real
+# branch-cut identities); return `nothing` on non-real arguments so `executediff` handles
+# real-path differentiation or leaves the derivative unevaluated.
+const _REAL_ONLY_DIFFRULES = Set(
+    (
+        (:Base, :abs2), (:Base, :hypot),
+        (:Base, :asec), (:Base, :acsc), (:Base, :asecd), (:Base, :acscd), (:Base, :acsch),
+        (:SpecialFunctions, :besselix),
+    )
+)
 for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :SpecialFunctions, :NaNMath))
-    fun in [:*, :+, :abs, :mod, :rem, :max, :min] && continue # special
+    fun in [:*, :+, :abs, :inv, :mod, :rem, :max, :min] && continue # special
     for i in 1:arity
 
         expr = if arity == 1
@@ -164,8 +174,15 @@ for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :Specia
         end
 
         # Using the macro here doesn't work somehow.
-        @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
-            return $SConst($expr)
+        if (modu, fun) in _REAL_ONLY_DIFFRULES
+            @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
+                all(a -> symtype(a) <: Real, args) || return nothing
+                return $SConst($expr)
+            end
+        else
+            @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
+                return $SConst($expr)
+            end
         end
     end
 end
@@ -276,7 +293,12 @@ end
         t1 * t2
     end
 end
+@register_derivative Base.inv(x) 1 -inv(x)^2
 @register_derivative one(x) 1 COMMON_ZERO
+@register_derivative complex(x, y) 1 COMMON_ONE
+@register_derivative complex(x, y) 2 SConst(im)
+@register_derivative cis(x) 1 im * cis(x)
+@register_derivative cispi(x) 1 im * pi * cispi(x)
 
 """
 $(SIGNATURES)

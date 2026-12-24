@@ -155,3 +155,6 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays"]
+
+[sources]
+SymbolicUtils = {url = "https://github.com/oameye/SymbolicUtils.jl.git", rev = "review/complex-number-minimal"}

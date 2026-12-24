@@ -693,7 +693,7 @@ function renamed_metadata(metadata::Union{Nothing, SymbolicUtils.MetadataT}, nam
     error()
 end
 
-rename(x::Union{Num, Arr}, name) = wrap(rename(unwrap(x), name))
+rename(x::Union{Num, CNum, Arr}, name) = wrap(rename(unwrap(x), name))
 
 function rename(x::BasicSymbolic{T}, newname::Symbol) where {T}
     return @match x begin

@@ -337,6 +337,10 @@ julia> laplace(2cos(t)*sin(t), f, t, F, s; trig_reduce=true)
 2 / (4 + s^2)
 ```
 """
+function laplace(expr::CNum, f, t, F, s; kwargs...)
+    return wrap(laplace(unwrap(expr), f, t, F, s; kwargs...))
+end
+
 function laplace(expr, f, t, F, s; rules = nothing, trig_reduce = false)
     expr = expand(expr)
 
@@ -484,6 +488,13 @@ function _build_inverse_laplace_ruleset()
                 1 / (s + optional(a)) => (
                     v ->
                     _lp_exp_shift(v[a], MatchMaker.getparam(v, LAP_T))
+                );
+                vars = vs_shift_a, constraints = cons_a
+            ),
+            MatchMaker.mmrule(
+                1 / (optional(a) - s) => (
+                    v ->
+                    -_lp_exp_shift(-v[a], MatchMaker.getparam(v, LAP_T))
                 );
                 vars = vs_shift_a, constraints = cons_a
             ),
