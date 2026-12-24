@@ -267,10 +267,6 @@ end
 When `islinear`, return `a` and `b` such that `a * x + b == t`. Instead of calling
 `linear_expansion` multiple times with the same `x`, prefer using
 [`Symbolics.LinearExpander`](@ref).
-
-`t` and `x` can also be arrays, in which case `a` is a matrix and `b` a vector. `islinear`
-then means that `t` is linear in all of `x` jointly, so a product of two of the variables in
-`x` is not linear.
 """
 function linear_expansion(t, x::Num)
     a, b, islin = linear_expansion(t, unwrap(x))
@@ -281,7 +277,18 @@ end
     return LinearExpander(x)(unwrap(t))
 end
 
-function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <: Union{Num, SymbolicT, Equation}, S <: Union{SymbolicT, Num}}
+"""
+    (A, b, islinear) = linear_expansion(t, x; get_linear_expander_of = LinearExpander)
+
+When `islinear`, return a matrix `A` and vector `b` such that `A * x + b == t`.
+`islinear` means that `t` is linear in all of `x` jointly, so a product of two of the variables
+in `x` is not linear.
+
+`get_linear_expander_of` must be a function accepting a single `SymbolicT` variable,
+and returning a [`Symbolics.LinearExpander`](@ref) for it. This is to allow the method to utilize
+a pre-constructed cache of `LinearExpander`s maintained by the user.
+"""
+function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}; get_linear_expander_of = LinearExpander) where {T <: Union{Num, SymbolicT, Equation}, S <: Union{SymbolicT, Num}}
     ts = vec(ts)
     xs = vec(xs)
     A = Matrix{SymbolicT}(undef, length(ts), length(xs))
@@ -295,7 +302,8 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
             return t
         end
     end
-    lexes = map(LinearExpander, collect(xs))
+    lexes = Vector{LinearExpander}(undef, length(xs))
+    map!(get_linear_expander_of, lexes, xs)
     # What the expanders look for: the variables, and the array `u` of an element `u[i]`
     vars = Set{SymbolicT}()
     for lex in lexes

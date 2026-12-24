@@ -203,3 +203,29 @@ end
     @test isequal(A, [u[2] 1])
     @test isequal(unwrap_const.(bvec), [0])
 end
+
+@testset "array `linear_expansion` with `get_linear_expander_of`" begin
+    @variables a b
+
+    # A user-maintained cache of expanders, keyed by unwrapped variable.
+    lexes = Dict{Symbolics.SymbolicT, Symbolics.LinearExpander}()
+    get_lex_of = let lexes = lexes
+        function get_lex_of(x)
+            return get!(() -> Symbolics.LinearExpander(unwrap(x)), lexes, unwrap(x))
+        end
+    end
+
+    A, bvec, islin = Symbolics.linear_expansion(
+        [3 // 2 * a + 2b + 10, 7a + 3b - 8], [a, b]; get_linear_expander_of = get_lex_of
+    )
+    @test islin
+    @test isequal(unwrap_const.(unwrap.(A)), [3 // 2 2; 7 3])
+    @test isequal(unwrap_const.(unwrap.(bvec)), [10; -8])
+
+    # The cached expanders are reused on subsequent calls.
+    @test length(lexes) == 2
+    @test !Symbolics.linear_expansion(
+        [a * b ~ 1, a + b ~ 2], [a, b]; get_linear_expander_of = get_lex_of
+    )[3]
+    @test length(lexes) == 2
+end
