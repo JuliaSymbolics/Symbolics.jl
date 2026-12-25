@@ -27,6 +27,7 @@ jobs:
           - SymPy
           - SymPyPythonCall
           - D3TreesExt
+          - Trim
         version:
           - '1'
         include:
