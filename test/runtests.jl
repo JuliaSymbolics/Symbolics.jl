@@ -161,6 +161,12 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Taylor Series Test" begin
             include("taylor.jl")
         end
+        @safetestset "Series Core Test" begin
+            include("series_core.jl")
+        end
+        @safetestset "Series Expansion (_nseries) Test" begin
+            include("series_nseries.jl")
+        end
         @safetestset "Discontinuity registration test" begin
             include("discontinuities.jl")
         end
