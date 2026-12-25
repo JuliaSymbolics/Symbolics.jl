@@ -179,6 +179,164 @@ let
     @test !occursin("slog", cfunc)
 end
 
+# Preserve discriminant accuracy in generated C across independent, factored, and
+# translated cubic coefficients (https://github.com/JuliaSymbolics/Symbolics.jl/issues/2174).
+function with_compiled_c(f, sources...)
+    return mktempdir() do dir
+        source = joinpath(dir, "generated.c")
+        executable = joinpath(dir, "generated.exe")
+        write(source, sources...)
+        compiler = get(ENV, "CC", "cc")
+        run(`$compiler -std=c99 -Werror=implicit-function-declaration -o $executable $source -lm`)
+        f(executable)
+    end
+end
+
+@testset "CTarget Cardano discriminant accuracy" begin
+    @variables x a b c d p q z
+    function real_cardano_root(poly, params, sample)
+        return only(
+            filter(Symbolics.get_roots_deg3(poly, x)) do r
+                isreal(eval(Symbolics.toexpr(substitute(r, Dict(params .=> sample)))))
+            end
+        )
+    end
+
+    # Translated cubics: with y = x + z the substituted cubic is y^3 + p*y + 2.
+    # Expanding Q^3 + R^2 cancels ~10^16 terms at z ~ 230 and loses accuracy or gives NaN.
+    monic_root = real_cardano_root(x^3 + b * x^2 + c * x + d, (b, c, d), (1, 3, 2))
+    @testset "translated p = $P" for (P, Z, y) in (
+            (-3, 234.0, -2.0),
+            (3, 231.0, cbrt(sqrt(2) - 1) - cbrt(sqrt(2) + 1)),
+        )
+        translated = substitute(monic_root, Dict(b => 3z, c => 3z^2 + P, d => z^3 + P * z + 2))
+        code = build_function([translated], z; target = Symbolics.CTarget())
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            diffeqf(&r, $Z);
+            printf("%.17g\\n", r);
+            return 0;
+        }
+        """
+        with_compiled_c(code, driver) do executable
+            r = parse(Float64, readchomp(`$executable`))
+            @test isfinite(r) && isapprox(r, y - Z; rtol = sqrt(eps(Float64)))
+        end
+    end
+
+    # Factored coefficient substitutions must not be expanded into cancelling cubes.
+    depressed_root = real_cardano_root(x^3 + a * x + b, (a, b), (3.0, 2.0))
+    @testset "factored $coefficient" for coefficient in (3 * (p - q), 3 * (q - p))
+        code = build_function(
+            [substitute(depressed_root, Dict(a => coefficient, b => 2))],
+            p, q; target = Symbolics.CTarget()
+        )
+        @test !occursin("symbolics_cardano_disc", code)
+        driver = """
+        #include <stdio.h>
+        int main(void) {
+            double r;
+            diffeqf(&r, 1000001.0, 1000000.0);
+            printf("%.17g\\n", r);
+            return 0;
+        }
+        """
+        A = Symbolics.value(substitute(coefficient, Dict(p => 1000001.0, q => 1000000.0)))
+        with_compiled_c(code, driver) do executable
+            r = parse(Float64, readchomp(`$executable`))
+            @test isfinite(r)
+            if A == 3
+                @test abs(r^3 + 3r + 2) <= 32eps(Float64) * (abs(r)^3 + 3abs(r) + 2)
+            else
+                @test A == -3
+                @test r == -2
+            end
+        end
+    end
+
+    # Zero-discriminant simple roots with independent coefficients.
+    general_root = real_cardano_root(a * x^3 + b * x^2 + c * x + d, (a, b, c, d), (2, 1, 3, 2))
+    monic_code = build_function([monic_root], b, c, d; target = Symbolics.CTarget(), fname = :monic_root)
+    general_code = build_function([general_root], a, b, c, d; target = Symbolics.CTarget(), fname = :general_root)
+    depressed_code = build_function([depressed_root], a, b; target = Symbolics.CTarget(), fname = :depressed_root)
+    @test occursin("symbolics_cardano_disc", monic_code)
+    @test occursin("symbolics_cardano_disc", general_code)
+    @test occursin("symbolics_cardano_disc", depressed_code)
+
+    # Compile all three functions in one translation unit to verify helper guard.
+    driver = """
+    #include <stdio.h>
+    #include <math.h>
+    int main(void) {
+        double r;
+        int nans = 0;
+        double max_rel = 0.0;
+        for (int u = -25; u <= 25; u++) {
+            for (int v = -25; v <= 25; v++) {
+                if (u == v) continue;
+                double b = 2.0 * u + v;
+                double c = (double)u * u + 2.0 * u * v;
+                double d = (double)u * u * v;
+                monic_root(&r, b, c, d);
+                if (isnan(r)) {
+                    nans++;
+                } else {
+                    double err = fabs(r - (-v)) / fmax(1.0, fabs((double)v));
+                    if (err > max_rel) max_rel = err;
+                }
+            }
+        }
+        double r1, r2, r3, r4, r5, r6, r_large;
+        monic_root(&r1, 71.0, 1675.0, 13125.0);
+        monic_root(&r2, -62.0, 1225.0, -7500.0);
+        general_root(&r3, 3.0, -12.0, -33.0, -18.0);
+        general_root(&r4, 3.0, -7.0, 5.0, -1.0);
+        depressed_root(&r5, -3.0, 2.0);
+        depressed_root(&r6, -12.0, 16.0);
+        general_root(&r_large, 1e60, 1e60, 1e60, 1e60);
+        printf("%d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\\n",
+               nans, max_rel, r1, r2, r3, r4, r5, r6, r_large);
+        return 0;
+    }
+    """
+    with_compiled_c(monic_code, general_code, depressed_code, driver) do executable
+        vals = split(readchomp(`$executable`))
+        nans = parse(Int, vals[1])
+        max_rel, r1, r2, r3, r4, r5, r6, r_large = parse.(Float64, vals[2:end])
+        @test nans == 0
+        @test max_rel <= sqrt(eps(Float64))
+        @test isapprox(r1, -21.0; rtol = sqrt(eps(Float64)))
+        @test isapprox(r2, 12.0; rtol = sqrt(eps(Float64)))
+        @test isapprox(r3, 6.0; rtol = sqrt(eps(Float64)))
+        @test isapprox(r4, 1 / 3; rtol = sqrt(eps(Float64)))
+        @test isapprox(r5, -2.0; rtol = sqrt(eps(Float64)))
+        @test isapprox(r6, -4.0; rtol = sqrt(eps(Float64)))
+        # Overflow fallback must keep large scaled cubics finite and accurate.
+        expected_large = cbrt(-10 / 27 + sqrt(4 / 27)) + cbrt(-10 / 27 - sqrt(4 / 27)) - 1 / 3
+        @test isfinite(r_large) && isapprox(r_large, expected_large; rtol = sqrt(eps(Float64)))
+    end
+
+    # Depressed cubic with substituted b = 2 keeps the common denominator (27 + (p-q)^3) / 27.
+    dep_sub = substitute(depressed_root, Dict(a => p - q, b => 2))
+    dep_sub_code = build_function([dep_sub], p, q; target = Symbolics.CTarget())
+    @test occursin("symbolics_cardano_disc", dep_sub_code)
+    dep_sub_driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r;
+        diffeqf(&r, 1000000.0, 1000003.0);
+        printf("%.17g\\n", r);
+        return 0;
+    }
+    """
+    with_compiled_c(dep_sub_code, dep_sub_driver) do executable
+        r = parse(Float64, readchomp(`$executable`))
+        @test isfinite(r) && isapprox(r, -2.0; rtol = sqrt(eps(Float64)))
+    end
+end
+
 # Matrix StanTarget test
 let
     @variables x[1:4] y[1:4] z[1:4]

@@ -785,7 +785,8 @@ end
 function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(),
-        lhsname = :du, rhsnames = [Symbol("MTK$i") for i in 1:length(args)]
+        lhsname = :du, rhsnames = [Symbol("MTK$i") for i in 1:length(args)],
+        rewrite_ssqrt = nothing
     )
     O = value(O)
     O isa BasicSymbolic || return O
@@ -796,15 +797,25 @@ function numbered_expr(
         end
     end
     return if iscall(O)
-        if operation(O) === getindex
+        op = operation(O)
+        if op === getindex
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
+            if op === ssqrt && rewrite_ssqrt !== nothing
+                rewritten = rewrite_ssqrt(
+                    O, varnumbercache, args...; offset = offset, lhsname = lhsname,
+                    rhsnames = rhsnames, varordering = varordering, states = states,
+                    rewrite_ssqrt = rewrite_ssqrt
+                )
+                rewritten !== nothing && return rewritten
+            end
             Expr(
-                :call, Symbol(operation(O)), (
+                :call, Symbol(op), (
                     numbered_expr(
                         x, varnumbercache, args...; offset = offset, lhsname = lhsname,
-                        rhsnames = rhsnames, varordering = varordering
+                        rhsnames = rhsnames, varordering = varordering, states = states,
+                        rewrite_ssqrt = rewrite_ssqrt
                     ) for x in sorted_arguments(O)
                 )...
             )
@@ -843,6 +854,151 @@ numbered_expr(c::Num, args...; kwargs...) = error("Num found")
 # negative/complex inputs in Julia. They have no C equivalent, so map them back
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
+
+# Cardano's formula produces discriminants of the form `(n1/d1)^3 + (n2/d2)^2`
+# (or `(1//27)*a^3 + (1//4)*b^2` for depressed cubics). Dividing by non-power-of-2
+# constants like 9, 27, or 54 before cubing and squaring can round a zero
+# discriminant slightly negative, turning C's `sqrt` into `NaN`. Putting the two
+# terms over a common denominator in C avoids that rounding while keeping
+# factored and translated coefficient expressions unexpanded; values outside the
+# safe double range fall back to `(n1/d1)^3 + (n2/d2)^2`.
+const c_cardano_disc_source = """
+#ifndef SYMBOLICS_CARDANO_DISC
+#define SYMBOLICS_CARDANO_DISC
+static double symbolics_cardano_disc(double n1, double d1, double n2, double d2, double c1, double c2) {
+  double p1 = c1 * n1 * n1 * n1;
+  double p2 = c2 * n2 * n2;
+  double den = c1 * d1 * d1 * d1;
+  if ((n1 == 0.0 || fabs(p1) >= 1e-300) && (n2 == 0.0 || fabs(p2) >= 1e-300) &&
+      isfinite(p1) && isfinite(p2) && isfinite(den) && fabs(den) >= 1e-300) {
+    return (p1 + p2) / den;
+  }
+  double q1 = n1 / d1;
+  double q2 = n2 / d2;
+  return q1 * q1 * q1 + q2 * q2;
+}
+#endif
+"""
+
+function _exact_int_root(n::Integer, k::Int)
+    0 <= n <= (Int64(1) << 52) || return nothing
+    if k == 2
+        r = isqrt(n)
+        return r * r == n ? r : nothing
+    elseif k == 3
+        r = round(typeof(n), cbrt(Float64(n)))
+        return r >= 0 && r^3 == n ? r : nothing
+    end
+    return nothing
+end
+
+# Extract `(num, den)` such that `coeff * t == (num / den)^k` for `k in (2, 3)`.
+function _extract_pow_frac(t, coeff, k::Int)
+    t = value(t)
+    c = value(coeff)
+    c isa Union{Integer, Rational} && c > 0 || return nothing
+    cn = _exact_int_root(numerator(c), k)
+    cd = _exact_int_root(denominator(c), k)
+    (cn === nothing || cd === nothing) && return nothing
+    t isa BasicSymbolic || return nothing
+    return @match t begin
+        BSImpl.Term(; f, args) => begin
+            f === (^) && length(args) == 2 || return nothing
+            exp = value(args[2])
+            (exp isa Integer && exp == k) || return nothing
+            base = value(args[1])
+            n, d = if base isa BasicSymbolic
+                @match base begin
+                    BSImpl.Div(; num, den) => (num, den)
+                    _ => (base, 1)
+                end
+            else
+                (base, 1)
+            end
+            (cn == 1 ? n : cn * n, cd == 1 ? d : cd * d)
+        end
+        _ => nothing
+    end
+end
+
+function _pair_pow_fracs(t1, c1, t2, c2)
+    p1 = _extract_pow_frac(t1, c1, 3)
+    p2 = _extract_pow_frac(t2, c2, 2)
+    if p1 !== nothing && p2 !== nothing
+        return (p1, p2)
+    end
+    p1 = _extract_pow_frac(t2, c2, 3)
+    p2 = _extract_pow_frac(t1, c1, 2)
+    if p1 !== nothing && p2 !== nothing
+        return (p1, p2)
+    end
+    return nothing
+end
+
+function _common_pow_sum_coeffs(d1, d2)
+    d1v, d2v = value(d1), value(d2)
+    ratio = if d1v isa Union{Integer, Rational} && d2v isa Union{Integer, Rational}
+        (iszero(d1v) || iszero(d2v)) && return nothing
+        Rational{BigInt}(d1v)^3 / Rational{BigInt}(d2v)^2
+    else
+        r = value(unwrap(d1v)^3 / unwrap(d2v)^2)
+        r isa Union{Integer, Rational} || return nothing
+        r
+    end
+    ratio > 0 || return nothing
+    c1 = denominator(ratio)
+    c2 = numerator(ratio)
+    max_exact = BigInt(1) << 52
+    (c1 <= max_exact && c2 <= max_exact) || return nothing
+    return (Float64(c1), Float64(c2))
+end
+
+# Match `(n1/d1)^3 + (n2/d2)^2` with a positive rational ratio `d1^3 / d2^2`,
+# excluding the trivial `d1 == d2 == 1` case so already-simplified factored
+# terms like `1 + (p - q)^3` stay untouched.
+function _match_common_pow_sum(O)
+    O = value(O)
+    O isa BasicSymbolic || return nothing
+    return @match O begin
+        BSImpl.AddMul(; coeff, dict, variant) => begin
+            variant === SymbolicUtils.AddMulVariant.ADD || return nothing
+            c0 = value(coeff)
+            len = length(dict)
+            pair = if iszero(c0) && len == 2
+                (t1, c1), state = iterate(dict)
+                (t2, c2), _ = iterate(dict, state)
+                _pair_pow_fracs(t1, c1, t2, c2)
+            elseif c0 isa Union{Integer, Rational} && c0 > 0 && len == 1
+                t1, c1 = first(dict)
+                rn = _exact_int_root(numerator(c0), 2)
+                rd = _exact_int_root(denominator(c0), 2)
+                (rn === nothing || rd === nothing) && return nothing
+                f1 = _extract_pow_frac(t1, c1, 3)
+                f1 === nothing && return nothing
+                (f1, (rn, rd))
+            else
+                nothing
+            end
+            pair === nothing && return nothing
+            (n1, d1), (n2, d2) = pair
+            isequal(value(d1), 1) && isequal(value(d2), 1) && return nothing
+            cs = _common_pow_sum_coeffs(d1, d2)
+            cs === nothing && return nothing
+            (n1, d1, n2, d2, cs[1], cs[2])
+        end
+        _ => nothing
+    end
+end
+
+function _rewrite_ssqrt_for_c(O, varnumbercache, args...; kwargs...)
+    O_args = arguments(O)
+    length(O_args) == 1 || return nothing
+    matched = _match_common_pow_sum(only(O_args))
+    matched === nothing && return nothing
+    n1, d1, n2, d2, c1, c2 = matched
+    ne(x) = numbered_expr(x, varnumbercache, args...; kwargs...)
+    return Expr(:call, :sqrt, Expr(:call, :symbolics_cardano_disc, ne(n1), ne(d1), ne(n2), ne(d2), c1, c2))
+end
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
@@ -1036,17 +1192,19 @@ function _build_function(
                 value(ex[row, col]), varnumbercache, args...;
                 lhsname = lhsname,
                 rhsnames = rhsnames,
-                offset = -1
+                offset = -1,
+                rewrite_ssqrt = _rewrite_ssqrt_for_c
             ) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
     argstrs = join(vcat("double* $(lhsname)", [typeof(args[i]) <: AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]), ", ")
+    helpers = any(contains("symbolics_cardano_disc("), equations) ? c_cardano_disc_source : ""
 
     ccode = """
     #include <math.h>
-    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
+    $(helpers)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode
