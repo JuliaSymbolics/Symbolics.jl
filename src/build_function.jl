@@ -33,6 +33,7 @@ true
 """
 struct MATLABTarget <: BuildTargets end
 @public MATLABTarget
+struct ReactantTarget <: BuildTargets end
 
 abstract type ParallelForm end
 struct SerialForm <: ParallelForm end
