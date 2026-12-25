@@ -2,13 +2,109 @@ export semipolynomial_form, semilinear_form, semiquadratic_form, polynomial_coef
 
 const SemipolyDictT = Dict{BasicSymbolic{VartypeT}, BasicSymbolic{VartypeT}}
 
+# Flatten fractions in the rational algebraic structure without recursing into
+# opaque terms (such as function calls or array literals), whose `type`/`shape`
+# would be dropped when `SymbolicUtils.flatten_fractions` rebuilds them via
+# `maketerm`.
+function _semipoly_flatten_fractions(x::SymbolicT, cache::Dict{SymbolicT, SymbolicT})::SymbolicT
+    cached = get(cache, x, nothing)
+    cached !== nothing && return cached
+    res = @match x begin
+        BSImpl.Div(; num, den) => begin
+            fnum = _semipoly_flatten_fractions(num, cache)
+            fden = _semipoly_flatten_fractions(den, cache)
+            if fnum === num && fden === den
+                x
+            else
+                combined = fnum / fden
+                @match combined begin
+                    BSImpl.Div(; num = n, den = d) => begin
+                        n2, d2 = SymbolicUtils.quick_cancel(n, d)
+                        (n2 === n && d2 === d) ? combined : (n2 / d2)
+                    end
+                    _ => combined
+                end
+            end
+        end
+        BSImpl.AddMul(; coeff, dict, variant) => begin
+            changed = false
+            isadd_v = variant === SymbolicUtils.AddMulVariant.ADD
+            dens = SArgsT()
+            keys_flat = SArgsT()
+            vals = Number[]
+            sizehint!(keys_flat, length(dict))
+            sizehint!(vals, length(dict))
+            for (k, v) in dict
+                fk = _semipoly_flatten_fractions(k, cache)
+                changed |= fk !== k
+                if isadd_v
+                    @match fk begin
+                        BSImpl.Div(; den) => push!(dens, den)
+                        _ => nothing
+                    end
+                end
+                push!(keys_flat, fk)
+                push!(vals, v)
+            end
+            if isadd_v && !isempty(dens)
+                den = SymbolicUtils.mul_worker(VartypeT, dens)
+                nums = SArgsT()
+                sizehint!(nums, length(keys_flat) + 1)
+                _iszero(coeff) || push!(nums, den * Const{VartypeT}(coeff))
+                div_idx = 1
+                for (fk, v) in zip(keys_flat, vals)
+                    @match fk begin
+                        BSImpl.Div(; num = fn) => begin
+                            _den = dens[div_idx]
+                            dens[div_idx] = _isone(v) ? fn : v * fn
+                            push!(nums, SymbolicUtils.mul_worker(VartypeT, dens))
+                            dens[div_idx] = _den
+                            div_idx += 1
+                        end
+                        _ => push!(nums, _isone(v) ? den * fk : den * (v * fk))
+                    end
+                end
+                num = SymbolicUtils.add_worker(VartypeT, nums)
+                num, den = SymbolicUtils.quick_cancel(num, den)
+                num / den
+            elseif !changed
+                x
+            elseif isadd_v
+                terms = SArgsT()
+                sizehint!(terms, length(keys_flat) + 1)
+                _iszero(coeff) || push!(terms, Const{VartypeT}(coeff))
+                for (fk, v) in zip(keys_flat, vals)
+                    push!(terms, _isone(v) ? fk : v * fk)
+                end
+                SymbolicUtils.add_worker(VartypeT, terms)
+            else
+                terms = SArgsT()
+                sizehint!(terms, length(keys_flat) + 1)
+                _isone(coeff) || push!(terms, Const{VartypeT}(coeff))
+                for (fk, v) in zip(keys_flat, vals)
+                    push!(terms, _isone(v) ? fk : fk^v)
+                end
+                SymbolicUtils.mul_worker(VartypeT, terms)
+            end
+        end
+        BSImpl.Term(; f, args) && if f === (^) && length(args) == 2 end => begin
+            fbase = _semipoly_flatten_fractions(args[1], cache)
+            fbase === args[1] ? x : fbase^args[2]
+        end
+        _ => x
+    end
+    cache[x] = res
+    return res
+end
+
 function canonicalize_poly(poly_to_bs, bs_to_poly, poly, degree, vars::AbstractSet)
     subskeys = SymbolicUtils.PolyVarT[]
     subsvals = SymbolicUtils.PolynomialT[]
+    flatten_cache = Dict{SymbolicT, SymbolicT}()
     for pvar in MP.variables(poly)
         var = poly_to_bs[pvar]
         if isdiv(var)
-            var = SymbolicUtils.flatten_fractions(var)
+            var = _semipoly_flatten_fractions(var, flatten_cache)
         end
         @match var begin
             BSImpl.Div(; num, den) => begin
