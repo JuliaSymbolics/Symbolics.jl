@@ -153,59 +153,59 @@ end
 
 # Pre-defined derivatives
 import DiffRules
-for (modu, fun, arity) ∈ DiffRules.diffrules(; filter_modules=(:Base, :SpecialFunctions, :NaNMath))
+for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :SpecialFunctions, :NaNMath))
     fun in [:*, :+, :abs, :mod, :rem, :max, :min] && continue # special
-    for i ∈ 1:arity
+    for i in 1:arity
 
         expr = if arity == 1
             DiffRules.diffrule(modu, fun, :(args[1]))
         else
-            DiffRules.diffrule(modu, fun, ntuple(k->:(args[$k]), arity)...)[i]
+            DiffRules.diffrule(modu, fun, ntuple(k -> :(args[$k]), arity)...)[i]
         end
 
         # Using the macro here doesn't work somehow.
         @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
-            $SConst($expr)
+            return $SConst($expr)
         end
     end
 end
 
 Base.@propagate_inbounds function _derivative_rule_proxy(f, args::NTuple{N, SymbolicT}, ::Val{I}) where {N, I}
-    _derivative_rule_proxy(f, Val{N}(), args, Val{I}())
+    return _derivative_rule_proxy(f, Val{N}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::NTuple{N, SymbolicT}, ::Val{I}) where {N, I}
-    _derivative_rule_proxy(f, Val{N}(), SymbolicUtils.ArgsT{VartypeT}(args), Val{I}())
+    return _derivative_rule_proxy(f, Val{N}(), SymbolicUtils.ArgsT{VartypeT}(args), Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, args::Tuple, ::Val{I}) where {I}
-    _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
+    return _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::Tuple{Vararg{Any, N}}, ::Val{I}) where {N, I}
     args = ntuple(BSImpl.Const{VartypeT} ∘ Base.Fix1(getindex, args), Val{N}())
-    _derivative_rule_proxy(f, Val{N}(), args, Val{I}())
+    return _derivative_rule_proxy(f, Val{N}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, args::ROArgsT{VartypeT}, ::Val{I}) where {I}
-    @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
+    return @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::ROArgsT{VartypeT}, ::Val{I}) where {N, I}
     @boundscheck checkbounds(args, N)
-    derivative_rule(f, Val{N}(), args, Val{I}())
+    return derivative_rule(f, Val{N}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, args::ArgsT{VartypeT}, ::Val{I}) where {I}
-    @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
+    return @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::ArgsT{VartypeT}, ::Val{I}) where {N, I}
     @boundscheck checkbounds(args, N)
-    _derivative_rule_proxy(f, Val{N}(), ROArgsT{VartypeT}(args), Val{I}())
+    return _derivative_rule_proxy(f, Val{N}(), ROArgsT{VartypeT}(args), Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, args::AbstractArray{SymbolicT}, ::Val{I}) where {I}
-    @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
+    return @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::AbstractArray{SymbolicT}, ::Val{I}) where {N, I}
     @boundscheck checkbounds(args, N)
-    _derivative_rule_proxy(f, Val{N}(), ArgsT{VartypeT}(args), Val{I}())
+    return _derivative_rule_proxy(f, Val{N}(), ArgsT{VartypeT}(args), Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, args::AbstractArray, ::Val{I}) where {I}
-    @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
+    return @inbounds _derivative_rule_proxy(f, Val{length(args)}(), args, Val{I}())
 end
 Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::AbstractArray, ::Val{I}) where {N, I}
     @boundscheck checkbounds(args, N)
@@ -214,7 +214,7 @@ Base.@propagate_inbounds function _derivative_rule_proxy(f, ::Val{N}, args::Abst
     for a in args
         push!(_args, BSImpl.Const{VartypeT}(a))
     end
-    _derivative_rule_proxy(f, Val{N}(), _args, Val{I}())
+    return _derivative_rule_proxy(f, Val{N}(), _args, Val{I}())
 end
 
 """
@@ -269,9 +269,9 @@ end
     if I == 1
         SymbolicUtils.mul_worker(VartypeT, view(args, 2:Nargs))
     elseif I == Nargs
-        SymbolicUtils.mul_worker(VartypeT, view(args, 1:(Nargs-1)))
+        SymbolicUtils.mul_worker(VartypeT, view(args, 1:(Nargs - 1)))
     else
-        t1 = SymbolicUtils.mul_worker(VartypeT, view(args, 1:(Nargs-1)))
+        t1 = SymbolicUtils.mul_worker(VartypeT, view(args, 1:(Nargs - 1)))
         t2 = SymbolicUtils.mul_worker(VartypeT, view(args, 2:Nargs))
         t1 * t2
     end

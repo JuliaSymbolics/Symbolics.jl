@@ -12,8 +12,8 @@ SF = SymbolicUtils.SpecialFunctions
 # Test functions from Symbolics #
 #-------------------------------#
 
-for f ∈ SymbolicUtils.basic_monadic
-    fun = eval(:(ξ ->($f)(ξ)))
+for f in SymbolicUtils.basic_monadic
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -21,7 +21,7 @@ for f ∈ SymbolicUtils.basic_monadic
     @test isequal(fd, sym)
 end
 
-for f ∈ SymbolicUtils.monadic
+for f in SymbolicUtils.monadic
     # The polygamma and trigamma functions seem to be missing rules in ForwardDiff.
     # The abs rule uses conditionals and cannot be used with Symbolics.Num.
     # acsc, asech, NanMath.log2 and NaNMath.log10 are tested separately
@@ -29,7 +29,7 @@ for f ∈ SymbolicUtils.monadic
         continue
     end
 
-    fun = eval(:(ξ ->($f)(ξ)))
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -38,8 +38,8 @@ for f ∈ SymbolicUtils.monadic
 end
 
 # These are evaluated numerically. For some reason isequal evaluates to false for the symbolic expressions.
-for f ∈ (acsc, asech, NaNMath.log2, NaNMath.log10)
-    fun = eval(:(ξ ->($f)(ξ)))
+for f in (acsc, asech, NaNMath.log2, NaNMath.log10)
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, 1.0)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -47,12 +47,12 @@ for f ∈ (acsc, asech, NaNMath.log2, NaNMath.log10)
     @test fd ≈ Symbolics.value(substitute(sym, Dict(x => 1.0); fold = Val(true)))
 end
 
-for f ∈ SymbolicUtils.basic_diadic
+for f in SymbolicUtils.basic_diadic
     if f ∈ (//,)
         continue
     end
 
-    fun = eval(:(ξ ->($f)(ξ, 2.0)))
+    fun = eval(:(ξ -> ($f)(ξ, 2.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -60,12 +60,12 @@ for f ∈ SymbolicUtils.basic_diadic
     @test isequal(fd, unwrap_const(sym))
 end
 
-for f ∈ SymbolicUtils.diadic
+for f in SymbolicUtils.diadic
     if f ∈ (max, min, NaNMath.atanh, mod, rem, copysign, besselj, bessely, besseli, besselk)
         continue
     end
 
-    fun = eval(:(ξ ->($f)(ξ, 2.0)))
+    fun = eval(:(ξ -> ($f)(ξ, 2.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -73,8 +73,8 @@ for f ∈ SymbolicUtils.diadic
     @test isequal(fd, sym)
 end
 
-for f ∈ (NaNMath.atanh,)
-    fun = eval(:(ξ ->($f)(ξ)))
+for f in (NaNMath.atanh,)
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -82,8 +82,8 @@ for f ∈ (NaNMath.atanh,)
     @test isequal(fd, sym)
 end
 
-for f ∈ (besselj, bessely, besseli, besselk)
-    fun = eval(:(ξ ->($f)(ξ, 2)))
+for f in (besselj, bessely, besseli, besselk)
+    fun = eval(:(ξ -> ($f)(ξ, 2)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -97,13 +97,13 @@ end
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/d3002093beb88ff0b98ed178377961dfd55c1247/src/dual.jl#L599
 # and
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/d3002093beb88ff0b98ed178377961dfd55c1247/src/dual.jl#L683
-for f ∈ (hypot, muladd, fma)
-    fun = eval(:(ξ ->($f)(ξ, 2.0, 3.0)))
+for f in (hypot, muladd, fma)
+    fun = eval(:(ξ -> ($f)(ξ, 2.0, 3.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, 5.0)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
-    @test Num(fd) ≈ substitute(sym, Dict(x => 5.0); fold = Val(true)) atol=1e-15
+    @test Num(fd) ≈ substitute(sym, Dict(x => 5.0); fold = Val(true)) atol = 1.0e-15
 end
 
 @testset "fma and muladd on Num" begin
@@ -120,7 +120,8 @@ end
 
             wrapped = ntuple(
                 i -> iszero(mask & (1 << (i - 1))) ? values[i] :
-                     Num(values[i]), 3)
+                    Num(values[i]), 3
+            )
             numeric = f(wrapped...)
             @test numeric isa Num
             @test isequal(unwrap_const(unwrap(numeric)), f(values...))

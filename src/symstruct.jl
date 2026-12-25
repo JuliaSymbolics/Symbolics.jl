@@ -28,7 +28,7 @@ struct SymStruct{T}
         @assert wrapper_type(T) === SymStruct{T}
         # Ensure that the symbolic represents the correct type
         @assert symtype(x) === T
-        new{T}(x)
+        return new{T}(x)
     end
 end
 
@@ -36,6 +36,10 @@ is_wrapper_type(::Type{SymStruct}) = false
 is_wrapper_type(::Type{S}) where {T, S <: SymStruct{<:T}} = true
 wraps_type(::Type{S}) where {T, S <: SymStruct{T}} = T
 iswrapped(::SymStruct{T}) where {T} = true
+
+# A record symbolic is one value, not a collection, even though `SymStruct` iterates its
+# leaves. `SymbolicIndexingInterface` uses this to pick the scalar getter path.
+SymbolicIndexingInterface.symbolic_type(::Type{<:SymStruct}) = ScalarSymbolic()
 
 """
     $TYPEDSIGNATURES
@@ -62,7 +66,7 @@ SymbolicUtils.unwrap(x::SymStruct) = getfield(x, 1)
 SymbolicUtils.infer_vartype(::Type{SymStruct{T}}) where {T} = VartypeT
 
 function Base.isequal(a::SymStruct{T}, b::SymStruct{T}) where {T}
-    isequal(unwrap(a), unwrap(b))
+    return isequal(unwrap(a), unwrap(b))
 end
 Base.isequal(a::SymStruct{T}, b::SymbolicT) where {T} = isequal(unwrap(a), b)
 Base.isequal(a::SymbolicT, b::SymStruct{T}) where {T} = isequal(a, unwrap(b))
@@ -140,14 +144,16 @@ macro symstruct(T, opts = Expr(:block))
     T = esc(T)
     nocurly_name = esc(nocurly_name)
     temp_typevar = :S
-    push!(block.args, quote
-        function (::$(typeof(has_symwrapper)))(::Type{$temp_typevar}) where {$(where_args...), $temp_typevar <: $T}
-            true
+    push!(
+        block.args, quote
+            function (::$(typeof(has_symwrapper)))(::Type{$temp_typevar}) where {$(where_args...), $temp_typevar <: $T}
+                return true
+            end
+            function (::$(typeof(wrapper_type)))(::Type{$temp_typevar}) where {$(where_args...), $temp_typevar <: $T}
+                return isconcretetype($temp_typevar) ? $SymStruct{$temp_typevar} : $SymStruct{<:$temp_typevar}
+            end
         end
-        function (::$(typeof(wrapper_type)))(::Type{$temp_typevar}) where {$(where_args...), $temp_typevar <: $T}
-            isconcretetype($temp_typevar) ? $SymStruct{$temp_typevar} : $SymStruct{<:$temp_typevar}
-        end
-    end)
+    )
 
     literal_constructors = true
 
@@ -228,7 +234,7 @@ function __record_ctors_expr(raw_T, raw_where)
     raw_base = Meta.isexpr(raw_T, :curly) ? raw_T.args[1] : raw_T
     where_expr = Expr(:vect)
     append!(where_expr.args, map(QuoteNode, raw_where))
-    quote
+    return quote
         let T = $(esc(raw_base)), type_expr = $type_expr, where_args = $where_expr
             nf = try
                 fieldcount(T)
@@ -246,7 +252,7 @@ function __record_ctors_expr(raw_T, raw_where)
                         push!(call.args, Expr(:(::), argnames[i], argtypes[i]))
                     end
                     sig = isempty(where_args) ? call : Expr(:where, call, where_args...)
-                    Base.eval(@__MODULE__, Expr(:function, sig, body))
+                    return Base.eval(@__MODULE__, Expr(:function, sig, body))
                 end
                 for mask in 1:((1 << nf) - 1)
                     issym = [(mask >> (i - 1)) & 1 == 1 for i in 1:nf]
@@ -282,9 +288,11 @@ function __unwrap_option_value(val)
     return only(body)
 end
 
-function __field_shape_expr(T::Union{Symbol, Expr}, field::QuoteNode,
-                            where_args::Vector{Expr}, val::Union{Expr, Symbol})
-    quote
+function __field_shape_expr(
+        T::Union{Symbol, Expr}, field::QuoteNode,
+        where_args::Vector{Expr}, val::Union{Expr, Symbol}
+    )
+    return quote
         function (::$(typeof(field_shape)))(sym::Type{S}, ::Val{$field}) where {$(where_args...), S <: $T}
             val = $(esc(val))
             if val isa $(SymbolicUtils.Unknown)
@@ -296,12 +304,14 @@ function __field_shape_expr(T::Union{Symbol, Expr}, field::QuoteNode,
             elseif val isa $(Tuple{Vararg{UnitRange{Int}}})
                 return $(SymbolicUtils.ShapeVecT)(val)
             else
-                error("""
-                Invalid usage of `@symstruct` macro for type $($T). The shape for field \
-                $($field) was specified incorrectly. The result of the expression must be \
-                one of `SymbolicUtils.Unknown`, `AbstractVector{UnitRange{Int}}` or \
-                `Tuple{Vararg{UnitRange{Int}}}`. Found a value of type $(typeof(val)).
-                """)
+                error(
+                    """
+                    Invalid usage of `@symstruct` macro for type $($T). The shape for field \
+                    $($field) was specified incorrectly. The result of the expression must be \
+                    one of `SymbolicUtils.Unknown`, `AbstractVector{UnitRange{Int}}` or \
+                    `Tuple{Vararg{UnitRange{Int}}}`. Found a value of type $(typeof(val)).
+                    """
+                )
             end
         end
     end
@@ -319,13 +329,15 @@ end
         cur = cur.args[end]
     end
     cur.head = :block
-    push!(cur.args, quote
-        if @isdefined(FieldError)
-            throw(FieldError($T, name))
-        else
-            error("type $($T) has no field $(name). Available fields are $($(fieldnames(T)))")
+    push!(
+        cur.args, quote
+            if @isdefined(FieldError)
+                throw(FieldError($T, name))
+            else
+                error("type $($T) has no field $(name). Available fields are $($(fieldnames(T)))")
+            end
         end
-    end)
+    )
     return chain
 end
 
@@ -371,24 +383,26 @@ See [`SymbolicUtils.operation_hasname`](@ref).
 SymbolicUtils.operation_getname(::SymbolicGetproperty, args) = getname(args[1])
 
 function (f::SymbolicGetproperty{T})(x::SymbolicT) where {T}
-    unwrap(f(SymStruct{T}(x)))
+    return unwrap(f(SymStruct{T}(x)))
 end
 function (::SymbolicGetproperty{T, field})(x::SymStruct{T}) where {T, field}
-    _literal_getproperty(x, Val{field}())
+    return _literal_getproperty(x, Val{field}())
 end
 function (::SymbolicGetproperty{T, field})(x::T) where {T, field}
-    getproperty(x, field)
+    return getproperty(x, field)
 end
 
 function SymbolicUtils.promote_symtype(::SymbolicGetproperty{T, field}, x::SymbolicUtils.TypeT) where {T, field}
     @assert x == T
-    fieldtype(x, field)
+    return fieldtype(x, field)
 end
 
-function SymbolicUtils.promote_shape(::SymbolicGetproperty{T, field},
-                                     @nospecialize(x::SymbolicUtils.ShapeT)) where {T, field}
+function SymbolicUtils.promote_shape(
+        ::SymbolicGetproperty{T, field},
+        @nospecialize(x::SymbolicUtils.ShapeT)
+    ) where {T, field}
     @assert x isa SymbolicUtils.ShapeVecT && isempty(x)
-    field_shape(T, Val{field}())
+    return field_shape(T, Val{field}())
 end
 
 """
@@ -411,7 +425,8 @@ function _literal_getproperty(sym::SymStruct{T}, ::Val{name}) where {T, name}
     else
         args = ArgsT{VartypeT}((_struct,))
         val = BSImpl.Term{VartypeT}(
-            SymbolicGetproperty{T, name}(), args; type = fT, shape = fShape)
+            SymbolicGetproperty{T, name}(), args; type = fT, shape = fShape
+        )
     end
     # An unfilled field folds out of a literal as the sentinel marking it, and no wrapper
     # will take that - `Num` asserts a numeric symtype, `Arr` an array one. Wrap only a
@@ -432,7 +447,7 @@ Obtain the shape of the value obtained by accessing field `name` of type `T`. On
 implemented by `@symstruct` via the `shape` option.
 """
 function field_shape(::Type{T}, ::Val{name}) where {T, name}
-    shape_from_type(fieldtype(T, name))
+    return shape_from_type(fieldtype(T, name))
 end
 
 """
@@ -451,11 +466,11 @@ function SymbolicUtils.show_call(io::IO, @nospecialize(f::SymbolicGetproperty), 
         BSImpl.Term(; args) => print(io, args[1])
     end
     print(io, ".")
-    print(io, fname)
+    return print(io, fname)
 end
 
 function Base.show(io::IO, x::SymStruct)
-    show(io, unwrap(x))
+    return show(io, unwrap(x))
 end
 
 function SymbolicUtils.Code.function_to_expr(@nospecialize(f::SymbolicGetproperty), x::SymbolicT, st)
@@ -564,7 +579,7 @@ function symstruct_checkbounds(::Type{Bool}, s::SymStruct{T}, idx::Integer) wher
     return 1 <= idx <= symstruct_length(T)
 end
 function symstruct_checkbounds(s::SymStruct{T}, idx::Integer) where {T}
-    symstruct_checkbounds(Bool, s, idx) || throw(BoundsError(s, idx))
+    return symstruct_checkbounds(Bool, s, idx) || throw(BoundsError(s, idx))
 end
 
 """
@@ -624,11 +639,15 @@ end
         fname = fieldname(T, i)
         ftype = fieldtype(T, i)
         fieldval = Val{fieldname(T, i)}()
-        push!(body.args, :(if idx in $symstruct_field_range(T, $fieldval)
-            return $symstruct_field_getindex(s, $fieldval, idx)::$SymbolicT
-        else
-            idx -= $symstruct_field_length(T, $fieldval)
-        end))
+        push!(
+            body.args, :(
+                if idx in $symstruct_field_range(T, $fieldval)
+                    return $symstruct_field_getindex(s, $fieldval, idx)::$SymbolicT
+                else
+                    idx -= $symstruct_field_length(T, $fieldval)
+                end
+            )
+        )
     end
 
     return Expr(:block, Expr(:call, symstruct_checkbounds, :s, :idx), body, :(error("Unreachable")))
@@ -642,4 +661,3 @@ function Base.iterate(s::SymStruct{T}, i::Int) where {T}
     return (s[i], i + 1)
 end
 Base.eltype(s::SymStruct) = SymbolicT
-

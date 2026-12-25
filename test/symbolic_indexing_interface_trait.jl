@@ -2,8 +2,10 @@ using Symbolics
 using SymbolicUtils
 using SymbolicIndexingInterface
 
-@test all(symbolic_type.([SymbolicUtils.BasicSymbolic, Symbolics.Num, Complex{Symbolics.Num}, Symbolics.CallAndWrap]) .==
-          (ScalarSymbolic(),))
+@test all(
+    symbolic_type.([SymbolicUtils.BasicSymbolic, Symbolics.Num, Complex{Symbolics.Num}, Symbolics.CallAndWrap]) .==
+        (ScalarSymbolic(),)
+)
 @test symbolic_type(Symbolics.Arr) == ArraySymbolic()
 @variables x
 @test symbolic_type(x) == ScalarSymbolic()
@@ -21,7 +23,7 @@ using SymbolicIndexingInterface
 
 @variables x y z
 subs = Dict(x => 0.1, y => 2z)
-subs2 = merge(subs, Dict(z => 2x+3))
+subs2 = merge(subs, Dict(z => 2x + 3))
 
 @test Symbolics.value(symbolic_evaluate(x, subs)) == 0.1
 @test isequal(symbolic_evaluate(y, subs), 2z)

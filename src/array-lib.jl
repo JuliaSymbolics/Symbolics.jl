@@ -7,43 +7,43 @@ inner_unwrap(x) = x isa AbstractArray ? unwrap.(x) : x
 
 function wrapper_fn_from_idxs(x::Arr{T, N}, idxs...) where {T, N}
     any(i -> i isa Union{Num, BasicSymbolic{VartypeT}, Arr}, idxs) && return identity
-    
+
     nd = _indexed_ndims(idxs...)
     return nd == 0 ? is_wrapper_type(T) ? T : identity : Arr{T, nd}
 end
 wrapper_fn_from_idxs(x::Arr{T, N}, idx::SymbolicUtils.StableIndex{Int}) where {T, N} = T
 # Wrapped array should wrap the elements too
 function Base.getindex(x::Arr{T, N}, idx::CartesianIndex{N}) where {T, N}
-    if is_wrapper_type(T)
+    return if is_wrapper_type(T)
         T(unwrap(x)[idx])
     else
         unwrap(x)[idx]
     end
 end
 function Base.getindex(x::Arr, idx...)
-    wrapper_fn_from_idxs(x, idx...)(unwrap(x)[unwrap.(idx)...])
+    return wrapper_fn_from_idxs(x, idx...)(unwrap(x)[unwrap.(idx)...])
 end
 const SymIdxT = Union{Num, BasicSymbolic{VartypeT}}
 function Base.getindex(x::Arr, idx::SymIdxT, idxs...)
-    wrapper_fn_from_idxs(x, unwrap(idx), idxs...)(unwrap(x)[unwrap(idx), unwrap.(idxs)...])
+    return wrapper_fn_from_idxs(x, unwrap(idx), idxs...)(unwrap(x)[unwrap(idx), unwrap.(idxs)...])
 end
 function Base.getindex(x::Arr, i1, idx::SymIdxT, idxs...)
-    wrapper_fn_from_idxs(x, i1, unwrap(idx), idxs...)(unwrap(x)[(i1), unwrap(idx), unwrap.(idxs)...])
+    return wrapper_fn_from_idxs(x, i1, unwrap(idx), idxs...)(unwrap(x)[(i1), unwrap(idx), unwrap.(idxs)...])
 end
 function Base.getindex(x::Arr, i1::SymIdxT, idx::SymIdxT, idxs...)
-    wrapper_fn_from_idxs(x, unwrap(i1), unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(idx), unwrap.(idxs)...])
+    return wrapper_fn_from_idxs(x, unwrap(i1), unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(idx), unwrap.(idxs)...])
 end
 function Base.getindex(x::Arr, i1, i2, idx::SymIdxT, idxs...)
-    wrapper_fn_from_idxs(x, i1, i2, unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
+    return wrapper_fn_from_idxs(x, i1, i2, unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
 end
 function Base.getindex(x::Arr, i1::SymIdxT, i2, idx::SymIdxT, idxs...)
     return wrapper_fn_from_idxs(x, unwrap(i1), i2, unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
 end
 function Base.getindex(x::Arr, i1, i2::SymIdxT, idx::SymIdxT, idxs...)
-    wrapper_fn_from_idxs(x, i1, unwrap(i2), unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
+    return wrapper_fn_from_idxs(x, i1, unwrap(i2), unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
 end
 function Base.getindex(x::Arr, i1::SymIdxT, i2::SymIdxT, idx::SymIdxT, idxs...)
-    wrapper_fn_from_idxs(x, unwrap(i1), unwrap(i2), unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
+    return wrapper_fn_from_idxs(x, unwrap(i1), unwrap(i2), unwrap(idx), idxs...)(unwrap(x)[unwrap(i1), unwrap(i2), unwrap(idx), unwrap.(idxs)...])
 end
 
 import Base: +, -, *
@@ -55,17 +55,21 @@ struct SymWrapBroadcast <: Broadcast.BroadcastStyle end
 
 Broadcast.BroadcastStyle(::Type{T}) where {T <: Arr} = SymWrapBroadcast()
 
-Broadcast.BroadcastStyle(::SymWrapBroadcast,
-    ::Broadcast.BroadcastStyle) = SymWrapBroadcast()
+Broadcast.BroadcastStyle(
+    ::SymWrapBroadcast,
+    ::Broadcast.BroadcastStyle
+) = SymWrapBroadcast()
 Broadcast.BroadcastStyle(::SymWrapBroadcast, ::Broadcast.Unknown) = SymWrapBroadcast()
-Broadcast.BroadcastStyle(::SymbolicUtils.SymBroadcast,
-    ::SymWrapBroadcast) = Broadcast.Unknown()
+Broadcast.BroadcastStyle(
+    ::SymbolicUtils.SymBroadcast,
+    ::SymWrapBroadcast
+) = Broadcast.Unknown()
 
 unwrap_broadcasts(head, args...) = (unwrap_broadcast(head), unwrap_broadcasts(args...)...)
 unwrap_broadcasts() = ()
 unwrap_broadcast(x) = unwrap(x)
 function unwrap_broadcast(bc::Broadcast.Broadcasted{SymWrapBroadcast})
-    Broadcast.Broadcasted{SymbolicUtils.SymBroadcast{VartypeT}}(bc.f, unwrap_broadcasts(bc.args...), bc.axes)
+    return Broadcast.Broadcasted{SymbolicUtils.SymBroadcast{VartypeT}}(bc.f, unwrap_broadcasts(bc.args...), bc.axes)
 end
 
 function Base.copy(bc::Broadcast.Broadcasted{SymWrapBroadcast})
@@ -285,7 +289,7 @@ for Tf in (BasicSymbolic, Any), Tr in (BasicSymbolic, Any)
 end
 
 function LinearAlgebra.dot(x::Arr{T}, y::Arr{T}) where {T}
-    T(LinearAlgebra.dot(unwrap(x), unwrap(y)))
+    return T(LinearAlgebra.dot(unwrap(x), unwrap(y)))
 end
 
 #################### REGISTRATION ################
@@ -306,6 +310,17 @@ end
     size = size(x)
     eltype = eltype(x)
     ndims = ndims(x)
+end
+
+@register_array_symbolic LinearAlgebra.normalize(x::AbstractArray, p::Real) begin
+    size = size(x)
+    eltype = eltype(x)
+    ndims = ndims(x)
+    signatures = [
+        (SymbolicT, Real), (Arr, Real),
+        (AbstractArray{<:SymbolicT}, Real), (AbstractArray{<:Num}, Real),
+        (SymbolicT, Num), (Arr, Num),
+    ]
 end
 
 @register_symbolic LinearAlgebra.tr(x::AbstractMatrix)
