@@ -27,6 +27,78 @@ ir = IRStructure{SymReal}()
     @test all(isnan, out)
 end
 
+include("sparse_reshape_writes.jl")
+@testset "codegen_function sparse reshape writes" begin
+    test_sparse_reshape_writes() do rhs, args, skipzeros
+        return last(
+            Symbolics.codegen_function(
+                IRStructure{SymReal}(), rhs, [args]; iip_config = (false, true), checkbounds = true, skipzeros
+            )
+        )
+    end
+end
+
+@testset "codegen_function sparse wrapper writes" begin
+    test_sparse_wrapper_writes() do rhs, args, skipzeros
+        return last(
+            Symbolics.codegen_function(
+                IRStructure{SymReal}(), rhs, [args]; iip_config = (false, true), checkbounds = true, skipzeros
+            )
+        )
+    end
+end
+
+@testset "codegen_function with a rank-three sparse reshape into a dense destination" begin
+    test_rank_three_dense_writes() do rhs, args, skipzeros
+        return Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [args]; checkbounds = true, skipzeros
+        )
+    end
+end
+
+@testset "codegen_function with a sparse wrapper into the buffer from similar(f(args))" begin
+    test_similar_destination_writes() do rhs, args, skipzeros
+        return Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [args]; checkbounds = true, skipzeros
+        )
+    end
+end
+
+@testset "codegen_function with a rank-three sparse reshape" begin
+    @variables a
+    rhs = reshape(sparse([1, 2], [1, 2], [a, 2a], 2, 2), 2, 1, 2)
+    oop, iip = Symbolics.codegen_function(IRStructure{SymReal}(), rhs, [[a]])
+    f, f! = eval(oop), eval(iip)
+
+    result = @invokelatest f([3.0])
+    @test size(result) == (2, 1, 2)
+    @test vec(collect(result)) == [3.0, 0.0, 0.0, 6.0]
+
+    storage = sparse([1, 2], [1, 2], fill(NaN, 2), 2, 2)
+    out = reshape(storage, size(rhs))
+    @invokelatest f!(out, [3.0])
+    @test vec(collect(out)) == [3.0, 0.0, 0.0, 6.0]
+    @test nnz(storage) == 2
+end
+
+@testset "codegen_function with a stored zero in a $name" for (name, wrap) in (
+        ("transposed reshape", transpose),
+        ("adjoint reshape", adjoint),
+        ("transposed full view of a reshape", x -> transpose(view(x, :, :))),
+    )
+    @variables a
+    rhs = wrap(reshape(sparse([1, 2], [1, 2], [7.0, 0.0], 2, 2), 4, 1))
+    for (skipzeros, expected) in ((false, [7.0 0.0 0.0 0.0]), (true, [7.0 0.0 0.0 NaN]))
+        _, iip = Symbolics.codegen_function(
+            IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros
+        )
+        f! = eval(iip)
+        out = sparse([1, 1], [1, 4], [NaN, NaN], 1, 4)
+        @invokelatest f!(out, [0.0])
+        @test isequal(collect(out), expected)
+    end
+end
+
 @testset "Multiple arguments" begin
     h = [
         a + b + c1 + c2,
