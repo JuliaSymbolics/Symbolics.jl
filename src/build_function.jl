@@ -263,7 +263,7 @@ function _build_function(
     if SymbolicUtils.isarrayop(op) && !haskey(states.rewrites, :arrayop_output)
         states.rewrites[:arrayop_output] = outsym
     end
-    iip_expr = conv(iip_expr, states)
+    iip_expr = use_mul_into!(conv(iip_expr, states), copy!)
 
     if !checkbounds
         @assert Meta.isexpr(oop_expr, :function)

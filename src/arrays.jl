@@ -268,6 +268,89 @@ function broadcast_assign!(dst, src)
     return dst .= src
 end
 
+const BlasEltype = Union{Float32, Float64, ComplexF32, ComplexF64}
+const DenseOrView{T, N} = Union{Array{T, N}, SubArray{T, N, <:Array{T}}}
+
+# `A * B` is `mul!` into a new column-major array, so only these layouts are sure to
+# reach the same kernel, and give bitwise equal results, when writing into `out`.
+_is_column_major(x::Array) = true
+function _is_column_major(x::SubArray)
+    return x isa StridedArray && stride(x, 1) == 1 &&
+        (ndims(x) == 1 || stride(x, 2) >= size(x, 1))
+end
+
+# Compares the parents' whole address ranges: `Base.mightalias` misses distinct arrays
+# made by `unsafe_wrap` over the same memory.
+function _shares_memory(x, y)
+    x === y && return true  # `mul!` rejects this even when empty, with no addresses to overlap
+    px, py = parent(x), parent(y)
+    return pointer(px) < pointer(py) + sizeof(py) && pointer(py) < pointer(px) + sizeof(px)
+end
+
+"""
+    $(TYPEDSIGNATURES)
+
+Equivalent to `copyfn(out, A * B)`, but does not allocate the product when it can safely be
+computed directly into `out` with `mul!`.
+"""
+function mul_into!(
+        copyfn::F, out::DenseOrView{T, N}, A::DenseOrView{T, 2}, B::DenseOrView{T, N}
+    ) where {F, T <: BlasEltype, N}
+    if isconcretetype(T) && # `T` can be a union of the BLAS types
+            size(A, 2) == size(B, 1) && size(out) == (size(A, 1), Base.tail(size(B))...) &&
+            !Base.has_offset_axes(out, A, B) &&
+            _is_column_major(out) && _is_column_major(A) && _is_column_major(B) &&
+            !_shares_memory(out, A) && !_shares_memory(out, B)
+        return mul!(out, A, B)
+    end
+    return copyfn(out, A * B)
+end
+mul_into!(copyfn::F, out, A, B) where {F} = copyfn(out, A * B)
+
+# a splatted argument stands for any number of operands
+_is_binary_call(ex, f) = Meta.isexpr(ex, :call, 3) && ex.args[1] === f &&
+    !any(arg -> Meta.isexpr(arg, :...), ex.args)
+
+# `name = value`, with or without `local`
+function _assignment(ex)
+    Meta.isexpr(ex, :local, 1) && (ex = ex.args[1])
+    return Meta.isexpr(ex, :(=), 2) ? ex : nothing
+end
+
+_count_uses(ex, name) = ex === name ? 1 :
+    ex isa Expr ? sum(arg -> _count_uses(arg, name), ex.args; init = 0) : 0
+
+"""
+    $(TYPEDSIGNATURES)
+
+Rewrite `copyfn(out, a * b)` in generated code to `mul_into!(copyfn, out, a, b)`, including
+when the product is first assigned to a temporary used nowhere else.
+
+This runs on the final code, where a symbolic product that the caller bound to a name (an
+argument, an assignment, a rewrite rule) already appears as that name and is left alone.
+"""
+function use_mul_into!(code, copyfn, root = code)
+    code isa Expr || return code
+    if _is_binary_call(code, copyfn) && _is_binary_call(code.args[3], *)
+        code.args = Any[mul_into!, copyfn, code.args[2], code.args[3].args[2:3]...]
+    elseif code.head === :block
+        for i in (length(code.args) - 1):-1:1
+            product = _assignment(code.args[i])
+            product === nothing && continue
+            name, value = product.args
+            name isa Symbol && _is_binary_call(value, *) || continue
+            next = _assignment(code.args[i + 1])
+            call = next === nothing ? code.args[i + 1] : next.args[2]
+            _is_binary_call(call, copyfn) && call.args[2] isa Symbol &&
+                call.args[3] === name && _count_uses(root, name) == 2 || continue
+            call.args = Any[mul_into!, copyfn, call.args[2], value.args[2:3]...]
+            deleteat!(code.args, i)
+        end
+    end
+    foreach(arg -> use_mul_into!(arg, copyfn, root), code.args)
+    return code
+end
+
 function inplace_expr(x, out_array, intermediates = nothing)
     x = unwrap(x)
     if SymbolicUtils.isarrayop(x) && x.term === nothing
