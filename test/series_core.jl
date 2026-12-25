@@ -95,4 +95,16 @@ _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
         @test _series_coeff_at(t, 1) == 10
         @test _series_scale(0, s) |> isempty
     end
+    @testset "result dictionaries" begin
+        d = Symbolics.SeriesDict(0 // 1 => 1, 1 // 1 => 2)
+        s = TruncatedSeries(d, 3 // 1)
+        @test s.coeffs === d    # the constructor keeps the dictionary
+        @test (s + s).coeffs !== d && (s * s).coeffs !== d
+        @test d == Symbolics.SeriesDict(0 // 1 => 1, 1 // 1 => 2)
+        @variables y
+        p, q = expand_series(sin(y), y, 4), expand_series(sin(y), y, 4)
+        @test p.coeffs !== q.coeffs && p.coeffs == q.coeffs
+        delete!(p.coeffs, 1 // 1)
+        @test expand_series(sin(y), y, 4).coeffs == q.coeffs
+    end
 end

@@ -10,9 +10,10 @@ taylor_coeff
 
 ## Laurent / Puiseux series expansion
 
-While [`taylor`](@ref) and [`taylor_coeff`](@ref) require an *analytic* (ordinary Taylor)
-series and raise an error at a singularity, [`expand_series`](@ref) returns the full
-truncated expansion of an expression, automatically selecting:
+[`taylor`](@ref) and [`taylor_coeff`](@ref) compute Taylor coefficients by differentiation
+at the expansion point, so singular expressions give nonfinite coefficients or raise an
+error. [`expand_series`](@ref) returns the full truncated expansion of an expression,
+automatically selecting:
 
   * a **Taylor** series when the expression is analytic at the point (non-negative integer
     exponents),
@@ -24,20 +25,6 @@ are preserved symbolically rather than approximated as floating-point numbers).
 
 ```@docs
 expand_series
-```
-
-### Example
-
-```julia
-julia> using Symbolics
-
-julia> @variables x;
-
-julia> expand_series(exp(x)/x, x, 3)        # Laurent: simple pole at 0
-x^-1 + 1 + (1//2)*x + (1//6)*x^2 + O(x^3)
-
-julia> expand_series(sqrt(x), x, 2)         # Puiseux: branch point at 0
-x^(1//2) + O(x^2)
 ```
 
 ### Limitations
@@ -84,6 +71,8 @@ the limits are explicit rather than silently wrong:
   * **Multivariate (joint) series** are not supported. `expand_series` expands in a single
     variable; other symbols appear only inside the coefficients, not as a second expansion
     variable. There is no simultaneous `O(xⁱyʲ)` truncation.
+  * **Dual-number expansion points** are rejected: `expand_series` cannot be differentiated
+    with respect to `x0`, for example with ForwardDiff.
   * **Expansion about `x = ∞`** is not supported directly. Substitute `x → 1/t` and expand
     about `t = 0` if an asymptotic expansion at infinity is required.
 

@@ -9,9 +9,11 @@ A truncated power/Laurent/Puiseux series `Σ coeffs[e] * (var - x0)^e + O((var -
 `coeffs` maps an exponent `e` (`Rational{Int}`) to its coefficient (an `Int`, a
 `Rational{Int}`, a `Float64`, or a symbolic value); only exponents below `order` are kept and zero
 coefficients are dropped. `var` is the expansion variable (`nothing` for a series built
-without one, printed as `x`) and `x0` the expansion point (default `0`). Immutable: arithmetic
-(`+`, `*`) returns new values, and is only defined between series with the same variable and
-expansion point.
+without one, printed as `x`) and `x0` the expansion point (default `0`). Arithmetic (`+`,
+`*`) is only defined between series with the same variable and expansion point.
+
+The coefficient dictionary is mutable. Expansion and arithmetic return fresh dictionaries.
+The direct constructor retains the supplied dictionary.
 """
 struct TruncatedSeries
     coeffs::SeriesDict
@@ -50,6 +52,7 @@ function _has_float(c)
     u = unwrap_const(unwrap(c))
     u isa Number && return u isa AbstractFloat
     iscall(u) || return false
+    # not `SymbolicUtils.query`, which does not visit the coefficient `0.5` of `0.5a`
     return any(_has_float, arguments(u))
 end
 
@@ -350,7 +353,12 @@ function Base.show(io::IO, s::TruncatedSeries)
     return print(io, String(take!(io2)))
 end
 
-_series_has_var(expr, x) = SymbolicUtils.query(isequal(unwrap(x)), unwrap(expr))
+# `occursin_info` for an integral, whose limits can hold `x` and whose variable is bound
+function _series_has_var(expr, x)
+    u, ux = unwrap(expr), unwrap(x)
+    u isa SymbolicT && _has_integral(u) && return occursin_info(ux, u, false)
+    return SymbolicUtils.query(isequal(ux), u)
+end
 
 _nseries(expr, x, order::Integer) = _nseries(expr, x, Rational{Int}(order))
 # Drops the coefficients proven to be zero by `_certified_sign`: the leading ones, or all of
@@ -369,8 +377,52 @@ function _drop_exact_zeros!(s; leading_only = true)
     return s
 end
 
+const _SERIES_CACHE = :Symbolics_expand_series_cache
+
+# Within one `expand_series` call, the series of each subexpression is computed once for the
+# largest cutoff asked, and lower cutoffs are truncations of it, so nested expressions such as
+# `sqrt(1 + sin(sqrt(1 + sin(x))))` are not expanded again at each level
 function _nseries(expr, x, order::Rational{Int})
-    return _drop_exact_zeros!(_nseries_impl(expr, x, order))
+    cache = get(task_local_storage(), _SERIES_CACHE, nothing)
+    cache === nothing && return _drop_exact_zeros!(_nseries_impl(expr, x, order))
+    key = (unwrap(expr), unwrap(x))
+    s = get(cache, key, nothing)
+    if s === nothing || s.order < order
+        s = _drop_exact_zeros!(_nseries_impl(expr, x, order))
+        cache[key] = s
+    end
+    t = s.order == order ? TruncatedSeries(copy(s.coeffs), s.order, s.var, s.x0) :
+        _series_truncate(s, order)
+    return _drop_exact_zeros!(t)
+end
+
+_is_held(u, op) = SymbolicUtils.isterm(u) && operation(u) === op
+
+# `Σ args`, adding the coefficients of each exponent once
+function _nseries_sum(args, x, order::Rational{Int})
+    terms = Dict{Rational{Int}, Vector{SeriesCoeff}}()
+    o = order
+    for arg in args
+        s = _nseries(arg, x, order)
+        o = min(o, s.order)
+        for (e, c) in s.coeffs
+            push!(get!(() -> SeriesCoeff[], terms, e), c)
+        end
+    end
+    d = SeriesDict(e => _sum_coeffs(cs) for (e, cs) in terms if e < o)
+    return TruncatedSeries(_ts_clean(d, o), o)
+end
+
+# numbers are added with `_ts_add`, and symbolic values in one `add_worker`
+function _sum_coeffs(cs)
+    length(cs) == 1 && return only(cs)
+    n, syms = 0, SymbolicUtils.ArgsT{VartypeT}()
+    for c in cs
+        c isa SymbolicT ? push!(syms, c) : (n = _ts_add(n, c))
+    end
+    isempty(syms) && return n
+    s = length(syms) == 1 ? only(syms) : SymbolicUtils.add_worker(VartypeT, syms)
+    return _ts_add(s, n)
 end
 
 function _nseries_impl(expr, x, order::Rational{Int})
@@ -381,14 +433,16 @@ function _nseries_impl(expr, x, order::Rational{Int})
 
     _series_has_var(u, ux) || return _series_monomial(_closed_const(u), 0, order)
 
-    if SymbolicUtils.isadd(u)
-        acc = _series_zero(order)
-        for arg in arguments(u)
-            acc = acc + _nseries(arg, x, order)
-        end
-        return acc
+    # arithmetic held by `Symbolics.term`, as `term(/, 1, x)`, is expanded as the canonical one
+    if SymbolicUtils.isadd(u) || _is_held(u, +)
+        return _nseries_sum(arguments(u), x, order)
 
-    elseif SymbolicUtils.ismul(u)
+    elseif _is_held(u, -)
+        args = arguments(u)
+        neg = _series_scale(-1, _nseries(last(args), x, order))
+        return length(args) == 1 ? neg : _nseries(first(args), x, order) + neg
+
+    elseif SymbolicUtils.ismul(u) || _is_held(u, *)
         args = arguments(u)
         lead = [_lead_exp(a, x).exponent for a in args]
         n0 = sum(lead)
@@ -400,11 +454,11 @@ function _nseries_impl(expr, x, order::Rational{Int})
         end
         return _series_truncate(acc, order)
 
-    elseif SymbolicUtils.isdiv(u)
+    elseif SymbolicUtils.isdiv(u) || (_is_held(u, /) && length(arguments(u)) == 2)
         num, den = arguments(u)
         return _nseries_div(num, den, x, order)
 
-    elseif SymbolicUtils.ispow(u)
+    elseif SymbolicUtils.ispow(u) || (_is_held(u, ^) && length(arguments(u)) == 2)
         base, expo = arguments(u)
         e = value(expo)
         q = _exp_rational(e)
@@ -437,6 +491,12 @@ function _nseries_impl(expr, x, order::Rational{Int})
                 return _nseries_ifelse(u, x, order)
             op === hypot && length(args) == 2 && return _nseries_hypot(u, x, order)
             if op === clamp && length(args) == 3
+                # equal bounds give a constant, also at a kink of the inner `max`
+                lo, hi = args[2], args[3]
+                (
+                    isequal(lo, hi) || !_series_has_var(lo, ux) && !_series_has_var(hi, ux) &&
+                        _certified_sign(wrap(lo) - wrap(hi)) === 0
+                ) && return _nseries(hi, x, order)
                 lo_bound = Symbolics.term(max, args[1], args[2])
                 return _nseries(Symbolics.term(min, lo_bound, args[3]), x, order)
             end
@@ -500,11 +560,11 @@ function _closed_const(u)
     end
     # checked before and after folding: folding finds poles such as csc(π), but can
     # also cancel an invalid part such as sqrt(-2)^2
-    _is_finite_coeff(cval) || throw(ArgumentError("$u is not finite"))
+    _is_finite_coeff(cval) || throw(ArgumentError(lazy"$u is not finite"))
     cval = _fold_exact_numeric(cval)
     # a constant proven to be exactly zero, such as log(1), is stored as 0
     cval isa SymbolicT && _certified_sign(cval) == 0 && (cval = 0)
-    _is_finite_coeff(cval) || throw(ArgumentError("$u is not finite"))
+    _is_finite_coeff(cval) || throw(ArgumentError(lazy"$u is not finite"))
     return cval
 end
 
@@ -536,7 +596,7 @@ function _estimate_lead_exp(expr, x, start, cap)
         return s === 0 ? _LeadingExponent(cap, false, 0) :
             _LeadingExponent(0 // 1, true, s)
     end
-    if SymbolicUtils.ismul(u)
+    if SymbolicUtils.ismul(u) || _is_held(u, *)
         e, found, s = 0 // 1, true, 1
         for arg in arguments(u)
             lead = _lead_exp(arg, x; start, cap)
@@ -545,7 +605,7 @@ function _estimate_lead_exp(expr, x, start, cap)
             s = _multiply_signs(s, lead.sign)
         end
         return _LeadingExponent(e, found, s)
-    elseif SymbolicUtils.isdiv(u)
+    elseif SymbolicUtils.isdiv(u) || (_is_held(u, /) && length(arguments(u)) == 2)
         num, den = arguments(u)
         nv = _lead_exp(num, x; start, cap)
         dv = _lead_exp(den, x; start, exact = true)
@@ -574,7 +634,7 @@ function _probe_lead_exp(expr, x, start, cap)
 end
 
 function _rational_power(u)
-    if SymbolicUtils.ispow(u)
+    if SymbolicUtils.ispow(u) || (_is_held(u, ^) && length(arguments(u)) == 2)
         base, expo = arguments(u)
         q = _exp_rational(value(expo))
         q === nothing || return (base, q)
@@ -735,20 +795,20 @@ function _iroot(n::BigInt, k::Int)
 end
 
 function _requires_positive_x(expr, x)
-    u = unwrap(expr)
-    u isa SymbolicT && iscall(u) && !isequal(u, unwrap(x)) || return false
-    operation(u) in (ifelse, ifelse_branching) && return false
-    power = _rational_power(u)
-    if power !== nothing
+    u, ux = unwrap(expr), unwrap(x)
+    u isa SymbolicT || return false
+    # the branches of a conditional are not visited
+    unbranched(t) = iscall(t) && !(operation(t) in (ifelse, ifelse_branching))
+    return SymbolicUtils.query(u; recurse = unbranched) do t
+        unbranched(t) && !isequal(t, ux) || return false
+        power = _rational_power(t)
+        power === nothing && return false
         base, q = power
-        if iseven(denominator(q))
-            lead = _lead_exp(base, x)
-            e = lead.exponent
-            lead.found && lead.sign == 1 && isodd(numerator(e)) && isodd(denominator(e)) &&
-                return true
-        end
+        iseven(denominator(q)) || return false
+        lead = _lead_exp(base, x)
+        e = lead.exponent
+        return lead.found && lead.sign == 1 && isodd(numerator(e)) && isodd(denominator(e))
     end
-    return any(a -> _requires_positive_x(a, x), arguments(u))
 end
 
 function _check_real_pow(
@@ -809,37 +869,55 @@ function _sym_call(op, c)
     return _fold_exact_numeric(unwrap(sc))
 end
 
-# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly; `log(b)` is a float when
-# `d` has one, so `exp2(100.0x)` takes the exact path of `exp(100.0x)`
+# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly. `log(b)` is held exact,
+# and a float `log(b)` gives the terms a float in `d` reaches, so `exp2(100.0x)` takes the
+# overflow-safe path of `exp(100.0x)`
 function _nseries_exp_base(op, arg, x, order::Rational{Int})
     b = op === exp2 ? 2 : 10
     c0, delta = _split_const(op, arg, x, order)
-    lb = any(v -> v isa AbstractFloat, values(delta.coeffs)) ? log(Float64(b)) :
-        Symbolics.term(log, b)
-    s = _compose_exact(_exp_coeff, _series_scale(lb, delta), order)
+    s = _compose_exact(_exp_coeff, _series_scale(Symbolics.term(log, b), delta), order)
+    if any(v -> v isa AbstractFloat, values(delta.coeffs))
+        sf = _compose_exact(_exp_coeff, _series_scale(log(Float64(b)), delta), order)
+        d = copy(s.coeffs)
+        for e in _float_exponents(_exp_coeff, _ -> false, delta, order)
+            haskey(sf.coeffs, e) ? (d[e] = sf.coeffs[e]) : delete!(d, e)
+        end
+        s = TruncatedSeries(_ts_clean(d, order), order)
+    end
     _iszero(c0) && return s
     p = c0 isa _Exact ? something(_exact_arith(^, (b, c0)), Symbolics.term(^, b, c0)) :
         _sym_call(op, c0)
     return _series_scale(p, s)
 end
 
-# `hypot(a, b) = sqrt(a^2 + b^2)`; with a float constant term, `a` and `b` are first divided
-# by the larger one, so `hypot(1e200 + x, 1e200)` does not overflow
+# `hypot(a, b) = sqrt(a^2 + b^2)`. With a float constant term and numeric coefficients, `a`
+# and `b` are divided by the larger constant and expanded in exact arithmetic, and the scale
+# is applied before rounding, so neither `hypot(1e200 + x, 1e200)` nor high terms of
+# `hypot(0.01, x)` overflow or underflow
 function _nseries_hypot(u, x, order::Rational{Int})
     a, b = map(wrap, arguments(u))
     o = max(order, 1 // 1)
     sa, sb = _nseries(a, x, o), _nseries(b, x, o)
     const_term(t) = _series_valuation(t) < 0 ? nothing : value(_series_coeff_at(t, 0))
     cs = (const_term(sa), const_term(sb))
-    if all(c -> c isa _Real, cs) && any(c -> c isa AbstractFloat, cs)
+    numeric(t) = all(c -> c isa _Real && isfinite(c), values(t.coeffs))
+    if all(c -> c isa _Real, cs) && any(c -> c isa AbstractFloat, cs) && numeric(sa) &&
+            numeric(sb)
         s = Float64(maximum(abs, cs))
         if s > 0 && isfinite(s)
-            sa, sb = _series_scale(1 / s, sa), _series_scale(1 / s, sb)
-            w = sa * sa + sb * sb
+            S = Rational{BigInt}(s)
+            exact(t) = TruncatedSeries(
+                SeriesDict(e => _narrow_coeff(Rational{BigInt}(c) / S) for (e, c) in t.coeffs),
+                t.order
+            )
+            ea, eb = exact(sa), exact(sb)
+            w = ea * ea + eb * eb
             c0 = _series_coeff_at(w, 0)
             g = _unit_tail(w, 0 // 1, c0, order)
             acc = _compose_exact(k -> _binom_coeff(1 // 2, k), g, order)
-            return _series_scale(s * sqrt(c0), acc)
+            r = BigFloat(s) * sqrt(BigFloat(c0))
+            d = SeriesDict(e => Float64(r * c) for (e, c) in acc.coeffs)
+            return TruncatedSeries(_ts_clean(d, order), order)
         end
     end
     return _nseries(sqrt(a^2 + b^2), x, order)
@@ -945,11 +1023,15 @@ function _taylor_derivs(f, y, c0, K::Int)
     # not 0, as `1.0 + big(0)` is a `BigFloat`
     c0 = c0 isa _Exact && !iszero(c0) ? big(c0) : c0
     at_c0 = SymbolicUtils.Substituter{false}(y => c0, symdiff_substitute_filter)
+    # folding evaluates an integral over `0 .. 0`; only for integrals, as it rounds exact values
+    fold = _has_integral(unwrap(f))
+    ds = Vector{Union{Number, SymbolicT}}(undef, K + 1)
     cur = expand_derivatives(f)
-    return map(0:K) do k
+    for k in 0:K
         k > 0 && (cur = expand_derivatives(D(cur)))
-        value(at_c0(cur))
+        ds[k + 1] = value(fold ? substitute_in_deriv(cur, y => c0; fold = Val(true)) : at_c0(cur))
     end
+    return ds
 end
 
 _is_finite_coeff(c::Number) = isfinite(c)
@@ -1006,8 +1088,7 @@ function _check_finite(c, expr, x)
     _is_finite_coeff(c) && return nothing
     throw(
         ArgumentError(
-            "$expr is not analytic at $x = 0 (a Taylor coefficient is $c); its series " *
-                "expansion is not supported"
+            lazy"$expr is not analytic at $x = 0 (a Taylor coefficient is $c); its series expansion is not supported"
         )
     )
 end
@@ -1125,7 +1206,7 @@ function _nseries_ifelse(u, x, order)
 end
 
 function _not_smooth(ex, x)
-    return ArgumentError("$(ex) is not smooth at $x = 0 and has no series expansion there")
+    return ArgumentError(lazy"$(ex) is not smooth at $x = 0 and has no series expansion there")
 end
 
 # The arguments of `op` (`max` or `min`) whose constant terms `cs` are extreme, or `nothing`
@@ -1283,7 +1364,7 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
     end
     c0, delta = _split_const(g, arg, x, order)
     _outside_domain(g, (c0,)) &&
-        throw(ArgumentError("$(g)($(arg)) has no finite real value at $x = 0"))
+        throw(ArgumentError(lazy"$(g)($(arg)) has no finite real value at $x = 0"))
     if g in (abs, sign, signbit, floor, ceil, trunc)
         center = _fold_exact_numeric(c0)
         center = something(_exact_rational(center), center)
@@ -1617,8 +1698,9 @@ end
 Expand `expr` as a truncated series in `x` about `x = x0`, up to (but not including) the
 exponent `order`, returning a `TruncatedSeries` `Σ cₑ·(x - x0)^e + O((x-x0)^order)`.
 
-Unlike [`taylor`](@ref)/[`taylor_coeff`](@ref), which require an analytic (Taylor) series
-and error on singularities, `expand_series` returns the full expansion:
+Unlike [`taylor`](@ref)/[`taylor_coeff`](@ref), which compute Taylor coefficients by
+differentiation at the expansion point, so that singular expressions give nonfinite
+coefficients or raise an error, `expand_series` returns the full expansion:
 
   * a **Taylor** series when `expr` is analytic at `x0` (non-negative integer exponents),
   * a **Laurent** series when `expr` has a pole (negative integer exponents), and
@@ -1629,6 +1711,9 @@ symbolic rather than being approximated as floats). Float inputs give `Float64`
 coefficients wherever a float enters the computation; a float exponent is converted with
 `rationalize` (`x^0.5` is expanded as `x^(1//2)`). Complex-valued expressions are not
 supported and raise an `ArgumentError`.
+
+The coefficient dictionary of the result is mutable. Expansion and arithmetic return fresh
+dictionaries.
 
 Examples
 ========
@@ -1655,6 +1740,10 @@ function expand_series(expr, x, order; x0 = 0)
     xu = unwrap(x)
     xu isa SymbolicT && (issym(xu) || iscall(xu) && !(operation(xu) in (+, *, /, ^))) ||
         throw(ArgumentError("the expansion variable must be a variable, got $x"))
+    v0 = value(x0)
+    # a center such as a ForwardDiff dual number, through which the series is not differentiated
+    v0 isa Number && !(v0 isa Union{_Real, AbstractIrrational, Complex}) &&
+        throw(ArgumentError(lazy"the expansion point must be a real number or a symbolic constant, got a $(typeof(v0))"))
     _series_has_var(x0, xu) && throw(ArgumentError("the expansion point $x0 depends on $x"))
     _has_differential(e) && (e = expand_derivatives(e))
     if !_iszero(unwrap(x0))
@@ -1665,7 +1754,14 @@ function expand_series(expr, x, order; x0 = 0)
             filterer = t -> symdiff_substitute_filter(t) && _series_has_var(t, xu)
         )
     end
-    s = _drop_exact_zeros!(_nseries(e, x, Rational{Int}(order)); leading_only = false)
+    tls = task_local_storage()
+    own = !haskey(tls, _SERIES_CACHE)
+    own && (tls[_SERIES_CACHE] = IdDict{Tuple{Any, Any}, TruncatedSeries}())
+    s = try
+        _drop_exact_zeros!(_nseries(e, x, Rational{Int}(order)); leading_only = false)
+    finally
+        own && delete!(tls, _SERIES_CACHE)
+    end
     return TruncatedSeries(s.coeffs, s.order, xu, unwrap_const(unwrap(x0)))
 end
 

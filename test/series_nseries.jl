@@ -10,6 +10,11 @@ using Test
 _near_one(y) = 1 + 1.0e-20 * cos(y)
 @register_symbolic _near_one(y)
 
+# a registered function with a derivative rule, expanded through the generic derivative loop
+_cubic(y) = 1 + 2y + 3y^2 + 4y^3
+@register_symbolic _cubic(y)
+Symbolics.@register_derivative _cubic(y) 1 2 + 6y + 12y^2
+
 # coeff of x^e from _nseries, as a plain value
 nc(expr, e, order) = value(_series_coeff_at(_nseries(expr, x, order), Rational{Int}(e)))
 
@@ -920,4 +925,103 @@ end
         cs = values(expand_series(f, x, 4).coeffs)
         @test !any(c -> occursin(r"\d{25}", string(c)), cs)
     end
+end
+
+@testset "integrals with x in a limit or as their own variable" begin
+    @variables t e
+    s = expand_series(Integral(t in (0, e))(t^2), e, 5)
+    @test get(s.coeffs, 3 // 1, 0) == 1 // 3
+    # `t` is bound by the integral, so it is a constant in `t`
+    g = Integral(t in (0, 1))(t)
+    h = expand_series(g, t, 3)
+    @test collect(keys(h.coeffs)) == [0 // 1] && isequal(h.coeffs[0 // 1], value(g))
+end
+
+@testset "arithmetic held by Symbolics.term" begin
+    cases = (
+        (Symbolics.term(/, 1, x), 1 / x, 0), (Symbolics.term(+, 1, 1 / x), 1 + 1 / x, 0),
+        (Symbolics.term(*, 1 / x, x + x^2), 1 + x, 2), (Symbolics.term(-, x, 1 / x), x - 1 / x, 1),
+        (Symbolics.term(^, x, -1), 1 / x, 1),
+    )
+    for (held, canonical, n) in cases
+        @test expand_series(held, x, n).coeffs == expand_series(canonical, x, n).coeffs
+    end
+    @test expand_series(Symbolics.term(/, 1, x), x, 0).coeffs == Dict(-1 // 1 => 1)
+    # terms of one exponent are added once, and cancel exactly
+    @test isempty(expand_series(Symbolics.term(+, sin(x), -x, x^3 / 6, a * x^2, -a * x^2), x, 5))
+end
+
+@testset "exp2 and exp10 keep the terms a float does not reach exact" begin
+    l2 = Symbolics.term(log, 2)
+    for f in (exp2, exp10)
+        s4, s5 = expand_series(f(x + 0.5x^4), x, 4), expand_series(f(x + 0.5x^4), x, 5)
+        @test !any(c -> c isa Float64, values(s4.coeffs))
+        @test all(isequal(s4.coeffs[k], s5.coeffs[k]) for k in keys(s4.coeffs))
+    end
+    lg = log(2)
+    s = expand_series(1 / (exp2(x + 0.5x^2) - 1 - l2 * x), x, 0)
+    @test minimum(keys(s.coeffs)) == -2 && fval(s.coeffs[-2 // 1]) ≈ 1 / (lg^2 / 2 + lg / 2)
+    s = expand_series(1 / (exp2(x + 0.5x^3) - 1 - l2 * x), x, 0)
+    @test minimum(keys(s.coeffs)) == -2 && fval(s.coeffs[-2 // 1]) ≈ 2 / lg^2
+    c = expand_series(exp10(100.0x), x, 161).coeffs[160 // 1]
+    exact = Float64((100log(big(10)))^160 / factorial(big(160)))
+    @test c isa Float64 && isapprox(c, exact; rtol = 200eps())
+end
+
+@testset "hypot with a float constant is scaled in exact arithmetic" begin
+    s = expand_series(hypot(0.01, x), x, 157)
+    @test all(isfinite, values(s.coeffs))
+    m = 78
+    binom = prod(big(1) // 2 - j for j in 0:(m - 1)) / factorial(big(m))
+    @test isapprox(s.coeffs[156 // 1], Float64(binom * big(0.01)^(1 - 2m)); rtol = 1.0e-12)
+    @test isapprox(expand_series(hypot(1.0e200, x), x, 3).coeffs[2 // 1], 5.0e-201; rtol = 1.0e-12)
+    # equal bounds of `clamp` give a constant, also at a kink of the inner `max`
+    @test expand_series(clamp(1 + x, 1, 1), x, 3).coeffs == Dict(0 // 1 => 1)
+end
+
+@testset "nested roots are expanded once per level" begin
+    nest(d) = foldl((f, _) -> sqrt(1 + sin(f)) - 1, 1:d; init = x)
+    f8, f12 = nest(8), nest(12)
+    @test expand_series(f12, x, 2).coeffs == Dict(1 // 1 => 1 // 4096)
+    expand_series(f8, x, 2)
+    a8, a12 = @allocated(expand_series(f8, x, 2)), @allocated(expand_series(f12, x, 2))
+    # repeated expansion at each level made this ratio 16
+    @test a12 < 3a8
+end
+
+@testset "query-based traits and error messages" begin
+    @test Symbolics._has_float(value(a * Symbolics.term(sin, 0.5)))
+    @test Symbolics._has_float(value(0.5a)) && !Symbolics._has_float(value(2a))
+    @test !Symbolics._has_float(value(a * Symbolics.term(sin, 1)))
+    @test Symbolics._requires_positive_x(sqrt(x) + 1, x)
+    @test !Symbolics._requires_positive_x(ifelse(x > 0, sqrt(x), 0), x)
+    err = try
+        expand_series(abs(x), x, 3)
+    catch e
+        e
+    end
+    msg = sprint(showerror, err)
+    @test err isa ArgumentError && occursin("abs(x)", msg) && occursin("x = 0", msg)
+end
+
+@testset "generic derivative loop, wide sums and docstring examples" begin
+    # registered function: coefficients through degree 3, and no `Core.Box` for the loop state
+    @test expand_series(_cubic(x), x, 4).coeffs ==
+        Dict(0 // 1 => 1, 1 // 1 => 2, 2 // 1 => 3, 3 // 1 => 4)
+    T = Tuple{Symbolics.SymbolicT, Symbolics.SymbolicT, Int, Int}
+    @test !occursin("Core.Box", string(only(code_typed(Symbolics._taylor_derivs, T))[1]))
+    # a sum of n terms with distinct exponents: copying the partial sum per term made 4x the
+    # terms cost about 10x the allocations
+    wide(n) = sum(x^k for k in 1:n)
+    w100, w400 = wide(100), wide(400)
+    expand_series(w100, x, 101)
+    a100, a400 = @allocated(expand_series(w100, x, 101)), @allocated(expand_series(w400, x, 401))
+    @test a400 < 7a100
+    # the outputs shown in the `expand_series` docstring
+    binding = Base.Docs.Binding(Symbolics, :expand_series)
+    doc = join(join(string.(d.text)) for d in values(Base.Docs.meta(Symbolics)[binding].docs))
+    for m in eachmatch(r"julia> (expand_series\(.*?\))\s+#[^\n]*\n([^\n]+)", doc)
+        @test string(eval(Meta.parse(m.captures[1]))) == strip(m.captures[2])
+    end
+    @test length(collect(eachmatch(r"julia> expand_series", doc))) == 3
 end
