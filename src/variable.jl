@@ -388,8 +388,11 @@ function SymbolicIndexingInterface.getname(x::Union{Num, Arr, Complex{Num}})
     return SymbolicIndexingInterface.getname(unwrap(x))
 end
 
-function SymbolicIndexingInterface.symbolic_evaluate(ex::Union{Num, Arr, BasicSymbolic, Equation, Inequality}, d::Dict; kwargs...)
-    val = fixpoint_sub(ex, d; fold = Val(true), kwargs...)
+function SymbolicIndexingInterface.symbolic_evaluate(
+        ex::Union{Num, Arr, BasicSymbolic, Equation, Inequality}, d::Dict;
+        operator = Nothing, kwargs...
+    )
+    val = fixpoint_sub(ex, d, operator; fold = Val(true), kwargs...)
     return _recursive_unwrap(val, Val(true))
 end
 
@@ -564,16 +567,12 @@ julia> Symbolics.fixpoint_sub(x, Dict(x => y, y => 3))
 
 See also: [`FixpointSubstituter`](@ref).
 """
-function fixpoint_sub(x, dict, ::Type{OP} = Nothing; maxiters = 1000, warn_maxiters::Bool = true, filterer = SymbolicUtils.default_substitute_filter, fold::Val{FOLD} = Val{false}(), kw...) where {OP, FOLD}
-    if get(kw, :operator, nothing) !== nothing
-        Base.depwarn(
-            """
-            The `operator` keyword to `fixpoint_sub` is deprecated. Please pass it as the \
-            third positional argument instead.
-            """, :fixpoint_sub_op_kwarg
-        )
-        return fixpoint_sub(x, dict, kw[:operator]; maxiters, warn_maxiters, filterer, fold)
-    end
+function fixpoint_sub(
+        x, dict, ::Type{OP} = Nothing;
+        maxiters = 1000, warn_maxiters::Bool = true,
+        filterer = SymbolicUtils.default_substitute_filter,
+        fold::Val{FOLD} = Val{false}()
+    ) where {OP, FOLD}
     subber = FixpointSubstituter{FOLD}(dict, filterer, OP; maxiters, warn_maxiters)
     return subber(x)
 end

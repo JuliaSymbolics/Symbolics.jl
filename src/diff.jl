@@ -979,61 +979,6 @@ function expand_derivatives(n::Complex{Num}, simplify = false; kwargs...)
 end
 expand_derivatives(x, simplify = false; kwargs...) = x
 
-function count_order(x)
-    @assert !(x isa Symbol) "The variable $x must have an order of differentiation that is greater or equal to 1!"
-    n = 1
-    while !(x.args[1] isa Symbol)
-        n = n + 1
-        x = x.args[1]
-    end
-    return n, x.args[1]
-end
-
-_repeat_apply(f, n) = n == 1 ? f : ComposedFunction{Any, Any}(f, _repeat_apply(f, n - 1))
-function _differential_macro(x)
-    ex = Expr(:block)
-    push!(ex.args, :(Base.depwarn("`@derivatives D'''~x` is deprecated. Use `Differential(x)^3` instead.", Symbol("@derivatives"))))
-    lhss = Symbol[]
-    x = x isa Tuple && first(x).head == :tuple ? first(x).args : x # tuple handling
-    x = flatten_expr!(x)
-    for di in x
-        @assert di isa Expr && di.args[1] == :~ "@derivatives expects a form that looks like `@derivatives D''~t E'~t` or `@derivatives (D''~t), (E'~t)`"
-        lhs = di.args[2]
-        rhs = di.args[3]
-        order, lhs = count_order(lhs)
-        push!(lhss, lhs)
-        expr = :($lhs = Differential($rhs, $order))
-        push!(ex.args, expr)
-    end
-    push!(ex.args, Expr(:tuple, lhss...))
-    return ex
-end
-
-"""
-$(SIGNATURES)
-
-Define one or more differentials.
-
-# Examples
-
-```jldoctest
-julia> using Symbolics
-
-julia> @variables x y z;
-
-julia> Dx = Differential(x); Dy = Differential(y);  # Create differentials wrt. x and y
-
-julia> Dx(z)  # Differentiate z wrt. x
-Differential(x, 1)(z)
-
-julia> Dy(z)  # Differentiate z wrt. y
-Differential(y, 1)(z)
-```
-"""
-macro derivatives(x...)
-    return esc(_differential_macro(x))
-end
-
 
 ### Jacobians & Hessians
 

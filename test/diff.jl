@@ -26,8 +26,6 @@ test_equal(a, b) = @test isequal(unwrap_const(simplify(unwrap(a))), unwrap_const
     @test_throws ErrorException Differential(2)(2x)
 end
 
-#@test @macroexpand(@derivatives D'~t D2''~t) == @macroexpand(@derivatives (D'~t), (D2''~t))
-
 @test isequal(unwrap_const(expand_derivatives(D(t))), 1)
 @test isequal(unwrap_const(expand_derivatives(D(D(t)))), 0)
 

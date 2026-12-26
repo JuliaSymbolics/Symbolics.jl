@@ -145,7 +145,7 @@ using LinearAlgebra
         @test eq isa Equation
         f = build_function(eq.lhs, x; expression = Val(false))
         @test f(2.0) == 5 + im
-        sol = solve_for(x + im, x)
+        sol = symbolic_linear_solve(x + im, x)
         @test iszero(simplify(sol + im))
     end
 

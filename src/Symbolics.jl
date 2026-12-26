@@ -188,7 +188,6 @@ import DynamicPolynomials as DP
 import MultivariatePolynomials as MP
 import MutableArithmetics as MA
 
-import ConstructionBase
 include("arrays.jl")
 
 export tosymbol, terms, factors
@@ -223,7 +222,6 @@ export SymbolicsSparsityDetector
 
 include("adtypes.jl")
 
-export infimum, supremum
 include("domains.jl")
 
 export Integral
@@ -235,7 +233,7 @@ import LogExpFunctions
 include("logexpfunctions-lib.jl")
 
 include("linear_algebra.jl")
-export symbolic_linear_solve, solve_for
+export symbolic_linear_solve
 
 include("groebner_basis.jl")
 export groebner_basis, is_groebner_basis
@@ -250,7 +248,6 @@ include("symstruct.jl")
 include("recordliteral.jl")
 include("symzero.jl")
 
-import Libdl
 include("build_function.jl")
 include("codegen_fn.jl")
 export build_function
