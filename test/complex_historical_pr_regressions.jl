@@ -4,14 +4,13 @@ using Symbolics
 @testset "historical complex PR regressions" begin
     @testset "promotion preserves the real/wide wrapper lattice" begin
         @variables x::Real z::Number
-        SN = CNum
 
         @test promote_type(Float64, Num) === Num
-        @test promote_type(ComplexF64, Num) === SN
-        @test promote_type(Num, SN) === SN
+        @test promote_type(ComplexF64, Num) === CNum
+        @test promote_type(Num, CNum) === CNum
         @test eltype([1.0, x]) === Num
-        @test eltype([1.0 + 2.0im, x]) === SN
-        @test z isa SN
+        @test eltype([1.0 + 2.0im, x]) === CNum
+        @test z isa CNum
     end
 
     @testset "#420 complex scalar cancellation" begin
@@ -28,13 +27,12 @@ using Symbolics
 
     @testset "#1763 sinpi/cospi/sincospi" begin
         @variables x::Real z::Number
-        SN = CNum
 
         sx, cx = sincospi(x)
         @test sx isa Num
         @test cx isa Num
-        @test sinpi(z) isa SN
-        @test cospi(z) isa SN
+        @test sinpi(z) isa CNum
+        @test cospi(z) isa CNum
 
         fs = build_function(sinpi(z), z; expression = Val(false))
         fc = build_function(cospi(z), z; expression = Val(false))

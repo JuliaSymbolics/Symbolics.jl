@@ -128,12 +128,12 @@ include("wrapper-types.jl")
 
 @recompile_invalidations begin
     include("num.jl")
+    include("complex.jl")
 end
 function (s::SymbolicUtils.Substituter)(x::Num)
     return wrap(s(unwrap(x)))
 end
 
-include("complex.jl")
 include("rewrite-helpers.jl")
 
 """

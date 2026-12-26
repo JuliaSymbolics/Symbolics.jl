@@ -737,46 +737,42 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === conj || f === real || f === imag
-                if symtype(D.x) <: Real
+                if _is_real_symtype(D.x)
                     inner = executediff(D, args[1]; simplify, throw_no_derivative)
                     return f(inner)
                 end
-                throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
-                return D(arg)
-            elseif f === abs2 && !(symtype(args[1]) <: Real)
-                if symtype(D.x) <: Real
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === abs2 && !_is_real_symtype(args[1])
+                if _is_real_symtype(D.x)
                     p = args[1]
                     dp = executediff(D, p; simplify, throw_no_derivative)
                     return 2 * (real(p) * real(dp) + imag(p) * imag(dp))
                 end
-                throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
-                return D(arg)
-            elseif f === abs && !(symtype(args[1]) <: Real)
-                if symtype(D.x) <: Real
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === abs && !_is_real_symtype(args[1])
+                if _is_real_symtype(D.x)
                     p = args[1]
                     dp = executediff(D, p; simplify, throw_no_derivative)
                     return (real(p) * real(dp) + imag(p) * imag(dp)) / abs(p)
                 end
-                throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
-                return D(arg)
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
             elseif f === angle
-                if symtype(D.x) <: Real
+                if _is_real_symtype(D.x)
                     p = args[1]
-                    symtype(p) <: Real && return COMMON_ZERO
+                    _is_real_symtype(p) && return COMMON_ZERO
                     dp = executediff(D, p; simplify, throw_no_derivative)
                     return (real(p) * imag(dp) - imag(p) * real(dp)) / abs2(p)
                 end
-                throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
-                return D(arg)
-            elseif f === hypot && any(a -> !(symtype(a) <: Real), args)
-                if symtype(D.x) <: Real
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === hypot && any(!_is_real_symtype, args)
+                if _is_real_symtype(D.x)
                     h = arg
                     summed_args = SymbolicUtils.ArgsT{VartypeT}()
                     for p in args
                         occursin_info(D.x, p) || continue
                         dp = executediff(D, p; simplify, throw_no_derivative)
                         _iszero_derivative(dp) && continue
-                        if symtype(p) <: Real
+                        if _is_real_symtype(p)
                             push!(summed_args, (p / h) * dp)
                         else
                             push!(summed_args, (real(p) * real(dp) + imag(p) * imag(dp)) / h)
@@ -784,14 +780,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     end
                     return SymbolicUtils.add_worker(VartypeT, summed_args)
                 end
-                if throw_no_derivative
-                    idx = something(findfirst(p -> occursin_info(D.x, p), args), 1)
-                    throw(DerivativeNotDefinedError(arg, idx))
-                end
-                return D(arg)
-            elseif f === sign && !(symtype(args[1]) <: Real)
-                throw_no_derivative && throw(DerivativeNotDefinedError(arg, 1))
-                return D(arg)
+                idx = something(findfirst(p -> occursin_info(D.x, p), args), 1)
+                return _no_derivative_fallback(D, arg, idx, throw_no_derivative)
+            elseif f === sign && !_is_real_symtype(args[1])
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
             elseif f === ifelse || f === ifelse_eager || f === ifelse_branching
                 inner_args = arguments(arg)
                 dtrue = executediff(D, inner_args[2]; throw_no_derivative)
@@ -1045,12 +1037,29 @@ end
 
 ### Jacobians & Hessians
 
-_diff_raw(x) = Const{VartypeT}(unwrap(x))
-_diff_raw(z::Complex{Num}) = unwrap(real(z)) + im * unwrap(imag(z))
+@inline function _no_derivative_fallback(D, arg, idx::Int, throw_no_derivative::Bool)
+    throw_no_derivative && throw(DerivativeNotDefinedError(arg, idx))
+    return D(arg)
+end
 
-function _wrap_diff_result(A::AbstractArray)
-    W = all(x -> symtype(x) <: Real, A) ? Num : CNum
-    return map!(W, similar(A, W), A)
+_diff_raw(x::SymbolicT) = x
+_diff_raw(x) = Const{VartypeT}(unwrap(x))
+_diff_raw(z::Complex{Num}) = unwrap(CNum(z))
+
+function _wrap_diff_result(A::AbstractArray{SymbolicT})
+    if all(_is_real_symtype, A)
+        out = similar(A, Num)
+        for i in eachindex(A, out)
+            out[i] = Num(A[i], Val(false))
+        end
+        return out
+    else
+        out = similar(A, CNum)
+        for i in eachindex(A, out)
+            out[i] = CNum(A[i], Val(false))
+        end
+        return out
+    end
 end
 
 """
@@ -1065,9 +1074,6 @@ A helper function for computing the derivative of the expression `O` with respec
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function derivative(O::Num, var::Num; simplify = false, kwargs...)
-    return Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...))
-end
 function derivative(O, var; simplify = false, kwargs...)
     d(o) = expand_derivatives(Differential(var)(_diff_raw(o)), simplify; kwargs...)
     return if O isa AbstractArray
@@ -1075,6 +1081,9 @@ function derivative(O, var; simplify = false, kwargs...)
     else
         wrap(d(O))
     end
+end
+function derivative(O::Num, var::Num; simplify = false, kwargs...)
+    return Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...), Val(false))
 end
 derivative(f::Function, var::Union{SymbolicT, Num, CNum}) = derivative(f(var), var)
 derivative(::Function, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, CNum, SymbolicT}, x))
@@ -1117,7 +1126,7 @@ function jacobian(
         ops = Symbolics.scalarize(ops)
         vars = Symbolics.scalarize(vars)
     end
-    ops = map(_diff_raw, ops)
+    ops isa AbstractVector{SymbolicT} || (ops = map(_diff_raw, ops))
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
@@ -1846,10 +1855,11 @@ function (lap::Laplacian{E})(x::SymbolicT) where {E}
     E && return lap.div(lap.grad(x))
     return STerm(lap, SArgsT((x,)); type = SU.promote_symtype(lap, symtype(x)), shape = SU.promote_shape(lap, shape))
 end
-(lap::Laplacian)(x::Num) = Num(lap(unwrap(x)))
-(lap::Laplacian)(x::CNum) = CNum(lap(unwrap(x)))
+(lap::Laplacian)(x::Num) = Num(lap(unwrap(x)), Val(false))
+(lap::Laplacian)(x::CNum) = CNum(lap(unwrap(x)), Val(false))
 (lap::Laplacian)(x::Number) = lap(Num(x))
-(lap::Laplacian)(x::Complex) = Complex{Num}(lap(real(x)), lap(imag(x)))
+(lap::Laplacian)(x::Complex{Num}) = Complex{Num}(lap(real(x)), lap(imag(x)))
+(lap::Laplacian)(x::Complex) = lap(CNum(x))
 (lap::Laplacian{false})(x::Arr{T, 1}) where {T} = Arr{T, 1}(lap(unwrap(x)))
 (lap::Laplacian{true})(x::Arr{T, 1}) where {T} = T.(lap(unwrap(x)))
 function (lap::Laplacian)(x::AbstractArray)

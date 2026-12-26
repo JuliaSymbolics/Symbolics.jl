@@ -7,10 +7,10 @@ function nterms(t::SymbolicT, cache::Base.IdDict{SymbolicT, Int} = Base.IdDict{S
     end
     return get!(closure, cache, t)
 end
-nterms(t::Num) = nterms(unwrap(t))
-nterms(t::Num, cache) = nterms(unwrap(t), cache)
-nterms(t::CNum) = nterms(unwrap(t))
-nterms(t::CNum, cache) = nterms(unwrap(t), cache)
+const _SymScalar = Union{SymbolicScalar, Complex{Num}}
+
+nterms(t::SymbolicScalar) = nterms(unwrap(t))
+nterms(t::SymbolicScalar, cache) = nterms(unwrap(t), cache)
 nterms(t::Complex{Num}) = nterms(real(t)) + nterms(imag(t))
 nterms(t::Complex{Num}, cache) = nterms(real(t), cache) + nterms(imag(t), cache)
 
@@ -30,7 +30,7 @@ Floating-point evaluation can lose accuracy or range. Laplace expansion costs gr
 factorially with matrix size. For a numeric result, substitute into `A` and `b`
 first and solve the resulting numeric system with backslash.
 """
-function sym_lu(A::AbstractMatrix{T}; check = true) where {T <: Union{SymbolicScalar, Complex{Num}}}
+function sym_lu(A::AbstractMatrix{T}; check = true) where {T <: _SymScalar}
     nterms_cache = Base.IdDict{SymbolicT, Int}()
     SINGULAR = typemax(Int)
     m, n = size(A)
@@ -158,8 +158,11 @@ end
 
 
 function _solve(A::AbstractMatrix{SymbolicT}, b, do_simplify)
-    W = (all(x -> symtype(x) <: Real, A) && all(x -> symtype(x) <: Real, b)) ? Num : CNum
-    return _solve(W.(A), W.(b), do_simplify)
+    if all(_is_real_symtype, A) && all(_is_real_symtype, b)
+        return _solve(Num.(A, Val(false)), Num.(b, Val(false)), do_simplify)
+    else
+        return _solve(CNum.(A, Val(false)), CNum.(b, Val(false)), do_simplify)
+    end
 end
 function _solve(
         A::AbstractMatrix{T}, b::Union{AbstractArray{T}, AbstractArray{SymbolicT}}, do_simplify
@@ -211,7 +214,15 @@ function symsub!(A::UnitLowerTriangular, b::AbstractVector, x::AbstractVector = 
     return x
 end
 
-const _SymEltype = Union{BasicSymbolic, SymbolicScalar, Complex{Num}}
+# Restricting the storage types avoids ambiguities with LinearAlgebra's strided `lu`.
+function LinearAlgebra.lu(
+        A::Union{Adjoint{<:_SymScalar}, Transpose{<:_SymScalar}, Array{<:_SymScalar}};
+        check = true, kw...
+    )
+    return sym_lu(A; check = check)
+end
+
+const _SymEltype = Union{BasicSymbolic, _SymScalar}
 # The two-argument methods mirror LinearAlgebra's own signatures so that its strided and
 # sparse `ldiv!` methods do not take precedence over the symbolic substitution.
 for T in (UpperTriangular, UnitLowerTriangular)
@@ -226,7 +237,7 @@ end
 
 minor(B, j) = @view B[2:end, 1:size(B, 2) .!= j]
 minor(B, i, j) = @view B[1:size(B, 1) .!= i, 1:size(B, 2) .!= j]
-function LinearAlgebra.det(A::AbstractMatrix{<:Union{SymbolicScalar, Complex{Num}}}; laplace = true)
+function LinearAlgebra.det(A::AbstractMatrix{<:_SymScalar}; laplace = true)
     if laplace
         n = LinearAlgebra.checksquare(A)
         if n == 1
@@ -247,10 +258,10 @@ function LinearAlgebra.det(A::AbstractMatrix{<:Union{SymbolicScalar, Complex{Num
     end
 end
 
-Base.inv(A::AbstractMatrix{<:Union{SymbolicScalar, Complex{Num}}}; laplace = true) = _invl(A; laplace = laplace)
-Base.inv(A::StridedMatrix{<:Union{SymbolicScalar, Complex{Num}}}; laplace = true) = _invl(A; laplace = laplace)
+Base.inv(A::AbstractMatrix{<:_SymScalar}; laplace = true) = _invl(A; laplace = laplace)
+Base.inv(A::StridedMatrix{<:_SymScalar}; laplace = true) = _invl(A; laplace = laplace)
 
-function _invl(A::AbstractMatrix{<:Union{SymbolicScalar, Complex{Num}}}; laplace = true)
+function _invl(A::AbstractMatrix{<:_SymScalar}; laplace = true)
     if laplace
         n = LinearAlgebra.checksquare(A)
         A⁻¹ = similar(A)

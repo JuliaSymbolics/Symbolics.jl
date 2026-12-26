@@ -176,7 +176,7 @@ function align_side(n)
     return wrapped isa Symbolics.Arr ? recipe(n) : wrapped
 end
 
-@latexrecipe function f(n::Num)
+@latexrecipe function f(n::Union{Num, Symbolics.CNum})
     env --> :equation
     mult_symbol --> "~"
     fmt --> FancyNumberFormatter(5)
@@ -185,17 +185,6 @@ end
     safescripts --> true
 
     return recipe(value(n))
-end
-
-@latexrecipe function f(n::Symbolics.CNum)
-    env --> :equation
-    mult_symbol --> "~"
-    fmt --> FancyNumberFormatter(5)
-    index --> :subscript
-    snakecase --> true
-    safescripts --> true
-
-    return recipe(unwrap(n))
 end
 
 @latexrecipe function f(I::Integral)

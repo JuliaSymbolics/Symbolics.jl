@@ -288,9 +288,6 @@ for Tf in (BasicSymbolic, Any), Tr in (BasicSymbolic, Any)
     end
 end
 
-function LinearAlgebra.dot(x::Arr{T}, y::Arr{T}) where {T}
-    return T(LinearAlgebra.dot(unwrap(x), unwrap(y)))
-end
 function LinearAlgebra.dot(x::Arr{T}, y::Arr{S}) where {T, S}
     return promote_type(T, S)(LinearAlgebra.dot(unwrap(x), unwrap(y)))
 end
@@ -326,43 +323,46 @@ end
     ]
 end
 
-@wrapped function LinearAlgebra.tr(x::AbstractMatrix)
-    return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
-        cx = Const{VartypeT}(x)
-        retT = promote_symtype(LinearAlgebra.tr, symtype(cx))
-        Term{VartypeT}(LinearAlgebra.tr, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
-    else
-        LinearAlgebra.tr(x)
+@inline function _array_eltype(T::SU.TypeT)::SU.TypeT
+    if T <: Array
+        return T.parameters[1]::SU.TypeT
+    elseif T <: AbstractArray
+        return eltype(T)::SU.TypeT
     end
+    return T
 end
-function SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.tr), T::SU.TypeT)
-    return T <: AbstractArray ? SU.safe_eltype(T) : Number
+
+# `tr` and `logdet` of a symbolic matrix have no closed form; without this they
+# reach numeric routines and error. `logdet` is kept as an atom rather than
+# `log(det(x))` because the two differ for a negative determinant.
+for fname in (:tr, :logdet)
+    @eval @wrapped function LinearAlgebra.$fname(x::AbstractMatrix)
+        return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
+            cx = Const{VartypeT}(x)
+            retT = promote_symtype(LinearAlgebra.$fname, symtype(cx))
+            Term{VartypeT}(LinearAlgebra.$fname, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
+        else
+            LinearAlgebra.$fname(x)
+        end
+    end
+    @eval SymbolicUtils.promote_shape(::typeof(LinearAlgebra.$fname), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 end
-SymbolicUtils.promote_shape(::typeof(LinearAlgebra.tr), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
+function SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.tr), T::SU.TypeT)::SU.TypeT
+    return T <: AbstractArray ? _array_eltype(T) : Number
+end
+function SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.logdet), T::SU.TypeT)::SU.TypeT
+    if T <: AbstractArray
+        E = _array_eltype(T)
+        (E === Real || E <: Real) && return Real
+    end
+    return Number
+end
 
 # Eigenvalues of a symbolic matrix have no closed form, so `eigmax`/`eigmin`
 # build unevaluated symbolic terms (like `tr`) rather than computing numerically;
 # without this they fall through to `eigvals!`, which errors on a symbolic matrix.
 @register_symbolic LinearAlgebra.eigmax(x::AbstractMatrix)
 @register_symbolic LinearAlgebra.eigmin(x::AbstractMatrix)
-
-# `logdet` of a symbolic matrix likewise has no closed form; without this it
-# reaches a numeric factorization and errors. `logdet` rather than `log(det(x))`
-# because the two differ for a negative determinant, and callers that analyse the
-# expression need the atom preserved.
-@wrapped function LinearAlgebra.logdet(x::AbstractMatrix)
-    return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
-        cx = Const{VartypeT}(x)
-        retT = promote_symtype(LinearAlgebra.logdet, symtype(cx))
-        Term{VartypeT}(LinearAlgebra.logdet, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
-    else
-        LinearAlgebra.logdet(x)
-    end
-end
-function SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.logdet), T::SU.TypeT)
-    return (T <: AbstractArray && SU.safe_eltype(T) <: Real) ? Real : Number
-end
-SymbolicUtils.promote_shape(::typeof(LinearAlgebra.logdet), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 
 # The default (p = 2) operator norm is the largest singular value, which has no closed
 # form; without this it reaches `svdvals!` and errors on a symbolic matrix.

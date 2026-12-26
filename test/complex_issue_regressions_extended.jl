@@ -3,7 +3,6 @@ using Symbolics
 using SymbolicUtils
 using Nemo
 
-const SN = CNum
 
 @testset "extended complex issue regressions" begin
     @testset "#622 #719 fractional powers do not fail during symbolic construction" begin
@@ -24,14 +23,14 @@ const SN = CNum
 
         for exponent in (1 / 3, 1 // 3)
             ex = z^exponent
-            @test ex isa SN
+            @test ex isa CNum
             f = build_function(ex, z; expression = Val(false))
             value = 0.7 + 1.3im
             @test f(value) ≈ value^exponent
         end
 
         cp = (1.0 + 2.0im)^p
-        @test cp isa SN
+        @test cp isa CNum
         cpf = build_function(cp, p; expression = Val(false))
         @test cpf(0.37) ≈ (1.0 + 2.0im)^0.37
 
