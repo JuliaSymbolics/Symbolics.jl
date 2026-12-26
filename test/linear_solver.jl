@@ -246,3 +246,77 @@ end
     )[3]
     @test length(lexes) == 2
 end
+
+@testset "Lower-triangular matrix inversion with laplace = false" begin
+    @variables a b c d e f
+    L2 = [a 0; b c]
+    L2_inv = inv(L2; laplace = false)
+    @test L2_inv isa LowerTriangular
+    @test isequal(simplify.(L2 * L2_inv), [1 0; 0 1])
+    @test isequal(simplify.(L2_inv * L2), [1 0; 0 1])
+    @test iszero(simplify(det(L2; laplace = false) - det(L2; laplace = true)))
+
+    L3 = [a 0 0; b c 0; d e f]
+    L3_inv = inv(L3; laplace = false)
+    @test L3_inv isa LowerTriangular
+    @test isequal(simplify.(L3 * L3_inv), [1 0 0; 0 1 0; 0 0 1])
+    @test iszero(simplify(det(L3; laplace = false) - det(L3; laplace = true)))
+
+    L1 = reshape([a], 1, 1)
+    L1_inv = inv(L1; laplace = false)
+    @test iszero(simplify(L1[1, 1] * L1_inv[1, 1] - 1))
+    @test iszero(simplify(det(L1; laplace = false) - det(L1; laplace = true)))
+    @test iszero(simplify(inv(LowerTriangular(L1))[1, 1] * a - 1))
+
+    D2 = [a 0; 0 c]
+    D2_inv = inv(D2; laplace = false)
+    @test all(iszero, simplify.(D2 * D2_inv - I))
+    @test all(iszero, simplify.(D2_inv * D2 - I))
+    @test iszero(simplify(det(D2; laplace = false) - det(D2; laplace = true)))
+    @test all(iszero, simplify.(LowerTriangular(D2) * inv(LowerTriangular(D2)) - I))
+
+    @variables za::Complex zb::Complex zc::Complex zd::Complex ze::Complex zf::Complex
+    Lz2 = CNum[za 0; zb zc]
+    Lz2_inv = inv(Lz2; laplace = false)
+    @test Lz2_inv isa LowerTriangular
+    @test isequal(simplify.(Lz2 * Lz2_inv), [1 0; 0 1])
+    @test isequal(simplify.(Lz2_inv * Lz2), [1 0; 0 1])
+    @test iszero(simplify(det(Lz2; laplace = false) - det(Lz2; laplace = true)))
+
+    Lz3 = CNum[za 0 0; zb zc 0; zd ze zf]
+    Lz3_inv = inv(Lz3; laplace = false)
+    @test Lz3_inv isa LowerTriangular
+    @test isequal(simplify.(Lz3 * Lz3_inv), [1 0 0; 0 1 0; 0 0 1])
+
+    Lc2 = Complex{Num}[a + b * im 0; c + d * im e + f * im]
+    Lc2_inv = inv(Lc2; laplace = false)
+    @test Lc2_inv isa LowerTriangular
+    vals_c = Dict(a => 2.0, b => 1.0, c => 0.5, d => -1.5, e => 3.0, f => -1.0)
+    Lc2_num = ComplexF64[2.0 + 1.0im 0.0; 0.5 - 1.5im 3.0 - 1.0im]
+    eval_c(z) = complex(
+        value(substitute(real(z), vals_c; fold = Val(true))),
+        value(substitute(imag(z), vals_c; fold = Val(true)))
+    )
+    @test eval_c.(Lc2_inv) ≈ inv(Lc2_num)
+    @test eval_c(det(Lc2; laplace = false)) ≈ eval_c(det(Lc2; laplace = true))
+end
+
+@testset "Symbolic LU on Hermitian and Symmetric matrices" begin
+    @variables x y a b c
+    @variables z::Complex w::Complex
+
+    H = Hermitian([x z; conj(z) y])
+    F_H = lu(H; check = false)
+    @test F_H isa LU{CNum, Matrix{CNum}}
+    @test all(iszero, simplify.(F_H.L * F_H.U - Matrix(H)[F_H.p, :]))
+
+    S = Symmetric([a b; b c])
+    F_S = lu(S; check = false)
+    @test F_S isa LU{Num, Matrix{Num}}
+    @test all(iszero, simplify.(F_S.L * F_S.U - Matrix(S)[F_S.p, :]))
+
+    Sc = Symmetric(CNum[z w; w z])
+    F_Sc = lu(Sc; check = false)
+    @test F_Sc isa LU{CNum, Matrix{CNum}}
+    @test all(iszero, simplify.(F_Sc.L * F_Sc.U - Matrix(Sc)[F_Sc.p, :]))
+end

@@ -608,7 +608,7 @@ function nzmap(f, x::UpperTriangular)
 end
 
 function nzmap(f, x::LowerTriangular)
-    return UpperTriangular(nzmap(f, parent(x)))
+    return LowerTriangular(nzmap(f, parent(x)))
 end
 
 nzmap(f, x) = map(f, x)

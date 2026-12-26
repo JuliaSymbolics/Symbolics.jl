@@ -116,6 +116,10 @@ function SymbolicUtils.search_variables!(buffer, expr::Arr; kw...)
     return SymbolicUtils.search_variables!(buffer, unwrap(expr); kw...)
 end
 
+_unwrap_divarg(x::Arr) = unwrap(x)
+_unwrap_divarg(x::AbstractArray{<:SymbolicScalar}) = SConst(x)
+_unwrap_divarg(x) = unwrap(x)
+
 # cannot use `@wrapped` since it will define `\(::BasicSymbolic, ::BasicSymbolic)`
 # and because `\(::Arr, ::BasicSymbolic)` will be ambiguous.
 for (T1, T2) in [
@@ -136,7 +140,7 @@ for (T1, T2) in [
         (BasicSymbolic{TreeReal}, Arr{<:Any, 2}),
     ]
     @eval function Base.:(\)(A::$T1, b::$T2)
-        return wrap(unwrap(A) \ unwrap(b))
+        return wrap(_unwrap_divarg(A) \ _unwrap_divarg(b))
     end
 end
 
@@ -160,7 +164,7 @@ for T in (
             LinearAlgebra.Adjoint{<:Any, <:SparseArrays.AbstractSparseMatrixCSC},
             LinearAlgebra.Transpose{<:Any, <:SparseArrays.AbstractSparseMatrixCSC},
         ), N in (1, 2)
-    @eval Base.:(\)(A::$T, b::Arr{<:Any, $N}) = wrap(unwrap(A) \ unwrap(b))
+    @eval Base.:(\)(A::$T, b::Arr{<:Any, $N}) = wrap(_unwrap_divarg(A) \ _unwrap_divarg(b))
 end
 if isdefined(LinearAlgebra, :UpperHessenberg)
     for N in (1, 2)
@@ -175,20 +179,14 @@ if isdefined(LinearAlgebra, :UpperHessenberg)
                     },
                 }, b::Arr{<:Any, $N}
             )
-            return wrap(unwrap(A) \ unwrap(b))
+            return wrap(_unwrap_divarg(A) \ _unwrap_divarg(b))
         end
     end
 end
 function Base.:(\)(
         A::LinearAlgebra.Diagonal{T, StaticArraysCore.SVector{N, T}}, b::Arr{<:Any, 1}
     ) where {T, N}
-    return wrap(unwrap(A) \ unwrap(b))
-end
-function Base.:(\)(
-        A::LinearAlgebra.Diagonal{Num, StaticArraysCore.SVector{N, Num}},
-        b::Arr{Num, 1}
-    ) where {N}
-    return wrap(unwrap(A) \ unwrap(b))
+    return wrap(_unwrap_divarg(A) \ _unwrap_divarg(b))
 end
 
 Base.ifelse(x::Num, y::Arr{T, N}, z) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
@@ -243,12 +241,11 @@ function LinearAlgebra.norm(A::Arr{T}, p::Real) where {T}
     end
 end
 
-# A scalarized vector is an ordinary `AbstractVector{<:SymbolicScalar}`, not an `Arr`, so it
+# A scalarized array is an ordinary `AbstractArray{<:SymbolicScalar}`, not an `Arr`, so it
 # missed the methods above and fell into the generic implementation, which expands
-# to `sqrt(sum(abs2, v))`. That is a different expression: the `norm` atom is gone,
-# which matters to anything analysing the result rather than evaluating it.
-function LinearAlgebra.norm(v::AbstractVector{<:SymbolicScalar}, p::Real = 2)
-    return Num(Symbolics.term(norm, map(unwrap, v), p; type = Real), Val(false))
+# `norm` (dropping the atom) and errors on symbolic `p`.
+function LinearAlgebra.norm(v::AbstractArray{<:SymbolicScalar}, p::Real = 2)
+    return Num(Symbolics.term(norm, map(unwrap, v), unwrap(p); type = Real), Val(false))
 end
 
 function SymbolicUtils.scalarize(x::Arr{T, N}, ::Val{toplevel}) where {toplevel, T, N}

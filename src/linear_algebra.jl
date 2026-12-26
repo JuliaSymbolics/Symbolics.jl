@@ -214,9 +214,14 @@ function symsub!(A::UnitLowerTriangular, b::AbstractVector, x::AbstractVector = 
     return x
 end
 
-# Restricting the storage types avoids ambiguities with LinearAlgebra's strided `lu`.
+# Restricting the storage types avoids ambiguities with LinearAlgebra's strided `lu`
+# and StaticArrays' `lu` on `Hermitian`/`Symmetric` static matrices.
 function LinearAlgebra.lu(
-        A::Union{Adjoint{<:_SymScalar}, Transpose{<:_SymScalar}, Array{<:_SymScalar}};
+        A::Union{
+            Adjoint{<:_SymScalar}, Transpose{<:_SymScalar}, Array{<:_SymScalar},
+            LinearAlgebra.Hermitian{<:_SymScalar, <:Array},
+            LinearAlgebra.Symmetric{<:_SymScalar, <:Array},
+        };
         check = true, kw...
     )
     return sym_lu(A; check = check)
@@ -251,8 +256,10 @@ function LinearAlgebra.det(A::AbstractMatrix{<:_SymScalar}; laplace = true)
             )
         end
     else
-        if istriu(A) || istril(A)
+        if istriu(A)
             return det(UpperTriangular(A))
+        elseif istril(A)
+            return det(LowerTriangular(A))
         end
         return det(lu(A; check = false))
     end
@@ -277,8 +284,10 @@ function _invl(A::AbstractMatrix{<:_SymScalar}; laplace = true)
         end
         return A⁻¹
     else
-        if istriu(A) || istril(A)
+        if istriu(A)
             return inv(UpperTriangular(A))
+        elseif istril(A)
+            return inv(LowerTriangular(A))
         end
         return inv(lu(A; check = false))
     end

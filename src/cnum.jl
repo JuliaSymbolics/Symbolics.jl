@@ -309,8 +309,6 @@ function (s::SymbolicUtils.Substituter)(x::CNum)
     return wrap(s(unwrap(x)))
 end
 
-Base.exp(A::Matrix{CNum}) = wrap(exp(SConst(A)))
-
 function linear_expansion(t, x::CNum)
     a, b, islinear = linear_expansion(t, unwrap(x))
     return wrap(a), wrap(b), islinear

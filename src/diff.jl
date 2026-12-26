@@ -959,6 +959,23 @@ function expand_derivatives(O::BasicSymbolic, simplify = false; throw_no_derivat
         BSImpl.Term(; f, args) && if f isa Integral end => begin
             return f(expand_derivatives(args[1]; throw_no_derivative))
         end
+        BSImpl.Term(; f, args) && if f === LinearAlgebra.dot && hasderiv(O) end => begin
+            a1 = expand_derivatives(args[1], false; throw_no_derivative)
+            a2 = expand_derivatives(args[2], false; throw_no_derivative)
+            O1 = if (
+                    (iscall(a1) && operation(a1) === SU.array_literal) ||
+                        (iscall(a2) && operation(a2) === SU.array_literal)
+                ) && shape(a1) isa SU.ShapeVecT && shape(a2) isa SU.ShapeVecT
+                prods = SArgsT()
+                for (i, j) in zip(SU.stable_eachindex(a1), SU.stable_eachindex(a2))
+                    push!(prods, conj(a1[i]) * a2[j])
+                end
+                SU.add_worker(VartypeT, prods)
+            else
+                maketerm(SymbolicT, f, SArgsT((a1, a2)), nothing; type = symtype(O))
+            end
+            return simplify ? SymbolicUtils.simplify(O1) : O1
+        end
         if !hasderiv(O) end => return O
         _ => begin
             newargs = SArgsT()

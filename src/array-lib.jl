@@ -151,7 +151,7 @@ function *(
 end
 function *(
         x::Union{Real, Complex}, y::Arr{T, 2}, z::Arr{S, 1}
-    ) where {T <: Union{Real, Complex}, S <: Union{Real, Complex}}
+    ) where {T <: Number, S <: Number}
     return *(unwrap(x), unwrap(y), unwrap(z))
 end
 *(x::Arr, y::Arr, z::Number) = *(unwrap(x), unwrap(y), unwrap(z))
@@ -169,57 +169,102 @@ function +(x::Arr, y::_StaticArray)
     return +(unwrap(x), y)
 end
 
-for T1 in [Arr, AbstractArray], T2 in [Arr, AbstractArray]
+_div_scalar(::Type{Num}, ::Type{Num}) = Num
+_div_scalar(::Type{<:SymbolicScalar}, ::Type{<:SymbolicScalar}) = CNum
+
+for T1 in (Arr, AbstractArray), T2 in (Arr, AbstractArray)
     T1 == T2 == AbstractArray && continue
-    @eval Base.:(\)(x1::$T1{Num, 1}, x2::$T2{Num, 1}) = Num(unwrap(x1) \ unwrap(x2))
-    @eval Base.:(\)(x1::$T1{Num, 1}, x2::$T2{Num, 2}) = Arr{Num, 2}(unwrap(x1) \ unwrap(x2))
+    @eval function Base.:(\)(
+            x1::$T1{S1, 1}, x2::$T2{S2, 1}
+        ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+        return _div_scalar(S1, S2)(_unwrap_divarg(x1) \ _unwrap_divarg(x2))
+    end
+    @eval function Base.:(\)(
+            x1::$T1{S1, 1}, x2::$T2{S2, 2}
+        ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+        return Arr{_div_scalar(S1, S2), 2}(_unwrap_divarg(x1) \ _unwrap_divarg(x2))
+    end
     if T1 == Arr
-        @eval Base.:(\)(x1::$T1{Num, 2}, x2::$T2{Num, 1}) = Arr{Num, 1}(unwrap(x1) \ unwrap(x2))
-        @eval Base.:(\)(x1::$T1{Num, 2}, x2::$T2{Num, 2}) = Arr{Num, 2}(unwrap(x1) \ unwrap(x2))
+        @eval function Base.:(\)(
+                x1::$T1{S1, 2}, x2::$T2{S2, 1}
+            ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+            return Arr{_div_scalar(S1, S2), 1}(_unwrap_divarg(x1) \ _unwrap_divarg(x2))
+        end
+        @eval function Base.:(\)(
+                x1::$T1{S1, 2}, x2::$T2{S2, 2}
+            ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+            return Arr{_div_scalar(S1, S2), 2}(_unwrap_divarg(x1) \ _unwrap_divarg(x2))
+        end
     end
 
-    @eval Base.:(/)(x1::$T1{Num, 1}, x2::$T2{Num, 1}) = Arr{Num, 2}(unwrap(x1) / unwrap(x2))
-    @eval Base.:(/)(x1::$T1{Num, 1}, x2::$T2{Num, 2}) = Arr{Num, 2}(unwrap(x1) / unwrap(x2))
-    @eval Base.:(/)(x1::$T1{Num, 2}, x2::$T2{Num, 2}) = Arr{Num, 2}(unwrap(x1) / unwrap(x2))
+    @eval function Base.:(/)(
+            x1::$T1{S1, 1}, x2::$T2{S2, 1}
+        ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+        return Arr{_div_scalar(S1, S2), 2}(_unwrap_divarg(x1) / _unwrap_divarg(x2))
+    end
+    @eval function Base.:(/)(
+            x1::$T1{S1, 1}, x2::$T2{S2, 2}
+        ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+        return Arr{_div_scalar(S1, S2), 2}(_unwrap_divarg(x1) / _unwrap_divarg(x2))
+    end
+    @eval function Base.:(/)(
+            x1::$T1{S1, 2}, x2::$T2{S2, 2}
+        ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+        return Arr{_div_scalar(S1, S2), 2}(_unwrap_divarg(x1) / _unwrap_divarg(x2))
+    end
 end
 
-Base.:(/)(x1::Num, x2::Arr{Num, 1}) = Arr{Num, 2}(unwrap(x1) / unwrap(x2))
+for S1 in (Num, CNum), S2 in (Num, CNum)
+    @eval function Base.:(/)(x1::$S1, x2::Arr{$S2, 1})
+        return Arr{$(_div_scalar(S1, S2)), 2}(unwrap(x1) / unwrap(x2))
+    end
+end
 
-const _TriangularNum = Union{
-    LinearAlgebra.LowerTriangular{Num}, LinearAlgebra.UpperTriangular{Num},
+const _TriangularSym = Union{
+    LinearAlgebra.LowerTriangular{<:SymbolicScalar},
+    LinearAlgebra.UpperTriangular{<:SymbolicScalar},
 }
-const _UnitTriangularNum = Union{
-    LinearAlgebra.UnitLowerTriangular{Num}, LinearAlgebra.UnitUpperTriangular{Num},
+const _UnitTriangularSym = Union{
+    LinearAlgebra.UnitLowerTriangular{<:SymbolicScalar},
+    LinearAlgebra.UnitUpperTriangular{<:SymbolicScalar},
 }
 # The vector cases are dispatch bridges that preserve the underlying dimension error.
-for T in (LinearAlgebra.Diagonal{Num}, _TriangularNum, _UnitTriangularNum), N in (1, 2)
-    @eval Base.:(/)(A::Arr{Num, $N}, B::$T) = Arr{Num, 2}(unwrap(A) / unwrap(B))
+for T in (LinearAlgebra.Diagonal{<:SymbolicScalar}, _TriangularSym, _UnitTriangularSym), N in (1, 2)
+    @eval function Base.:(/)(A::Arr{S, $N}, B::$T) where {S <: SymbolicScalar}
+        return Arr{_div_scalar(S, eltype(B)), 2}(_unwrap_divarg(A) / _unwrap_divarg(B))
+    end
 end
 for T in (
-        LinearAlgebra.Bidiagonal{Num},
-        LinearAlgebra.Adjoint{Num, <:LinearAlgebra.Bidiagonal},
-        LinearAlgebra.Transpose{Num, <:LinearAlgebra.Bidiagonal},
+        LinearAlgebra.Bidiagonal{<:SymbolicScalar},
+        LinearAlgebra.Adjoint{<:SymbolicScalar, <:LinearAlgebra.Bidiagonal},
+        LinearAlgebra.Transpose{<:SymbolicScalar, <:LinearAlgebra.Bidiagonal},
     )
-    @eval Base.:(/)(A::Arr{Num, 2}, B::$T) = Arr{Num, 2}(unwrap(A) / unwrap(B))
+    @eval function Base.:(/)(A::Arr{S, 2}, B::$T) where {S <: SymbolicScalar}
+        return Arr{_div_scalar(S, eltype(B)), 2}(_unwrap_divarg(A) / _unwrap_divarg(B))
+    end
 end
 if isdefined(LinearAlgebra, :UpperHessenberg)
     for T in (
-            LinearAlgebra.UpperHessenberg{Num},
-            LinearAlgebra.Adjoint{Num, <:LinearAlgebra.UpperHessenberg{Num}},
-            LinearAlgebra.Transpose{Num, <:LinearAlgebra.UpperHessenberg{Num}},
+            LinearAlgebra.UpperHessenberg{<:SymbolicScalar},
+            LinearAlgebra.Adjoint{S2, <:LinearAlgebra.UpperHessenberg{S2}} where {S2 <: SymbolicScalar},
+            LinearAlgebra.Transpose{S2, <:LinearAlgebra.UpperHessenberg{S2}} where {S2 <: SymbolicScalar},
         )
-        @eval Base.:(/)(A::Arr{Num, 2}, B::$T) = Arr{Num, 2}(unwrap(A) / unwrap(B))
+        @eval function Base.:(/)(A::Arr{S1, 2}, B::$T) where {S1 <: SymbolicScalar}
+            return Arr{_div_scalar(S1, eltype(B)), 2}(_unwrap_divarg(A) / _unwrap_divarg(B))
+        end
     end
 end
 for T in (LinearAlgebra.Adjoint, LinearAlgebra.Transpose)
     @eval function Base.:(/)(
-            A::$T{Num, <:AbstractVector}, B::Arr{Num, 2}
-        )
-        return Arr{Num, 2}(unwrap(A) / unwrap(B))
+            A::$T{S1, <:AbstractVector}, B::Arr{S2, 2}
+        ) where {S1 <: SymbolicScalar, S2 <: SymbolicScalar}
+        return Arr{_div_scalar(S1, S2), 2}(_unwrap_divarg(A) / _unwrap_divarg(B))
     end
 end
 
-Base.exp(m::Matrix{Num}) = Arr{Num, 2}(exp(SConst(m)))
+function Base.exp(m::Matrix{T}) where {T <: SymbolicScalar}
+    return Arr{_div_scalar(T, T), 2}(exp(SConst(m)))
+end
 Base.exp(m::Matrix{Complex{Num}}) = wrap(exp(SConst(m)))
 
 function Base.transpose(x::Arr{T, N}) where {T, N}
@@ -291,6 +336,18 @@ end
 function LinearAlgebra.dot(x::Arr{T}, y::Arr{S}) where {T, S}
     return promote_type(T, S)(LinearAlgebra.dot(unwrap(x), unwrap(y)))
 end
+function LinearAlgebra.dot(
+        x::Arr{T, 1}, y::Vector{S}
+    ) where {T <: SymbolicScalar, S <: Union{Real, Complex, SymbolicScalar}}
+    R = promote_type(T, S)
+    return (R <: Complex ? CNum : R)(LinearAlgebra.dot(unwrap(x), y))
+end
+function LinearAlgebra.dot(
+        x::Vector{T}, y::Arr{S, 1}
+    ) where {T <: Union{Real, Complex, SymbolicScalar}, S <: SymbolicScalar}
+    R = promote_type(T, S)
+    return (R <: Complex ? CNum : R)(LinearAlgebra.dot(x, unwrap(y)))
+end
 
 #################### REGISTRATION ################
 
@@ -319,6 +376,7 @@ end
     signatures = [
         (SymbolicT, Real), (Arr, Real),
         (AbstractArray{<:SymbolicT}, Real), (AbstractArray{<:Num}, Real),
+        (AbstractArray{<:CNum}, Real),
         (SymbolicT, Num), (Arr, Num),
     ]
 end
