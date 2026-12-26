@@ -65,3 +65,11 @@ xsv = collect(xs)
 
 @test isempty(Symbolics.hessian_sparsity(max(x, 0), [x, y]).nzval)
 @test !isempty(Symbolics.hessian_sparsity(max(x, 0), [x, y]; affine = true).nzval)
+
+# Shared extrema DAGs must not blow up inside `expand(a - b)`.
+let dag_e = x + p
+    for _ in 1:22
+        dag_e = max(dag_e, 2 * dag_e)
+    end
+    @test !Symbolics.isaffine(dag_e, [x])
+end

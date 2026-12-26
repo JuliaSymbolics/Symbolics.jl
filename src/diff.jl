@@ -1387,7 +1387,7 @@ function _cancel_same_denom(d::SymbolicT)
                 if length(nums) == 1
                     push!(terms, nums[1] / den)
                 else
-                    n = expand(SymbolicUtils.add_worker(VartypeT, nums))
+                    n = expand(SymbolicUtils.add_worker(VartypeT, nums), false)
                     _iszero(n) && continue
                     push!(terms, n / den)
                 end
@@ -1406,9 +1406,10 @@ function _try_separate_extrema(f, a::SymbolicT, b::SymbolicT, cur::SymbolicT, va
     ca = unwrap_const(a)
     cb = unwrap_const(b)
     ((ca isa Number && !isfinite(ca)) || (cb isa Number && !isfinite(cb))) && return cur
+    isequal(a, b) && return a
     d = a - b
     _depends_on_vars(d, vars, check_arrays) || return b + f(d, COMMON_ZERO)
-    d = _cancel_same_denom(expand(d))
+    d = _cancel_same_denom(expand(d, false))
     return _depends_on_vars(d, vars, check_arrays) ? cur : b + f(d, COMMON_ZERO)
 end
 
