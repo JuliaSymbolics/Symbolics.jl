@@ -11,27 +11,35 @@ end
 
 vars = @variables a, b, c, d, e, f, g, h, i
 
-X = [0 b c;
-     d e f;
-     g h i]
+X = [
+    0 b c;
+    d e f;
+    g h i
+]
 
 F = lu(X)
 FbyX = F \ X
 
-x = (f + ((((g*(c^2)*(e^2)) / d - e*h*(c^2)) / b + (-c*e*f*g) / d + c*e*i) /
-          (i + ((c*e*g) / d - c*h) / b + (-f*g) / d) - c*e) / b +
-     ((g*(f^2)) / d + ((-c*e*f*g) / d + c*f*h) / b - f*i) /
-     (i + ((c*e*g) / d - c*h) / b + (-f*g) / d)) / d
+x = (
+    f + (
+        (((g * (c^2) * (e^2)) / d - e * h * (c^2)) / b + (-c * e * f * g) / d + c * e * i) /
+            (i + ((c * e * g) / d - c * h) / b + (-f * g) / d) - c * e
+    ) / b +
+        ((g * (f^2)) / d + ((-c * e * f * g) / d + c * f * h) / b - f * i) /
+        (i + ((c * e * g) / d - c * h) / b + (-f * g) / d)
+) / d
 
-o = (d + (e*((c*(g + (-d*g) / d)) / (i + (-c*(h + (-e*g) / d)) / b + (-f*g) / d))) / b +
-     (-f*(g + (-d*g) / d)) / (i + (-c*(h + (-e*g) / d)) / b + (-f*g) / d)) / d
+o = (
+    d + (e * ((c * (g + (-d * g) / d)) / (i + (-c * (h + (-e * g) / d)) / b + (-f * g) / d))) / b +
+        (-f * (g + (-d * g) / d)) / (i + (-c * (h + (-e * g) / d)) / b + (-f * g) / d)
+) / d
 
-SUITE["iszero/1"] = @benchmarkable iszero($((b*(h + (-e*g) / d)) / b + (e*g) / d - h))
-SUITE["isone/1"]  = @benchmarkable FbyX == I
+SUITE["iszero/1"] = @benchmarkable iszero($((b * (h + (-e * g) / d)) / b + (e * g) / d - h))
+SUITE["isone/1"] = @benchmarkable FbyX == I
 SUITE["iszero/2"] = @benchmarkable iszero(x)
-SUITE["isone/2"]  = @benchmarkable isone(o)
-SUITE["lu"]       = @benchmarkable lu(X)
-SUITE["_solve"]   = @benchmarkable Symbolics._solve(X, X, true)
+SUITE["isone/2"] = @benchmarkable isone(o)
+SUITE["lu"] = @benchmarkable lu(X)
+SUITE["_solve"] = @benchmarkable Symbolics._solve(X, X, true)
 
 # ── random expression tree helpers ────────────────────────────────────────────
 
@@ -45,7 +53,7 @@ function _random_expr(rng::AbstractRNG, atoms::AbstractVector, depth::Int)
     r = rand(rng)
     if r < 0.25      # unary: sin / cos / exp
         return rand(rng, _UNARY_OPS)(_random_expr(rng, atoms, depth - 1))
-    elseif r < 0.50  # n-ary sum
+    elseif r < 0.5  # n-ary sum
         nargs = rand(rng, 2:4)
         return +([_random_expr(rng, atoms, depth - 1) for _ in 1:nargs]...)
     elseif r < 0.75  # n-ary product
@@ -62,19 +70,21 @@ end
 # has d+1 distinct complex factors. linear_expansion must iterate over every factor to
 # locate var, so runtime scales with depth.
 function _random_linear_expr_deep(
-        rng::AbstractRNG, coeff_atoms::AbstractVector, var, depth::Int)
+        rng::AbstractRNG, coeff_atoms::AbstractVector, var, depth::Int
+    )
     depth == 0 && return var
-    coeff      = _random_expr(rng, coeff_atoms, 2)
+    coeff = _random_expr(rng, coeff_atoms, 2)
     const_term = _random_expr(rng, coeff_atoms, 2)
     return coeff * _random_linear_expr_deep(rng, coeff_atoms, var, depth - 1) + const_term
 end
 
 # Build n expressions (one per unknown), each linear in all variables in `unknowns`.
 function _random_linear_system(
-        rng::AbstractRNG, coeff_atoms::AbstractVector, unknowns::AbstractVector, depth::Int)
+        rng::AbstractRNG, coeff_atoms::AbstractVector, unknowns::AbstractVector, depth::Int
+    )
     n = length(unknowns)
-    map(1:n) do _
-        constant    = _random_expr(rng, coeff_atoms, depth)
+    return map(1:n) do _
+        constant = _random_expr(rng, coeff_atoms, depth)
         linear_part = sum(_random_expr(rng, coeff_atoms, depth) * u for u in unknowns)
         constant + linear_part
     end
@@ -86,12 +96,13 @@ end
 # nested ifelse structure is preserved in the expression tree. linear_expansion recurses
 # through each layer — into both branches of every ifelse — before reaching var.
 function _random_ifelse_linear_expr_deep(
-        rng::AbstractRNG, coeff_atoms::AbstractVector, var, depth::Int)
+        rng::AbstractRNG, coeff_atoms::AbstractVector, var, depth::Int
+    )
     depth == 0 && return var
-    inner       = _random_ifelse_linear_expr_deep(rng, coeff_atoms, var, depth - 1)
-    cond        = rand(rng, coeff_atoms) > rand(rng, coeff_atoms)
-    true_coeff  = _random_expr(rng, coeff_atoms, 2)
-    true_const  = _random_expr(rng, coeff_atoms, 2)
+    inner = _random_ifelse_linear_expr_deep(rng, coeff_atoms, var, depth - 1)
+    cond = rand(rng, coeff_atoms) > rand(rng, coeff_atoms)
+    true_coeff = _random_expr(rng, coeff_atoms, 2)
+    true_const = _random_expr(rng, coeff_atoms, 2)
     false_coeff = _random_expr(rng, coeff_atoms, 2)
     false_const = _random_expr(rng, coeff_atoms, 2)
     return ifelse(cond, true_coeff * inner + true_const, false_coeff * inner + false_const)
@@ -100,14 +111,15 @@ end
 # Build n expressions (one per unknown) each containing per-unknown ifelse terms linear
 # in all variables in `unknowns`.
 function _random_ifelse_linear_system(
-        rng::AbstractRNG, coeff_atoms::AbstractVector, unknowns::AbstractVector, depth::Int)
+        rng::AbstractRNG, coeff_atoms::AbstractVector, unknowns::AbstractVector, depth::Int
+    )
     n = length(unknowns)
-    map(1:n) do _
+    return map(1:n) do _
         constant = _random_expr(rng, coeff_atoms, depth)
         terms = map(unknowns) do u
-            cond        = rand(rng, coeff_atoms) > rand(rng, coeff_atoms)
-            true_coeff  = _random_expr(rng, coeff_atoms, depth)
-            true_const  = _random_expr(rng, coeff_atoms, depth)
+            cond = rand(rng, coeff_atoms) > rand(rng, coeff_atoms)
+            true_coeff = _random_expr(rng, coeff_atoms, depth)
+            true_const = _random_expr(rng, coeff_atoms, depth)
             false_coeff = _random_expr(rng, coeff_atoms, depth)
             false_const = _random_expr(rng, coeff_atoms, depth)
             ifelse(cond, true_coeff * u + true_const, false_coeff * u + false_const)
@@ -178,8 +190,8 @@ end
 @variables s[1:4]     # coefficient atoms
 @variables w[1:64]    # vector unknowns (for matrix benchmarks)
 
-const _le_unknown  = r
-const _le_coeffs   = collect(s)
+const _le_unknown = r
+const _le_coeffs = collect(s)
 const _le_unknowns = collect(w)
 
 const SUITE_LE = SUITE["linear_expansion"] = BenchmarkGroup()
@@ -194,7 +206,7 @@ end
 # matrix: n×n system (n equations linear in n unknowns); coefficient depth fixed at 2
 for n in (4, 8, 16, 32, 64)
     unknowns = _le_unknowns[1:n]
-    eqs      = _random_linear_system(Xoshiro(42), _le_coeffs, unknowns, 2)
+    eqs = _random_linear_system(Xoshiro(42), _le_coeffs, unknowns, 2)
     SUITE_LE["matrix/n=$n"] = @benchmarkable linear_expansion($eqs, $unknowns)
 end
 
@@ -209,7 +221,7 @@ end
 # ifelse/matrix: n equations where each per-unknown term is an ifelse expression.
 for n in (4, 8, 16, 32)
     unknowns = _le_unknowns[1:n]
-    eqs      = _random_ifelse_linear_system(Xoshiro(42), _le_coeffs, unknowns, 2)
+    eqs = _random_ifelse_linear_system(Xoshiro(42), _le_coeffs, unknowns, 2)
     SUITE_LE["ifelse/matrix/n=$n"] = @benchmarkable linear_expansion($eqs, $unknowns)
 end
 
@@ -227,21 +239,21 @@ using Symbolics: laplace
 const SUITE_LAPLACE = SUITE["laplace"] = BenchmarkGroup()
 
 # direct rule hits — trig/exp/power table entries
-SUITE_LAPLACE["table/exp"]  = @benchmarkable laplace(exp(4lt) + 5, lf, lt, lF, ls)
+SUITE_LAPLACE["table/exp"] = @benchmarkable laplace(exp(4lt) + 5, lf, lt, lF, ls)
 SUITE_LAPLACE["table/trig"] = @benchmarkable laplace(cos(2lt) + 7sin(2lt), lf, lt, lF, ls)
 SUITE_LAPLACE["table/power"] = @benchmarkable laplace(10 + 5lt + lt^2 - 4lt^3, lf, lt, lF, ls)
-SUITE_LAPLACE["table/t_times_trig"] = @benchmarkable laplace(lt*sin(lt), lf, lt, lF, ls)
+SUITE_LAPLACE["table/t_times_trig"] = @benchmarkable laplace(lt * sin(lt), lf, lt, lF, ls)
 
 # recursive rules: the s-shift rule re-enters laplace with a shifted frequency
 # variable, and the frequency-differentiation rule transforms the cofactor and
 # differentiates the result — both stress repeated workspace/rule reuse
-SUITE_LAPLACE["recursion/s_shift"] = @benchmarkable laplace(exp(-2lt)*cos(3lt) + 5exp(-2lt)*sin(3lt), lf, lt, lF, ls)
+SUITE_LAPLACE["recursion/s_shift"] = @benchmarkable laplace(exp(-2lt) * cos(3lt) + 5exp(-2lt) * sin(3lt), lf, lt, lF, ls)
 SUITE_LAPLACE["recursion/freq_diff"] = @benchmarkable laplace(lt^2 * lf(lt), lf, lt, lF, ls)
-SUITE_LAPLACE["recursion/nested"] = @benchmarkable laplace(exp(3lt)*(lt^2 + 4lt + 2), lf, lt, lF, ls)
+SUITE_LAPLACE["recursion/nested"] = @benchmarkable laplace(exp(3lt) * (lt^2 + 4lt + 2), lf, lt, lF, ls)
 
 # linearity over a large sum: the transform is applied term by term, so the
 # per-term rule dispatch dominates
-laplace_sum = sum(rand(Xoshiro(42), [sin, cos, exp])(k*lt) for k in 1:10)
+laplace_sum = sum(rand(Xoshiro(42), [sin, cos, exp])(k * lt) for k in 1:10)
 SUITE_LAPLACE["linearity/sum10"] = @benchmarkable laplace($laplace_sum, lf, lt, lF, ls)
 
 # ── linearity propagation (hessian_sparsity) ──────────────────────────────────
@@ -280,6 +292,6 @@ SUITE_LP["dag"] = @benchmarkable hessian_sparsity($lp_dag, $([lp_x, lp_y]))
 # coupling consecutive variables
 const _lp_vars = collect(lp_v)
 for n in (16, 64)
-    expr = sum(((1 - _lp_vars[i])^2 + 100(_lp_vars[i+1] - _lp_vars[i]^2)^2) for i in 1:(n - 1))
+    expr = sum(((1 - _lp_vars[i])^2 + 100(_lp_vars[i + 1] - _lp_vars[i]^2)^2) for i in 1:(n - 1))
     SUITE_LP["rosenbrock/n=$n"] = @benchmarkable hessian_sparsity($expr, $(_lp_vars[1:n]))
 end

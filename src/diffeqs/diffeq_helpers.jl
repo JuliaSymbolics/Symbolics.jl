@@ -3,7 +3,7 @@ function _get_der_order(expr::SymbolicT, x, t)
     if !hasderiv(unwrap(expr))
         return 0
     end
-    @match expr begin
+    return @match expr begin
         BSImpl.Term(; f, args) && if f isa Differential && isequal(f.x, t) && isequal(args[1], x) end => begin
             return f.order
         end
@@ -21,7 +21,7 @@ end
 _get_der_order(eq::Equation, x, t) = max(_get_der_order(eq.lhs, x, t), _get_der_order(eq.rhs, x, t))
 
 function reduce_rule(expr, Dt)
-    iscall(expr) && isequal(operation(expr), Dt) ? wrap(arguments(expr)[1]) : nothing
+    return iscall(expr) && isequal(operation(expr), Dt) ? wrap(arguments(expr)[1]) : nothing
 end
 
 """
@@ -57,13 +57,13 @@ function reduce_order(eq, x, t, ys)
     Dt = Differential(t)
     n = _get_der_order(eq, x, t)
     @assert n >= 1 "ODE must have at least one derivative"
-    
+
     # reduction of order
-    y_sub = Dict([[(Dt^i)(x) => ys[i+1] for i=0:n-1]; (Dt^n)(x) => variable(:𝒴)])
+    y_sub = Dict([[(Dt^i)(x) => ys[i + 1] for i in 0:(n - 1)]; (Dt^n)(x) => variable(:𝒴)])
     eq = substitute_in_deriv(eq, y_sub)
-    
+
     # isolate (Dt^n)(x)
-    f = symbolic_linear_solve(eq, variable(:𝒴), check=false)
+    f = symbolic_linear_solve(eq, variable(:𝒴), check = false)
     @assert f !== nothing "Failed to isolate highest order derivative term"
     f = f[1]
     system = [ys[2:n]; f]
@@ -73,17 +73,17 @@ end
 
 function unreduce_order(expr, x, t, ys)
     Dt = Differential(t)
-    rev_y_sub = Dict(ys[i] => (Dt^(i-1))(x) for i in eachindex(ys))
+    rev_y_sub = Dict(ys[i] => (Dt^(i - 1))(x) for i in eachindex(ys))
 
     return substitute_in_deriv(expr, rev_y_sub)
 end
 
 function is_solution(solution, eq::Equation, x, t)
-    is_solution(solution, eq.lhs - eq.rhs, x, t)
+    return is_solution(solution, eq.lhs - eq.rhs, x, t)
 end
 
 function is_solution(solution, eq::SymbolicLinearODE)
-    is_solution(solution, get_expression(eq), eq.x, eq.t)
+    return is_solution(solution, get_expression(eq), eq.x, eq.t)
 end
 
 function is_solution(solution, eq, x, t)
@@ -98,11 +98,11 @@ end
 
 function _parse_trig(expr, t)
     if iscall(expr) && isequal(operation(expr), sin) && any(isequal.(t, factors(arguments(expr)[1])))
-        return unwrap_const(arguments(expr)[1]/t), true
+        return unwrap_const(arguments(expr)[1] / t), true
     end
 
     if iscall(expr) && isequal(operation(expr), cos) && any(isequal.(t, factors(arguments(expr)[1])))
-        return unwrap_const(arguments(expr)[1]/t), false
+        return unwrap_const(arguments(expr)[1] / t), false
     end
 
     return nothing
