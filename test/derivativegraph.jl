@@ -1026,7 +1026,13 @@ dag_sq(t) = t^2
 
     # Shared derivative-search cache across multiple roots sharing one DAG operand
     p_shared = p_dag(14, dag_sq(x))
-    roots_multi = [y * Differential(x)(sin(i * p_shared)) for i in 1:8]
+    sin_ops = [sin(i * p_shared) for i in 1:8]
+    roots_multi = [y * Differential(x)(s) for s in sin_ops]
+    dg1 = Symbolics.DerivativeGraph(unwrap.(roots_multi), unwrap.([y]))
+    @test get(dg1.scratch.has_deriv_cache, unwrap(p_shared), nothing) === false
+    @test all(s -> get(dg1.scratch.has_deriv_cache, unwrap(s), nothing) === false, sin_ops)
+    dg2 = Symbolics.DerivativeGraph(unwrap.(roots_multi), unwrap.([y]))
+    @test dg1.scratch.has_deriv_cache !== dg2.scratch.has_deriv_cache
     _DAG_RULE_CALLS[] = 0
     J_multi = dstar_jacobian(roots_multi, [y])
     @test _DAG_RULE_CALLS[] == 1
@@ -1038,7 +1044,7 @@ dag_sq(t) = t^2
         u = 1 / (1 + u) + 1 / (2 + u)
     end
     for i in (1, 8)
-        fn = build_function(J_multi[i, 1], x; expression = Val{false})
+        fn = build_function(J_multi[i, 1], x; expression = Val{false}, cse = true)
         @test fn(xv) ≈ i * cos(i * u) * du
     end
 
