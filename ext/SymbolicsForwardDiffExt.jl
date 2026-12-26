@@ -416,5 +416,30 @@ Base.cispi(x::Dual{T, Num}) where {T} = Complex(cospi(x), sinpi(x))
 
 # needed to avoid ambiguities
 Base.promote_rule(::Type{Dual{T, V, N}}, ::Type{Num}) where {T, V, N} = Dual{T, promote_type(V, Num), N}
+Base.:/(p::ForwardDiff.Partials{0, V}, x::Num) where {V <: Real} = p
+Base.:/(p::ForwardDiff.Partials{N, V}, x::Num) where {N, V <: Real} =
+    invoke(/, Tuple{ForwardDiff.Partials, Real}, p, x)
+
+# `CNum` is a `Number` subtype (not `<: Real`), so `Dual` arithmetic and derivative
+# extraction need explicit disambiguation against `CNum`'s `(CNum, Real)` methods.
+ForwardDiff.extract_derivative(::Type{T}, y::CNum) where {T} = zero(y)
+
+Base.promote_rule(::Type{Dual{T, V, N}}, ::Type{CNum}) where {T, V, N} =
+    Complex{Dual{T, promote_type(V, Num), N}}
+Base.promote_rule(::Type{CNum}, ::Type{Dual{T, V, N}}) where {T, V, N} =
+    Complex{Dual{T, promote_type(V, Num), N}}
+Base.convert(::Type{Complex{Dual{T, V, N}}}, x::CNum) where {T, V, N} =
+    convert(Complex{Dual{T, V, N}}, Complex(x))
+
+for f in (:+, :-, :*, :/, :\, :^, :hypot)
+    @eval begin
+        Base.$f(a::CNum, b::Dual) = Base.$f(Complex(a), b)
+        Base.$f(a::Dual, b::CNum) = Base.$f(a, Complex(b))
+    end
+end
+Base.:(==)(a::CNum, b::Dual) = Complex(a) == b
+Base.:(==)(a::Dual, b::CNum) = a == Complex(b)
+Base.isequal(a::CNum, b::Dual) = isequal(Complex(a), b)
+Base.isequal(a::Dual, b::CNum) = isequal(a, Complex(b))
 
 end

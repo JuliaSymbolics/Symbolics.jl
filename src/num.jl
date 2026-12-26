@@ -260,7 +260,8 @@ Base.promote_rule(::Type{Bool}, ::Type{Num}) = Num
 Base.promote_rule(::Type{T}, ::Type{Num}) where {T <: AbstractIrrational} = Num
 Base.promote_rule(::Type{Complex{Num}}, ::Type{Num}) = Complex{Num}
 Base.promote_rule(::Type{Num}, ::Type{Complex{Num}}) = Complex{Num}
-Base.:^(z::Complex{Num}, n::Integer) = Base.power_by_squaring(z, n)
+Base.:^(z::Complex{Num}, n::Integer) =
+    n >= 0 ? Base.power_by_squaring(z, n) : Base.power_by_squaring(inv(z), -n)
 Base.:^(z::Complex{Num}, n::Bool) = invoke(^, Tuple{Complex{Num}, Integer}, z, n)
 Base.:^(::Irrational{:ℯ}, x::Num) = exp(x)
 

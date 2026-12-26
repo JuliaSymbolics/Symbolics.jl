@@ -198,3 +198,18 @@ end
     @test iszero(ForwardDiff.derivative(floor, y))
     @test iszero(ForwardDiff.derivative(ceil, y))
 end
+
+@testset "CNum with ForwardDiff.Dual" begin
+    @variables x::Real z::Complex
+    d1 = ForwardDiff.derivative(t -> (x + im) * t, 1.0)
+    @test isequal(d1, Complex(x, Num(1)))
+    d2 = ForwardDiff.derivative(t -> z, 1.0)
+    @test iszero(d2)
+    d3 = ForwardDiff.derivative(t -> z * t + im * t^2, 1.0)
+    @test isequal(real(d3), real(z))
+    @test iszero(simplify(imag(d3) - (imag(z) + 2)))
+    d4 = ForwardDiff.derivative(t -> t / z, 1.0)
+    @test Symbolics.value(substitute(d4, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ inv(1.5 - 0.7im)
+    @test ForwardDiff.derivative(t -> promote(t, z)[1], 1.0) == 1
+    @test isequal(ForwardDiff.derivative(t -> isequal(z, t) ? 0 : t, 0), 1)
+end

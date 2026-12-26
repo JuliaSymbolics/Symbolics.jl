@@ -323,13 +323,8 @@ end
     ]
 end
 
-@inline function _array_eltype(T::SU.TypeT)::SU.TypeT
-    if T <: Array
-        return T.parameters[1]::SU.TypeT
-    elseif T <: AbstractArray
-        return eltype(T)::SU.TypeT
-    end
-    return T
+@inline function _array_eltype(T::Type)::SU.TypeT
+    return T <: AbstractArray ? eltype(T)::SU.TypeT : T::SU.TypeT
 end
 
 # `tr` and `logdet` of a symbolic matrix have no closed form; without this they

@@ -25,6 +25,10 @@ for op in (:ifelse_eager, :ifelse_branching)
             Complex{Num}($op(c, real(x), y), $op(c, imag(x), COMMON_ZERO_NUM))
         $op(c::Num, x::Real, y::Complex{Num}) =
             Complex{Num}($op(c, x, real(y)), $op(c, COMMON_ZERO_NUM, imag(y)))
+        $op(c::Num, x::Complex{Num}, y::Complex) =
+            Complex{Num}($op(c, real(x), real(y)), $op(c, imag(x), imag(y)))
+        $op(c::Num, x::Complex, y::Complex{Num}) =
+            Complex{Num}($op(c, real(x), real(y)), $op(c, imag(x), imag(y)))
 
         $op(c::Num, x::Arr{T, N}, y) where {T, N} = wrap($op(unwrap(c), unwrap(x), unwrap(y)))
         $op(c::Num, x, y::Arr{T, N}) where {T, N} = wrap($op(unwrap(c), unwrap(x), unwrap(y)))

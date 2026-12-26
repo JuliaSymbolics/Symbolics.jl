@@ -35,7 +35,9 @@ to make the output "valid" in the eyes of `factor_use_nemo` and other Nemo funct
 
 """
 function clean_f(filtered_expr, var, subs)
-    filtered_expr = simplify_fractions(simplify(real(filtered_expr)))
+    filtered_expr = simplify_fractions(
+        simplify(filtered_expr isa Complex{Num} ? real(filtered_expr) : filtered_expr)
+    )
     unwrapped_f = unwrap(filtered_expr)
     !iscall(unwrapped_f) && return filtered_expr
     oper = operation(unwrapped_f)
@@ -74,8 +76,14 @@ function filter_stuff(expr)
     expr = value(expr)
     if expr isa Integer
         return Dict(), expr
-    elseif expr isa Rational || expr isa AbstractFloat || expr isa Complex
+    elseif expr isa Rational || expr isa AbstractFloat
         return Dict(), comp_rational(expr, 1)
+    elseif expr isa Complex
+        if iszero(imag(expr))
+            return Dict(), comp_rational(real(expr), 1)
+        end
+        subs = Dict{Any, Any}()
+        return subs, sub(subs, Const{VartypeT}(comp_rational(expr, 1)))
     else
         expr = isequal(expr, true) ? 1 : expr
         subs = Dict{Any, Any}()
@@ -123,7 +131,7 @@ function _filter_poly(expr, var)
     end
 
     args = copy(parent(arguments(expr)))
-    if symtype(expr) <: Complex
+    if symtype(expr) <: Complex && all(_is_real_symtype, vars)
         subs1, subs2 = Dict(), Dict()
         expr1, expr2 = 0, 0
         rr, ii = reim(expand(expr))
@@ -154,8 +162,15 @@ function _filter_poly(expr, var)
             if arg isa Integer
                 args[i] = Const{VartypeT}(bigify(args[i]))
                 continue
-            elseif arg isa Rational || arg isa AbstractFloat || arg isa Complex
+            elseif arg isa Rational || arg isa AbstractFloat
                 args[i] = Const{VartypeT}(comp_rational(arg, 1))
+                continue
+            elseif arg isa Complex
+                if iszero(imag(arg))
+                    args[i] = Const{VartypeT}(comp_rational(real(arg), 1))
+                else
+                    args[i] = Const{VartypeT}(sub(subs, Const{VartypeT}(comp_rational(arg, 1))))
+                end
                 continue
             end
             args[i] = Const{VartypeT}(sub(subs, args[i]))
@@ -189,14 +204,20 @@ function _filter_poly(expr, var)
         if oper === (*)
             subs_of_monom = Dict{Any, Any}()
             for (j, x) in enumerate(monomial)
+                xv = value(x)
                 vars = get_variables(x)
                 if (!isempty(vars) && isequal(first(vars), x))
                     continue
-                elseif x isa Integer
-                    monomial[j] = bigify(monomial[j])
+                elseif xv isa Integer
+                    monomial[j] = Const{VartypeT}(bigify(monomial[j]))
                     continue
-                elseif x isa Rational || x isa AbstractFloat || x isa Complex
-                    monomial[j] = comp_rational(x, 1)
+                elseif xv isa Rational || xv isa AbstractFloat
+                    monomial[j] = Const{VartypeT}(comp_rational(xv, 1))
+                    continue
+                elseif xv isa Complex
+                    monomial[j] = iszero(imag(xv)) ?
+                        Const{VartypeT}(comp_rational(real(xv), 1)) :
+                        Const{VartypeT}(sub(subs_of_monom, Const{VartypeT}(comp_rational(xv, 1))))
                     continue
                 end
                 # filter each arg and then merge

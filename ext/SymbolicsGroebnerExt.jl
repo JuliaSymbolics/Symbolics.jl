@@ -9,7 +9,7 @@ import Symbolics.Bijections
 import Symbolics: SymbolicUtils
 import Symbolics: DP, MP
 
-function Symbolics.groebner_basis(polynomials::Vector{Num}; ordering = InputOrdering(), kwargs...)
+function Symbolics.groebner_basis(polynomials::Vector{<:Symbolics.SymbolicScalar}; ordering = InputOrdering(), kwargs...)
     polynoms, poly_to_bs = Symbolics.symbol_to_poly(polynomials)
     basis = groebner_basis_poly(polynoms, poly_to_bs; ordering, kwargs...)
     return Symbolics.poly_to_symbol(basis, poly_to_bs)
@@ -42,7 +42,7 @@ julia> @variables x y;
 julia> is_groebner_basis([x^2 - y^2, x*y^2 + x, y^3 + y])
 ```
 """
-function Symbolics.is_groebner_basis(polynomials::Vector{<:Union{Num, BasicSymbolic}}; kwargs...)
+function Symbolics.is_groebner_basis(polynomials::Vector{<:Union{Symbolics.SymbolicScalar, BasicSymbolic}}; kwargs...)
     polynoms, _ = Symbolics.symbol_to_poly(polynomials)
     return Groebner.isgroebner(polynoms; kwargs...)
 end
@@ -69,7 +69,7 @@ end
 function nemo_crude_evaluate(poly::Nemo.FracElem, varmap)
     num = nemo_crude_evaluate(numerator(poly), varmap)
     den = nemo_crude_evaluate(denominator(poly), varmap)
-    return if num isa Num || den isa Num
+    return if num isa Symbolics.SymbolicScalar || den isa Symbolics.SymbolicScalar
         num / den
     else
         num // den
@@ -93,7 +93,7 @@ function gen_separating_var(vars)
 end
 
 # Given a GB in k[params][vars] produces a GB in k(params)[vars]
-function demote(gb, gb_as_poly, bs_to_poly, vars::Vector{Num}, params::Vector{Num})
+function demote(gb, gb_as_poly, bs_to_poly, vars::Vector{<:Symbolics.SymbolicScalar}, params::Vector{<:Symbolics.SymbolicScalar})
     length(gb) == 1 && SymbolicUtils._isone(gb[1]) && return gb
     isequal(gb, [1]) && return gb
     # gb = Symbolics.wrap.(SymbolicUtils.toterm.(gb))
@@ -134,7 +134,7 @@ function demote(gb, gb_as_poly, bs_to_poly, vars::Vector{Num}, params::Vector{Nu
     sym_to_nemo = Dict(all_vars .=> [vars_demoted; params_demoted])
     nemo_to_sym = Dict(v => k for (k, v) in sym_to_nemo)
 
-    final_result = Num[]
+    final_result = Symbolics.SymbolicScalar[]
 
     for i in eachindex(result)
 
@@ -151,14 +151,14 @@ function demote(gb, gb_as_poly, bs_to_poly, vars::Vector{Num}, params::Vector{Nu
     return final_result
 end
 
-function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, warns = true)
+function solve_zerodim(eqs::Vector, vars::Vector{<:Symbolics.SymbolicScalar}; dropmultiplicity = true, warns = true)
     # Reference: Rouillier, F. Solving Zero-Dimensional Systems
     # Through the Rational Univariate Representation.
     # AAECC 9, 433–461 (1999). https://doi.org/10.1007/s002000050114
 
     rng = Groebner.Random.Xoshiro(42)
     all_indeterminates = collect(reduce(union!, map(Symbolics.get_variables, eqs)))
-    params = map(Symbolics.Num, setdiff(all_indeterminates, vars))
+    params = Symbolics.SymbolicScalar[Symbolics.wrap(v) for v in setdiff(all_indeterminates, vars)]
 
     # Use a new variable to separate the input polynomials (Reference above)
     new_var = gen_separating_var(vars)
@@ -247,7 +247,7 @@ function solve_zerodim(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, 
     setdiff!(vars_in_1, params)
     @assert length(vars_in_1) == 1 && isequal(first(vars_in_1), new_var)
     minpoly_sols = Symbolics.symbolic_solve(Symbolics.wrap(new_eqs[1]), new_var, dropmultiplicity = dropmultiplicity)
-    solutions = [Dict{Num, Any}(new_var => sol) for sol in minpoly_sols]
+    solutions = [Dict{eltype(vars), Any}(new_var => sol) for sol in minpoly_sols]
 
     new_eqs = new_eqs[2:end]
 
@@ -305,7 +305,7 @@ function transendence_basis(sys, vars; ntrials = 3)
     return vars[setdiff(collect(1:length(vars)), best_pivots)]
 end
 
-function Symbolics.solve_multivar(eqs::Vector, vars::Vector{Num}; dropmultiplicity = true, warns = true)
+function Symbolics.solve_multivar(eqs::Vector, vars::Vector{<:Symbolics.SymbolicScalar}; dropmultiplicity = true, warns = true)
     sol = solve_zerodim(eqs, vars; dropmultiplicity = dropmultiplicity, warns = warns)
     !isnothing(sol) && return sol
     tr_basis = transendence_basis(eqs, vars)

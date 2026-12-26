@@ -207,7 +207,7 @@ function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true) where
     expr_univar = false
     x_univar = false
 
-    if (T === Num || T === BasicSymbolic{VartypeT} && symtype(x) <: Real)
+    if (T <: SymbolicScalar || T === BasicSymbolic{VartypeT} && symtype(x) <: Number)
         x_univar = true
         check_x(x)
     else
@@ -235,7 +235,7 @@ function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true) where
                 return nothing
             end
         end
-        expr = Vector{Num}(expr)
+        expr = all(e -> e isa Real, expr) ? Vector{Num}(expr) : Vector{CNum}(expr)
     end
 
     if !expr_univar && x_univar
@@ -263,7 +263,7 @@ function symbolic_solve(expr, x::T; dropmultiplicity = true, warns = true) where
 
 
     if !x_univar
-        x = vec(collect(Num, x))
+        x = all(v -> v isa Real, x) ? vec(collect(Num, x)) : vec(collect(CNum, x))
         isempty(x) && throw(ArgumentError("Solving a system requires at least one variable."))
         for e in expr
             for var in x
@@ -318,7 +318,7 @@ function symbolic_solve(expr; x...)
     filt_vars = collect(vars_list)
     vars = isempty(sub_vars) ? filt_vars : setdiff(filt_vars, sub_vars)
     vars = wrap.(vars)
-    @assert all(v isa Num for v in vars) "All variables should be Nums or BasicSymbolics"
+    @assert all(v isa SymbolicScalar for v in vars) "All variables should be Nums, CNums, or BasicSymbolics"
 
     vars = isone(length(vars)) ? vars[1] : vars
     return symbolic_solve(expr, vars; x...)

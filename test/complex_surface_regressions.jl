@@ -622,5 +622,27 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test SymbolicUtils.symtype(eq_prec.lhs) === ComplexF64
         @test isequal(eq_prec.lhs, unwrap(lhs_prec))
         @test isequal(substitute(eq_prec, Dict(unwrap(lhs_prec) => 0.0)), 0.0 ~ x + im * y)
+
+        # Audit regressions: empty jacobian vars, Complex{Num} symtype/sincospi/neg-pow/ifelse,
+        # _array_eltype(Array), transpose/adjoint on CNum.
+        @test size(Symbolics.jacobian([x], Any[])) == (1, 0)
+        @test size(Symbolics.jacobian([z], Real[])) == (1, 0)
+        @test SymbolicUtils.symtype(cart) === Complex{Real}
+        @test SymbolicUtils.symtype(Complex(Num(1.0), Num(2.0))) === ComplexF64
+        @test isequal(transpose(z), z)
+        @test isequal(adjoint(z), conj(z))
+        sc_cart = sincospi(cart)
+        @test sc_cart isa Tuple{Complex{Num}, Complex{Num}}
+        fn_sc = build_function(collect(sc_cart), a, b; expression = Val(false))[1]
+        @test fn_sc(0.3, 0.4) ≈ collect(sincospi(0.3 + 0.4im))
+        inv_cart = cart^(-1)
+        @test inv_cart isa Complex{Num}
+        @test build_function(inv_cart, a, b; expression = Val(false))(1.0, 2.0) ≈ (1.0 + 2.0im)^(-1)
+        @test build_function(cart^(-2), a, b; expression = Val(false))(1.0, 2.0) ≈ (1.0 + 2.0im)^(-2)
+        for op in (ifelse, ifelse_eager, ifelse_branching)
+            @test op(x > 0, cart, 1 + 2im) isa Complex{Num}
+            @test op(x > 0, 1 + 2im, cart) isa Complex{Num}
+        end
+        @test Symbolics._array_eltype(Array) === Any
     end
 end

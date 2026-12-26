@@ -25,9 +25,10 @@ declared with `@variables z::Complex`, `@variables w::Number`, or the expression
 The wrapped expression is atomic: it is not eagerly split into real and imaginary parts.
 Algebraic and analytic operations on `CNum` return `CNum` for type stability, while
 real-valued projections (`real`, `imag`, `abs`, `abs2`, `angle`, `hypot`, `norm`) return
-`Num`. Semantic transformations (`wrap`, `substitute`, `simplify`, `expand`,
-`expand_derivatives`, differentiation, and solvers) narrow back to `Num` when the result
-is known to be real.
+`Num`. Semantic transformations (`substitute`, `simplify`, `expand`, `expand_derivatives`,
+differentiation, and solvers) narrow back to `Num` when the result is known to be real;
+`wrap` chooses `Num` or `CNum` for raw `BasicSymbolic` expressions and is idempotent on
+already-wrapped values.
 
 `Complex{Num}` remains available as an explicit Cartesian container via `Complex(x, y)` or
 `Complex(z)`. Mixing `Complex{Num}` with `CNum` promotes to `CNum`, and `CNum(c)` converts
@@ -101,8 +102,8 @@ Base.conj(x::CNum) = CNum(conj(unwrap(x)), Val(false))
 Base.real(x::CNum) = Num(real(unwrap(x)), Val(false))
 Base.imag(x::CNum) = Num(imag(unwrap(x)), Val(false))
 Base.reim(x::CNum) = (real(x), imag(x))
-Base.transpose(x::CNum) = CNum(transpose(unwrap(x)), Val(false))
-Base.adjoint(x::CNum) = CNum(adjoint(unwrap(x)), Val(false))
+Base.transpose(x::CNum) = x
+Base.adjoint(x::CNum) = conj(x)
 Base.complex(x::CNum) = x
 Base.complex(::Type{CNum}) = CNum
 Base.float(x::CNum) = x
@@ -119,7 +120,6 @@ Base.hypot(x::CNum, y::Number) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
 Base.hypot(x::Number, y::CNum) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
 LinearAlgebra.norm(x::CNum) = abs(x)
 LinearAlgebra.norm(x::CNum, p::Real) = abs(x)
-LinearAlgebra.norm(x::CNum, p::Num) = abs(x)
 
 Base.sincospi(x::CNum) = (sinpi(x), cospi(x))
 function Base.numerator(x::CNum)
@@ -264,6 +264,10 @@ Base.ifelse(x::Num, y::Complex{Num}, z::Real) =
     Complex{Num}(ifelse(x, real(y), z), ifelse(x, imag(y), COMMON_ZERO_NUM))
 Base.ifelse(x::Num, y::Real, z::Complex{Num}) =
     Complex{Num}(ifelse(x, y, real(z)), ifelse(x, COMMON_ZERO_NUM, imag(z)))
+Base.ifelse(x::Num, y::Complex{Num}, z::Complex) =
+    Complex{Num}(ifelse(x, real(y), real(z)), ifelse(x, imag(y), imag(z)))
+Base.ifelse(x::Num, y::Complex, z::Complex{Num}) =
+    Complex{Num}(ifelse(x, real(y), real(z)), ifelse(x, imag(y), imag(z)))
 
 function Base.show(io::IO, x::CNum)
     warn_load_latexify()

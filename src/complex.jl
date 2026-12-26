@@ -90,6 +90,7 @@ function SymbolicUtils.unwrap(a::Complex{<:Num})
 end
 
 SymbolicUtils.infer_vartype(::Type{Complex{Num}}) = VartypeT
+SymbolicUtils.symtype(x::Complex{Num}) = symtype(unwrap(x))
 
 function Base.Complex{Num}(x::BasicSymbolic{VartypeT})
     return Complex{Num}(Num(real(x), Val(false)), Num(imag(x), Val(false)))
@@ -139,6 +140,7 @@ for f in (
     )
     @eval Base.$f(z::Complex{Num}) = _cartesian_call($f, z)
 end
+Base.sincospi(z::Complex{Num}) = (sinpi(z), cospi(z))
 Base.:/(x::Num, y::Complex{Num}) = _cartesian_call(/, x, y)
 Base.:/(x::Complex{Num}, y::Complex{Num}) = _cartesian_call(/, x, y)
 Base.:^(x::Num, y::Complex{Num}) = _cartesian_call(^, x, y)

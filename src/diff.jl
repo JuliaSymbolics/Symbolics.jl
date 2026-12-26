@@ -1178,13 +1178,14 @@ end
 # results — an `Arr` from a symbolic function would fail on unknown size)
 function _normalize_jacobian_args(ops, vars)
     ops = SymbolicT[_diff_raw(o) for o in vec(scalarize(ops))]
-    vars = vec(scalarize(vars))
-    vars isa Vector || (vars = collect(vars))
-    vars = map(unwrap, vars)
-    if !(vars isa Vector{SymbolicT})
-        error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
+    raw_vars = vec(scalarize(vars))
+    out_vars = Vector{SymbolicT}(undef, length(raw_vars))
+    for (i, v) in enumerate(raw_vars)
+        u = unwrap(v)
+        u isa SymbolicT || error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
+        out_vars[i] = u
     end
-    return ops, vars
+    return ops, out_vars
 end
 
 function jacobian(ops, vars; simplify = false, kwargs...)
