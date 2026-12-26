@@ -4,6 +4,7 @@ using ForwardDiff
 using ForwardDiff.NaNMath
 using ForwardDiff.DiffRules
 using ForwardDiff: value, Dual, partials
+import SpecialFunctions: hankelh1, hankelh2
 using Symbolics
 
 function Symbolics._unordered_before_promotion(d::Dual, other::Real)
@@ -413,6 +414,64 @@ const COMB_MESSAGE = "a partial derivative of diraccomb(t, T) needs a symbolic a
 # `cis`/`cispi` on `Num` return atomic `CNum`, whereas ForwardDiff expects `Complex{Dual}`.
 Base.cis(x::Dual{T, Num}) where {T} = Complex(cos(x), sin(x))
 Base.cispi(x::Dual{T, Num}) where {T} = Complex(cospi(x), sinpi(x))
+
+# `hankelh1`/`hankelh2` return atomic `CNum` even on real symbolic inputs, whereas ForwardDiff
+# expects `Complex{Dual}` and dispatches `(Real, Dual)` / `(Dual, Real)` against `Num` methods.
+const _HANKEL_REAL_TYPES = (AbstractFloat, Irrational, Integer, Rational, Real, RoundingMode)
+
+@inline function _hankel_dual_x(f, x::Dual{Tx}, y) where {Tx}
+    reval, imval = reim(f(value(x), y))
+    p = NaN * partials(x)
+    return Complex(Dual{Tx}(reval, p), Dual{Tx}(imval, zero(p)))
+end
+
+@inline function _hankel_dual_y(f, x, y::Dual{Ty}) where {Ty}
+    vy = value(y)
+    py = partials(y)
+    reval, imval = reim(f(x, vy))
+    redvy, imdvy = reim((f(x - 1, vy) - f(x + 1, vy)) / 2)
+    return Complex(Dual{Ty}(reval, redvy * py), Dual{Ty}(imval, imdvy * py))
+end
+
+@inline function _hankel_dual_xy(f, x::Dual{Txy}, y::Dual{Txy}) where {Txy}
+    vx, vy = value(x), value(y)
+    px, py = partials(x), partials(y)
+    reval, imval = reim(f(vx, vy))
+    redvy, imdvy = reim((f(vx - 1, vy) - f(vx + 1, vy)) / 2)
+    return Complex(
+        Dual{Txy}(reval, NaN * px + redvy * py),
+        Dual{Txy}(imval, zero(px) + imdvy * py),
+    )
+end
+
+for f in (hankelh1, hankelh2)
+    @eval begin
+        @inline (::$(typeof(f)))(x::Dual{Txy, Num}, y::Dual{Txy, Num}) where {Txy} =
+            _hankel_dual_xy($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Txy, Num}, y::Dual{Txy}) where {Txy} =
+            _hankel_dual_xy($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Txy}, y::Dual{Txy, Num}) where {Txy} =
+            _hankel_dual_xy($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Tx, Num}, y::Dual{Ty, Num}) where {Tx, Ty} =
+            ForwardDiff.:≺(Ty, Tx) ? _hankel_dual_x($f, x, y) : _hankel_dual_y($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Tx, Num}, y::Dual{Ty}) where {Tx, Ty} =
+            ForwardDiff.:≺(Ty, Tx) ? _hankel_dual_x($f, x, y) : _hankel_dual_y($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Tx}, y::Dual{Ty, Num}) where {Tx, Ty} =
+            ForwardDiff.:≺(Ty, Tx) ? _hankel_dual_x($f, x, y) : _hankel_dual_y($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Tx}, y::Num) where {Tx} = _hankel_dual_x($f, x, y)
+        @inline (::$(typeof(f)))(x::Num, y::Dual{Ty}) where {Ty} = _hankel_dual_y($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Tx, Num}, y::Num) where {Tx} = _hankel_dual_x($f, x, y)
+        @inline (::$(typeof(f)))(x::Num, y::Dual{Ty, Num}) where {Ty} = _hankel_dual_y($f, x, y)
+        @inline (::$(typeof(f)))(x::Dual{Tx}, y::CNum) where {Tx} = _hankel_dual_x($f, x, y)
+        @inline (::$(typeof(f)))(x::CNum, y::Dual{Ty}) where {Ty} = _hankel_dual_y($f, x, y)
+    end
+    for R in _HANKEL_REAL_TYPES
+        @eval begin
+            @inline (::$(typeof(f)))(x::Dual{Tx, Num}, y::$R) where {Tx} = _hankel_dual_x($f, x, y)
+            @inline (::$(typeof(f)))(x::$R, y::Dual{Ty, Num}) where {Ty} = _hankel_dual_y($f, x, y)
+        end
+    end
+end
 
 # needed to avoid ambiguities
 Base.promote_rule(::Type{Dual{T, V, N}}, ::Type{Num}) where {T, V, N} = Dual{T, promote_type(V, Num), N}
