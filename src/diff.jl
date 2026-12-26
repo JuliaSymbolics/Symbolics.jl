@@ -711,6 +711,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 # We know `D.x` is in `arg`, so the derivative is not identically zero.
                 # `arg` cannot be `D.x` since, that would have also early exited.
                 for (i, a) in enumerate(inner_args)
+                    occursin_info(D.x, a, false) || continue
                     der = derivative_idx(arr, i)::Union{Nothing, SymbolicT}
                     if isequal(a, D.x)
                         der === nothing && return D(arg)
