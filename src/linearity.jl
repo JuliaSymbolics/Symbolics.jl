@@ -37,7 +37,7 @@ for f in [hypot, atan, mod, rem, lbeta, ^, beta]
     linearity_map_2[f] = (false, false, false)
 end
 
-# Fallback assumption: Function is not linear, i.e., derivatives are non-zero 
+# Fallback assumption: Function is not linear, i.e., derivatives are non-zero
 linearity_1(@nospecialize(f)) = get(linearity_map_1, f, false)
 linearity_2(@nospecialize(f)) = get(linearity_map_2, f, (false, false, false))
 
@@ -51,8 +51,11 @@ struct TermCombination
     terms::Set{Dict{Int, Int}} # idx => pow
 end
 
-@eval Base.one(::Type{TermCombination}) = $(TermCombination(Set([Dict{Int,Int}()])))
-@eval Base.zero(::Type{TermCombination}) = $(TermCombination(Set{Dict{Int,Int}}()))
+@eval Base.one(::Type{TermCombination}) = $(TermCombination(Set([Dict{Int, Int}()])))
+@eval Base.zero(::Type{TermCombination}) = $(TermCombination(Set{Dict{Int, Int}}()))
+
+# the lattice value of a constant node: one monomial with no variables
+const _scalar = one(TermCombination)
 
 #=
 function Base.:(==)(comb1::TermCombination, comb2::TermCombination)
@@ -70,7 +73,7 @@ end
 function Base.:^(comb::TermCombination, ::Number)
     isone(comb) && return comb
     iszero(comb) && return _scalar
-    return comb *  comb
+    return comb * comb
 end
 
 function Base.:+(comb1::TermCombination, comb2::TermCombination)
@@ -81,7 +84,7 @@ function Base.:+(comb1::TermCombination, comb2::TermCombination)
     elseif comb1 === comb2
         return comb1
     end
-    TermCombination(union(comb1.terms, comb2.terms))
+    return TermCombination(union(comb1.terms, comb2.terms))
 end
 
 Base.:+(comb1::TermCombination) = comb1
@@ -91,7 +94,7 @@ function _merge(dict1, dict2)
     for (k, v) in dict2
         d[k] = min(2, get(dict1, k, 0) + v)
     end
-    d
+    return d
 end
 
 function Base.:*(comb1::TermCombination, comb2::TermCombination)
@@ -105,8 +108,10 @@ function Base.:*(comb1::TermCombination, comb2::TermCombination)
         # a^2*b^2
         # and a^2 + b^2 + ab
         # have the same hessian sparsity
-        t = Dict(k=>2 for (k,_) in
-                 Iterators.flatten(terms))
+        t = Dict(
+            k => 2 for (k, _) in
+                Iterators.flatten(terms)
+        )
         TermCombination(Set([t]))
         #=
         # square each term
@@ -122,9 +127,13 @@ function Base.:*(comb1::TermCombination, comb2::TermCombination)
         TermCombination(union(t1, t2))
         =#
     else
-        Set([_merge(dict1, dict2)
-             for dict1 in comb1.terms,
-             dict2 in comb2.terms]) |> TermCombination
+        Set(
+            [
+                _merge(dict1, dict2)
+                    for dict1 in comb1.terms,
+                    dict2 in comb2.terms
+            ]
+        ) |> TermCombination
     end
 end
 Base.:*(comb1::TermCombination) = comb1
@@ -138,11 +147,11 @@ function _sparse(t::TermCombination, n)
         kv = collect(pairs(dict))
         for i in 1:length(kv)
             k, v = kv[i]
-            if v>=2
+            if v >= 2
                 push!(I, k)
                 push!(J, k)
             end
-            for j in i+1:length(kv)
+            for j in (i + 1):length(kv)
                 if v >= 1 && kv[j][2] >= 1
                     push!(I, k)
                     push!(J, kv[j][1])
@@ -150,11 +159,11 @@ function _sparse(t::TermCombination, n)
             end
         end
     end
-    s1 = sparse(I,J,fill!(BitVector(undef, length(I)), true),n,n)
-    s1 .| s1'
+    s1 = sparse(I, J, fill!(BitVector(undef, length(I)), true), n, n)
+    return s1 .| s1'
 end
 
-_sparse(x::Number, n) = sparse(Int[],Int[],Int[],n,n)
+_sparse(x::Number, n) = sparse(Int[], Int[], Int[], n, n)
 
 # 1-arg functions
 combine_terms_1(lin, term) = lin ? term : term * term
@@ -185,9 +194,100 @@ function combine_terms_2(linearity, term1, term2)
     else
         term += term1 * term2
     end
-    term
+    return term
 end
 
 function combine_terms_ifelse_affine(cond, iftrue, iffalse)
     return cond * cond + iftrue + iffalse
+end
+
+# Linearity propagation (Hessian-sparsity abstract interpretation)
+
+const _LINEARITY_IFELSE_OPS = (ifelse, ifelse_eager, ifelse_branching)
+
+"""
+    $TYPEDSIGNATURES
+
+Bottom-up abstract interpretation of `ex` over the `TermCombination` lattice.
+`seeds` maps each variable to its seed lattice value. Returns the lattice value
+for `ex`, or `nothing` if `ex` is constant in the variables. With `affine`,
+`ifelse` conditions depending on the variables make the expression non-affine
+(see `combine_terms_ifelse_affine`); otherwise the condition is treated as
+constant in differentiation. `cache` memoizes per subterm.
+"""
+function propagate_linearity(
+        ex::SymbolicT, affine::Bool, seeds,
+        cache::IdDict{SymbolicT, Union{Nothing, TermCombination}} = IdDict{SymbolicT, Union{Nothing, TermCombination}}()
+    )
+    # seed lookup at every node, not just leaves: indexed variables are call
+    # nodes (`getindex(arr, i)`) yet are atomic variables of the analysis.
+    seed = get(seeds, ex, nothing)
+    seed !== nothing && return seed
+    iscall(ex) || return nothing
+    return get!(cache, ex) do
+        _propagate_linearity_call(ex, affine, seeds, cache)
+    end
+end
+
+function _propagate_linearity_call(ex::SymbolicT, affine::Bool, seeds, cache)
+    op = operation(ex)
+    args = arguments(ex)
+    nargs = length(args)
+
+    if op === (+) || op === (*)
+        # n-ary add/mul: combine the non-constant children; a childless combine
+        # is the multiplicative identity (constant in the variables).
+        acc = one(TermCombination)
+        for i in eachindex(args)
+            ai = args[i]
+            ai isa SymbolicT || continue
+            ci = propagate_linearity(ai, affine, seeds, cache)
+            ci === nothing && continue
+            acc = op === (+) ? acc + ci : acc * ci
+        end
+        return acc
+    end
+
+    vals = Vector{Union{Nothing, TermCombination}}(undef, nargs)
+    for i in eachindex(args)
+        ai = args[i]
+        vals[i] = ai isa SymbolicT ? propagate_linearity(ai, affine, seeds, cache) : nothing
+    end
+
+    if op === (^) && nargs == 2 && vals[1] !== nothing
+        base = vals[1]::TermCombination
+        x2 = unwrap_const(args[2])
+        if x2 isa Number && isone(x2)
+            return base
+        end
+        return base * base
+    end
+
+    if op in _LINEARITY_IFELSE_OPS && nargs == 3
+        xc = vals[1] === nothing ? _scalar : vals[1]::TermCombination
+        xt = vals[2] === nothing ? _scalar : vals[2]::TermCombination
+        xf = vals[3] === nothing ? _scalar : vals[3]::TermCombination
+        if affine
+            return combine_terms_ifelse_affine(xc, xt, xf)
+        end
+        # the condition is constant in differentiation
+        return xt + xf
+    end
+
+    if nargs == 1
+        x1 = vals[1]
+        x1 === nothing && return _scalar
+        return combine_terms_1(linearity_1(op), x1::TermCombination)
+    elseif nargs == 2
+        t1 = vals[1] === nothing ? _scalar : vals[1]::TermCombination
+        t2 = vals[2] === nothing ? _scalar : vals[2]::TermCombination
+        return combine_terms_2(affine ? linearity_2_affine(op) : linearity_2(op), t1, t2)
+    end
+    # unknown functions of arbitrary arity: nonzero partials in all arguments
+    acc = one(TermCombination)
+    for v in vals
+        v === nothing && continue
+        acc = acc + v
+    end
+    return acc^2
 end

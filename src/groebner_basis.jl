@@ -1,6 +1,6 @@
-
 @noinline __throw_absent_groebner_engine() = throw(
-    """Groebner bases engine is required. Execute `using Groebner` to enable this functionality.""")
+    """Groebner bases engine is required. Execute `using Groebner` to enable this functionality."""
+)
 
 """
     groebner_basis(polynomials; kwargs...)

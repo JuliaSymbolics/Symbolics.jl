@@ -1,15 +1,23 @@
+"""
+    Symbolics.FunctionUnimplementedError
+
+Exception thrown when a generated in-place or out-of-place function is called after
+its generation was disabled by the `iip_config` option to [`Symbolics.codegen_function`](@ref).
+"""
 struct FunctionUnimplementedError <: Exception
     type::String
 end
 
 function Base.showerror(io::IO, err::FunctionUnimplementedError)
-    print(io, "The $(err.type) version for this function is invalid")
+    return print(io, "The $(err.type) version for this function is invalid")
 end
 
 function get_unimplemented_fn(nargs, type)
-    expr = :(function unimplemented()
-        throw($FunctionUnimplementedError($type))
-     end)
+    expr = :(
+        function ()
+            throw($FunctionUnimplementedError($type))
+        end
+    )
 
     for i in 1:nargs
         push!(expr.args[1].args, Symbol(:x, i))
@@ -144,9 +152,11 @@ end
 function codegen_function(
         ir::IRStructure{VartypeT}, expr, args::Vector, opts::CodegenFunctionOptions
     )
-    (; nanmath, wrap_code, checkbounds, iip_config, sort_addmul, optimize,
+    (;
+        nanmath, wrap_code, checkbounds, iip_config, sort_addmul, optimize,
         scalarize_single_element_regions, fuse_broadcasts, fuse_unalias,
-        fuse_output_eltype, use_literal_pow) = opts
+        fuse_output_eltype, use_literal_pow,
+    ) = opts
     args = canonicalize_args(args, !checkbounds)
     rewrites = Dict()
     if nanmath
@@ -210,9 +220,11 @@ function codegen_function(
         ir::IRStructure{VartypeT}, expr::AbstractArray, args::Vector,
         opts::CodegenFunctionOptions
     )
-    (; similarto, nanmath, wrap_code, iip_config, outputidxs, skipzeros, checkbounds,
+    (;
+        similarto, nanmath, wrap_code, iip_config, outputidxs, skipzeros, checkbounds,
         optimize, sort_addmul, scalarize_single_element_regions, fuse_broadcasts, fuse_unalias,
-        fuse_output_eltype, use_literal_pow) = opts
+        fuse_output_eltype, use_literal_pow,
+    ) = opts
     args = canonicalize_args(args, !checkbounds)
     rewrites = Dict()
     if nanmath

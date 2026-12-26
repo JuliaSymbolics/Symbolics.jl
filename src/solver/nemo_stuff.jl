@@ -1,6 +1,6 @@
 # Checks that the expression is a polynomial with integer or rational
 # coefficients
-function check_polynomial(poly; strict=true)
+function check_polynomial(poly; strict = true)
     poly = wrap(poly)
     vars = get_variables(poly)
     distr, rem = polynomial_coeffs(poly, vars)
@@ -17,4 +17,3 @@ end
 function factor_use_nemo(poly::Any)
     throw("Nemo is required. Execute `using Nemo` to enable this functionality.")
 end
-

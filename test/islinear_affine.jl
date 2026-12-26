@@ -1,21 +1,21 @@
 using Symbolics, Test
 @variables t, x(t), y(t), z(t)
-@test Symbolics.islinear(x + y,[x,y])
-@test Symbolics.islinear(x,[x,y])
-@test Symbolics.islinear(y,[x,y])
-@test !Symbolics.islinear(z,[x,y])
+@test Symbolics.islinear(x + y, [x, y])
+@test Symbolics.islinear(x, [x, y])
+@test Symbolics.islinear(y, [x, y])
+@test !Symbolics.islinear(z, [x, y])
 
-@test Symbolics.isaffine(x + y,[x,y])
-@test Symbolics.isaffine(x,[x,y])
-@test Symbolics.isaffine(y,[x,y])
-@test Symbolics.isaffine(z,[x,y])
-@test Symbolics.isaffine(x + y + z,[x,y])
+@test Symbolics.isaffine(x + y, [x, y])
+@test Symbolics.isaffine(x, [x, y])
+@test Symbolics.isaffine(y, [x, y])
+@test Symbolics.isaffine(z, [x, y])
+@test Symbolics.isaffine(x + y + z, [x, y])
 
-@test Symbolics.isaffine(x + z * y,[x,y])
-@test Symbolics.islinear(x + z * y,[x,y])
-@test Symbolics.islinear(z * x + z * y,[x,y])
-@test Symbolics.islinear(z * (x + y),[x,y])
-@test Symbolics.isaffine(z * (x + y),[x,y])
+@test Symbolics.isaffine(x + z * y, [x, y])
+@test Symbolics.islinear(x + z * y, [x, y])
+@test Symbolics.islinear(z * x + z * y, [x, y])
+@test Symbolics.islinear(z * (x + y), [x, y])
+@test Symbolics.isaffine(z * (x + y), [x, y])
 
 @test Symbolics.isaffine(ifelse(x < 1, y, z), [z])
 @test !Symbolics.isaffine(ifelse(x < 1, x, z), [x])
@@ -48,3 +48,20 @@ for f in (max, min)
     @test !Symbolics.isaffine(y * f(x + p, x), [x, y])
     @test !Symbolics.isaffine(f(z + x, x), [t])
 end
+
+# Lazy array reductions inside extrema must still detect selected element variables.
+@variables arr[1:2]
+for f in (max, min)
+    @test !Symbolics.isaffine(f(sum(arr) + x, x), [arr[1], arr[2], x])
+    @test Symbolics.isaffine(f(sum(arr) + x, x), [x])
+end
+
+# Sums of ratios with distinct denominators must not blow up via cross-denominator expansion.
+@variables xs[1:12]
+xsv = collect(xs)
+@test !Symbolics.isaffine(max(sum(xsv[i] / (xsv[i] + 1) for i in 1:12), 0), xsv)
+@test !Symbolics.isaffine(max(sum(1 / (xsv[i] + 1) for i in 1:12) + sum(xsv), sum(xsv)), xsv)
+@test !Symbolics.isaffine(max(sum(xsv[i] / (xsv[i] + 1) for i in 1:12) + y, y), vcat(xsv, [y]))
+
+@test isempty(Symbolics.hessian_sparsity(max(x, 0), [x, y]).nzval)
+@test !isempty(Symbolics.hessian_sparsity(max(x, 0), [x, y]; affine = true).nzval)

@@ -9,56 +9,56 @@ D = Differential(t)
 
 # Test division by zero gives a NaN
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/1540
-@test value(Symbolics.symbolic_linear_solve((x~0), y)) === NaN
+@test value(Symbolics.symbolic_linear_solve((x ~ 0), y)) === NaN
 
 expr = x * p + y * (1 - p) ~ 0
 sol = Symbolics.symbolic_linear_solve(expr, p)
 @test sol isa Num
-@test isequal(sol, y/(y - x))
+@test isequal(sol, y / (y - x))
 a, b, islinear = Symbolics.linear_expansion(expr, p)
 @test eltype((a, b)) <: Num
 @test isequal((a, b, islinear), (-(x - y), -y, true))
 @test isequal(unwrap_const(unwrap(Symbolics.symbolic_linear_solve(x * p ~ 0, p))), 0)
-@test_throws Any Symbolics.symbolic_linear_solve(1/x + p * p/x ~ 0, p)
+@test_throws Any Symbolics.symbolic_linear_solve(1 / x + p * p / x ~ 0, p)
 @test isequal(Symbolics.symbolic_linear_solve(x * y ~ p, x), p / y)
 @test isequal(Symbolics.symbolic_linear_solve(x * -y ~ p, y), -p / x)
 @test isequal(Symbolics.symbolic_linear_solve(x * y ~ p, p), x * y)
 @test isequal(Symbolics.symbolic_linear_solve(x^2 * y ~ p, y), p / x^2)
 @test isequal(Symbolics.symbolic_linear_solve(x^2 * y ~ p, p), x^2 * y)
 @test_throws Any Symbolics.symbolic_linear_solve(x^2 * y - sin(p) ~ p, p)
-@test Symbolics.symbolic_linear_solve(x^2 * y - sin(p) ~ p, p, check=false) === nothing
-@test_throws Any Symbolics.symbolic_linear_solve(t*D(x) ~ y, t)
-@test isequal(Symbolics.symbolic_linear_solve(t*D(x) ~ y, D(x)), y/t)
-@test isequal(Symbolics.symbolic_linear_solve([t*D(x) ~ y], [D(x)]), [y/t])
-@test isequal(Symbolics.symbolic_linear_solve(t*D(x) ~ y, y), t*D(x))
+@test Symbolics.symbolic_linear_solve(x^2 * y - sin(p) ~ p, p, check = false) === nothing
+@test_throws Any Symbolics.symbolic_linear_solve(t * D(x) ~ y, t)
+@test isequal(Symbolics.symbolic_linear_solve(t * D(x) ~ y, D(x)), y / t)
+@test isequal(Symbolics.symbolic_linear_solve([t * D(x) ~ y], [D(x)]), [y / t])
+@test isequal(Symbolics.symbolic_linear_solve(t * D(x) ~ y, y), t * D(x))
 Dx = D(x)
-expr = Dx * x + Dx*t - 2//3*x + y*Dx
+expr = Dx * x + Dx * t - 2 // 3 * x + y * Dx
 a, b, islinear = Symbolics.linear_expansion(expr, x)
 @test iszero(expand(a * x + b - expr))
-@test isequal(Symbolics.symbolic_linear_solve(expr ~ Dx, Dx), (-2//3*x)/(1 - t - x - y))
-@test isequal(Symbolics.symbolic_linear_solve(expr ~ Dx, x), (t*Dx + y*Dx - Dx) / ((2//3) - Dx))
+@test isequal(Symbolics.symbolic_linear_solve(expr ~ Dx, Dx), (-2 // 3 * x) / (1 - t - x - y))
+@test isequal(Symbolics.symbolic_linear_solve(expr ~ Dx, x), (t * Dx + y * Dx - Dx) / ((2 // 3) - Dx))
 
 exprs = [
- 3//2*x + 2y + 10
- 7x + 3y - 8
+    3 // 2 * x + 2y + 10
+    7x + 3y - 8
 ]
 xs = [x, y]
 A, b, islinear = Symbolics.linear_expansion(exprs, xs)
 @test islinear
-@test isequal(unwrap_const.(unwrap.(A)), [3//2 2; 7 3])
+@test isequal(unwrap_const.(unwrap.(A)), [3 // 2 2; 7 3])
 @test isequal(unwrap_const.(unwrap.(b)), [10; -8])
 
 @variables x y z
 eqs = [
-        2//1 * x + y - z ~ 2//1
-        2//1 + y - z ~ 3//1*x
-        2//1 + y - 2z ~ 3//1*z
-      ]
+    2 // 1 * x + y - z ~ 2 // 1
+    2 // 1 + y - z ~ 3 // 1 * x
+    2 // 1 + y - 2z ~ 3 // 1 * z
+]
 @test unwrap_const.(unwrap.([2 1 -1; -3 1 -1; 0 1 -5] * Symbolics.symbolic_linear_solve(eqs, [x, y, z]))) ≈ [2; -2; -2]
-@test isequal(Symbolics.symbolic_linear_solve(2//1*x + y - 2//1*z ~ 9//1*x, 1//1*x), (y - 2//1*z) / 7)
+@test isequal(Symbolics.symbolic_linear_solve(2 // 1 * x + y - 2 // 1 * z ~ 9 // 1 * x, 1 // 1 * x), (y - 2 // 1 * z) / 7)
 @test isequal(Symbolics.symbolic_linear_solve(x + y ~ 0, x), Symbolics.symbolic_linear_solve([x + y ~ 0], x))
 @test isequal(Symbolics.symbolic_linear_solve([x + y ~ 0], [x]), Symbolics.symbolic_linear_solve(x + y ~ 0, [x]))
-@test isequal(Symbolics.symbolic_linear_solve(2x/z + sin(z), x), sin(z) / (-2 / z))
+@test isequal(Symbolics.symbolic_linear_solve(2x / z + sin(z), x), sin(z) / (-2 / z))
 
 @testset "linear_expansion with array variables" begin
     @variables x[1:2] y[1:2] z(..)
@@ -118,15 +118,15 @@ end
     arr2 = Symbolics.SConst([c, d])
     ex = dot(Symbolics.SConst([arr1, arr2]), [[1, 2], [3, 4]])
     @test isequal(
-        Symbolics.scalarize(Symbolics.linear_expansion(ex, a)), 
+        Symbolics.scalarize(Symbolics.linear_expansion(ex, a)),
         (Symbolics.SConst(1), 2b + dot(arr2, [3, 4]), true)
     )
     @test isequal(
-        Symbolics.scalarize(Symbolics.linear_expansion(ex, b)), 
+        Symbolics.scalarize(Symbolics.linear_expansion(ex, b)),
         (Symbolics.SConst(2), a + dot(arr2, [3, 4]), true)
     )
     @test isequal(
-        Symbolics.scalarize(Symbolics.linear_expansion(ex, c)), 
+        Symbolics.scalarize(Symbolics.linear_expansion(ex, c)),
         (Symbolics.SConst(3), 4d + dot(arr1, [1, 2]), true)
     )
     @test isequal(
@@ -176,4 +176,56 @@ end
     @variables x[1:3] p[1:3, 1:3]
     ex = matmulwrapper(p, x)
     @test !Symbolics.linear_expansion(ex[1], x[1])[3]
+end
+
+@testset "array `linear_expansion` is linear in all of `xs` jointly" begin
+    @variables a b c u[1:2]
+    eqs = [a * b ~ 2, a + b ~ 3]
+    @test !Symbolics.linear_expansion(eqs, [a, b])[3]
+    @test !Symbolics.linear_expansion(eqs, [b, a])[3]
+    @test_throws AssertionError Symbolics.symbolic_linear_solve(eqs, [a, b])
+    @test Symbolics.symbolic_linear_solve(eqs, [a, b]; check = false) === nothing
+    @test !Symbolics.linear_expansion([(a + 1) * (b + 2)], [a, b])[3]
+    @test !Symbolics.linear_expansion([a / b], [a, b])[3]
+    @test !Symbolics.linear_expansion([a * sin(b)], [a, b])[3]
+    @test !Symbolics.linear_expansion([a * c + b], [a, b, c])[3]
+    @test !Symbolics.linear_expansion([u[1] * u[2]], [u[1], u[2]])[3]
+    @test !Symbolics.linear_expansion([u[1] * u[2]], u)[3]
+    @test !Symbolics.linear_expansion([a * sum(u)], [a, u[1]])[3]
+
+    # Products with symbols that are not in `xs` are still linear
+    A, bvec, islin = Symbolics.linear_expansion([a * c + b ~ 1, a - c * b ~ 0], [a, b])
+    @test islin
+    @test isequal(A, [-c -1; -1 c])
+    @test isequal(unwrap_const.(bvec), [1, 0])
+    A, bvec, islin = Symbolics.linear_expansion([a * u[2] + u[1]], [a, u[1]])
+    @test islin
+    @test isequal(A, [u[2] 1])
+    @test isequal(unwrap_const.(bvec), [0])
+end
+
+@testset "array `linear_expansion` with `get_linear_expander_of`" begin
+    @variables a b
+
+    # A user-maintained cache of expanders, keyed by unwrapped variable.
+    lexes = Dict{Symbolics.SymbolicT, Symbolics.LinearExpander}()
+    get_lex_of = let lexes = lexes
+        function get_lex_of(x)
+            return get!(() -> Symbolics.LinearExpander(unwrap(x)), lexes, unwrap(x))
+        end
+    end
+
+    A, bvec, islin = Symbolics.linear_expansion(
+        [3 // 2 * a + 2b + 10, 7a + 3b - 8], [a, b]; get_linear_expander_of = get_lex_of
+    )
+    @test islin
+    @test isequal(unwrap_const.(unwrap.(A)), [3 // 2 2; 7 3])
+    @test isequal(unwrap_const.(unwrap.(bvec)), [10; -8])
+
+    # The cached expanders are reused on subsequent calls.
+    @test length(lexes) == 2
+    @test !Symbolics.linear_expansion(
+        [a * b ~ 1, a + b ~ 2], [a, b]; get_linear_expander_of = get_lex_of
+    )[3]
+    @test length(lexes) == 2
 end

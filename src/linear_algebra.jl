@@ -5,13 +5,28 @@ function nterms(t::SymbolicT, cache::Base.IdDict{SymbolicT, Int} = Base.IdDict{S
             return sum(Base.Fix2(nterms, cache), arguments(t))
         end
     end
-    get!(closure, cache, t)
+    return get!(closure, cache, t)
 end
 nterms(t::Num) = nterms(unwrap(t))
 nterms(t::Num, cache) = nterms(unwrap(t), cache)
 
-# Soft pivoted
-function sym_lu(A::AbstractMatrix{Num}; check=true)
+"""
+    sym_lu(A; check = true)
+
+LU factorization of a matrix of [`Num`](@ref) with soft (expression-size) pivoting.
+
+At each column `k`, the pivot row is chosen as the eligible entry with the fewest
+symbolic terms (`nterms`). A pivot that is symbolically nonzero can evaluate to zero
+after substitution, producing nested `0/0`-style fractions and `NaN`.
+
+For a closed-form solve, the Laplace expansion paths `inv(A) * b` and Cramer's rule
+via `det` avoid division by individual symbolic pivots. With defined coefficients
+and `det(A) ≠ 0`, these formulas give the solution in exact arithmetic.
+Floating-point evaluation can lose accuracy or range. Laplace expansion costs grow
+factorially with matrix size. For a numeric result, substitute into `A` and `b`
+first and solve the resulting numeric system with backslash.
+"""
+function sym_lu(A::AbstractMatrix{Num}; check = true)
     nterms_cache = Base.IdDict{SymbolicT, Int}()
     SINGULAR = typemax(Int)
     m, n = size(A)
@@ -20,11 +35,11 @@ function sym_lu(A::AbstractMatrix{Num}; check=true)
     minmn = min(m, n)
     p = Vector{LinearAlgebra.BlasInt}(undef, minmn)
     info = 0
-    for k = 1:minmn
+    for k in 1:minmn
         kp = k
         amin = SINGULAR
         for i in k:m
-            absi = _iszero(F[i, k]) ? SINGULAR : nterms(F[i,k], nterms_cache)
+            absi = _iszero(F[i, k]) ? SINGULAR : nterms(F[i, k], nterms_cache)
             if absi < amin
                 kp = i
                 amin = absi
@@ -42,17 +57,17 @@ function sym_lu(A::AbstractMatrix{Num}; check=true)
             F[k, j], F[kp, j] = F[kp, j], F[k, j]
         end
 
-        for i in k+1:m
+        for i in (k + 1):m
             F[i, k] = F[i, k] / F[k, k]
         end
-        for j = k+1:n
-            for i in k+1:m
+        for j in (k + 1):n
+            for i in (k + 1):m
                 F[i, j] = F[i, j] - F[i, k] * F[k, j]
             end
         end
     end
     check && LinearAlgebra.checknonsingular(info)
-    LU(F, p, convert(LinearAlgebra.BlasInt, info))
+    return LU(F, p, convert(LinearAlgebra.BlasInt, info))
 end
 
 """
@@ -70,9 +85,9 @@ factorization and returns the single solution.
 Calling `solve_for` forwards to `symbolic_linear_solve` and emits a deprecation warning. It
 will be removed in the next breaking release.
 """
-function solve_for(eq::Any, var::Any; simplify=false, check=true)
+function solve_for(eq::Any, var::Any; simplify = false, check = true)
     Base.depwarn("solve_for is deprecated, please use symbolic_linear_solve instead.", :solve_for)
-    return symbolic_linear_solve(eq, var; simplify=simplify, check=check)
+    return symbolic_linear_solve(eq, var; simplify = simplify, check = check)
 end
 
 """
@@ -99,7 +114,7 @@ julia> all(Symbolics.value.(Symbolics.symbolic_linear_solve([x + y ~ 0, x - y ~ 
 true
 ```
 """
-function symbolic_linear_solve(eq, var; simplify=false, check=true) # scalar case
+function symbolic_linear_solve(eq, var; simplify = false, check = true) # scalar case
     # simplify defaults for `false` as canonicalization should handle most of
     # the cases.
     a, b, islinear = linear_expansion(eq, var)
@@ -129,12 +144,12 @@ function __solve(a::SymbolicT, b::SymbolicT, simplify::Bool)
 end
 __solve(a::Num, b::Num, simplify::Bool) = Num(__solve(unwrap(a), unwrap(b), simplify))
 
-symbolic_linear_solve(eq::Equation, var::T; x...) where {T<:AbstractArray} = symbolic_linear_solve([eq], var; x...)
-symbolic_linear_solve(eq::T, var::Num; x...) where {T<:AbstractArray} = first(symbolic_linear_solve(eq, [var]; x...))
+symbolic_linear_solve(eq::Equation, var::T; x...) where {T <: AbstractArray} = symbolic_linear_solve([eq], var; x...)
+symbolic_linear_solve(eq::T, var::Num; x...) where {T <: AbstractArray} = first(symbolic_linear_solve(eq, [var]; x...))
 
 
 function _solve(A::AbstractMatrix{SymbolicT}, b, do_simplify)
-    _solve(Num.(A), b, do_simplify)
+    return _solve(Num.(A), b, do_simplify)
 end
 function _solve(A::AbstractMatrix{Num}, b::Union{AbstractArray{Num}, AbstractArray{SymbolicT}}, do_simplify)
     for i in eachindex(A)
@@ -144,7 +159,7 @@ function _solve(A::AbstractMatrix{Num}, b::Union{AbstractArray{Num}, AbstractArr
         b[i] = SymbolicUtils.quick_cancel(b[i])
     end
     sol = sym_lu(A) \ b
-    do_simplify ? SymbolicUtils.simplify_fractions.(sol) : sol
+    return do_simplify ? SymbolicUtils.simplify_fractions.(sol) : sol
 end
 
 function symsub!(A::UpperTriangular, b::AbstractVector, x::AbstractVector = b)
@@ -154,16 +169,16 @@ function symsub!(A::UpperTriangular, b::AbstractVector, x::AbstractVector = b)
         throw(DimensionMismatch("second dimension of left hand side A, $n, length of output x, $(length(x)), and length of right hand side b, $(length(b)), must be equal"))
     end
     @inbounds for j in n:-1:1
-        _iszero(A.data[j,j]) && throw(SingularException(j))
-        xj = x[j] = b[j] / A.data[j,j]
-        for i in j-1:-1:1
-            sub = _isone(xj) ? A.data[i,j] : A.data[i,j] * xj
+        _iszero(A.data[j, j]) && throw(SingularException(j))
+        xj = x[j] = b[j] / A.data[j, j]
+        for i in (j - 1):-1:1
+            sub = _isone(xj) ? A.data[i, j] : A.data[i, j] * xj
             if !_iszero(sub)
                 b[i] -= sub
             end
         end
     end
-    x
+    return x
 end
 
 function symsub!(A::UnitLowerTriangular, b::AbstractVector, x::AbstractVector = b)
@@ -174,14 +189,14 @@ function symsub!(A::UnitLowerTriangular, b::AbstractVector, x::AbstractVector = 
     end
     @inbounds for j in 1:n
         xj = x[j] = b[j]
-        for i in j+1:n
-            sub = _isone(xj) ? A.data[i,j] : A.data[i,j] * xj
+        for i in (j + 1):n
+            sub = _isone(xj) ? A.data[i, j] : A.data[i, j] * xj
             if !_iszero(sub)
                 b[i] -= sub
             end
         end
     end
-    x
+    return x
 end
 
 const _SymEltype = Union{BasicSymbolic, RCNum}
@@ -198,8 +213,8 @@ for T in (UpperTriangular, UnitLowerTriangular)
 end
 
 minor(B, j) = @view B[2:end, 1:size(B, 2) .!= j]
-minor(B, i, j) = @view B[1:size(B,1) .!= i, 1:size(B,2) .!= j]
-function LinearAlgebra.det(A::AbstractMatrix{<:RCNum}; laplace=true)
+minor(B, i, j) = @view B[1:size(B, 1) .!= i, 1:size(B, 2) .!= j]
+function LinearAlgebra.det(A::AbstractMatrix{<:RCNum}; laplace = true)
     if laplace
         n = LinearAlgebra.checksquare(A)
         if n == 1
@@ -207,8 +222,10 @@ function LinearAlgebra.det(A::AbstractMatrix{<:RCNum}; laplace=true)
         elseif n == 2
             return A[1, 1] * A[2, 2] - A[1, 2] * A[2, 1]
         else
-            return sum((-1)^(1+j) * A[1,j] * det(minor(A,j), laplace=true)
-                       for j in axes(A,2))
+            return sum(
+                (-1)^(1 + j) * A[1, j] * det(minor(A, j), laplace = true)
+                    for j in axes(A, 2)
+            )
         end
     else
         if istriu(A) || istril(A)
@@ -218,21 +235,21 @@ function LinearAlgebra.det(A::AbstractMatrix{<:RCNum}; laplace=true)
     end
 end
 
-Base.inv(A::AbstractMatrix{<:RCNum}; laplace=true) = _invl(A; laplace=laplace)
-Base.inv(A::StridedMatrix{<:RCNum}; laplace=true) = _invl(A; laplace=laplace)
+Base.inv(A::AbstractMatrix{<:RCNum}; laplace = true) = _invl(A; laplace = laplace)
+Base.inv(A::StridedMatrix{<:RCNum}; laplace = true) = _invl(A; laplace = laplace)
 
-function _invl(A::AbstractMatrix{<:RCNum}; laplace=true)
+function _invl(A::AbstractMatrix{<:RCNum}; laplace = true)
     if laplace
-		n = LinearAlgebra.checksquare(A)
+        n = LinearAlgebra.checksquare(A)
         A⁻¹ = similar(A)
-        idet = 1/det(A; laplace=true)
-	if n==1
-	    A⁻¹[1,1] = idet
-	    return A⁻¹
-	end
-        for i=1:size(A,1)
-            for j = 1:size(A,1)
-                A⁻¹[i,j] = (-1)^(i+j)*det(minor(A, j, i); laplace=true)*idet
+        idet = 1 / det(A; laplace = true)
+        if n == 1
+            A⁻¹[1, 1] = idet
+            return A⁻¹
+        end
+        for i in 1:size(A, 1)
+            for j in 1:size(A, 1)
+                A⁻¹[i, j] = (-1)^(i + j) * det(minor(A, j, i); laplace = true) * idet
             end
         end
         return A⁻¹
@@ -253,14 +270,25 @@ When `islinear`, return `a` and `b` such that `a * x + b == t`. Instead of calli
 """
 function linear_expansion(t, x::Num)
     a, b, islin = linear_expansion(t, unwrap(x))
-    Num(a), Num(b), islin
+    return Num(a), Num(b), islin
 end
 
 @inline function linear_expansion(t, x::SymbolicT)
     return LinearExpander(x)(unwrap(t))
 end
 
-function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <: Union{Num, SymbolicT, Equation}, S <: Union{SymbolicT, Num}}
+"""
+    (A, b, islinear) = linear_expansion(t, x; get_linear_expander_of = LinearExpander)
+
+When `islinear`, return a matrix `A` and vector `b` such that `A * x + b == t`.
+`islinear` means that `t` is linear in all of `x` jointly, so a product of two of the variables
+in `x` is not linear.
+
+`get_linear_expander_of` must be a function accepting a single `SymbolicT` variable,
+and returning a [`Symbolics.LinearExpander`](@ref) for it. This is to allow the method to utilize
+a pre-constructed cache of `LinearExpander`s maintained by the user.
+"""
+function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}; get_linear_expander_of = LinearExpander) where {T <: Union{Num, SymbolicT, Equation}, S <: Union{SymbolicT, Num}}
     ts = vec(ts)
     xs = vec(xs)
     A = Matrix{SymbolicT}(undef, length(ts), length(xs))
@@ -274,11 +302,27 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}) where {T <
             return t
         end
     end
-    for (j, x) in enumerate(xs)
-        lex = LinearExpander(unwrap(x))
+    lexes = Vector{LinearExpander}(undef, length(xs))
+    map!(get_linear_expander_of, lexes, xs)
+    # What the expanders look for: the variables, and the array `u` of an element `u[i]`
+    vars = Set{SymbolicT}()
+    for lex in lexes
+        push!(vars, lex.x)
+        lex.arr isa SymbolicT && push!(vars, lex.arr)
+    end
+    for (j, lex) in enumerate(lexes)
         for (i, t) in enumerate(bvec)
             a, resid, islin = lex(t)
             islin || return A, bvec, false
+            # The variables are expanded one at a time, so `a` can still contain the ones
+            # not expanded yet (`x * y` gives `y` as the coefficient of `x`). Then `ts` is
+            # not linear in `xs` jointly.
+            if !SymbolicUtils.isconst(a) && SymbolicUtils.query(in(vars), a)
+                for later in @view lexes[(j + 1):end]
+                    c, _, islin = later(a)
+                    (islin && _iszero(c)) || return A, bvec, false
+                end
+            end
             A[i, j] = a
             bvec[i] = resid
         end
@@ -315,7 +359,7 @@ Create a `LinearExpander`. If `strict == true`, `ex` occurring in the condition 
 will not be considered linear.
 """
 function LinearExpander(ex::SymbolicT; strict = false)
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f, args) && if f === getindex end => begin
             LinearExpander(ex, args[1], Dict{SymbolicT, Bool}(ex => true, args[1] => true), Dict{SymbolicT, LinearExpansionResultT}(), strict)
         end
@@ -327,7 +371,7 @@ LinearExpander(ex::Num; kw...) = LinearExpander(unwrap(ex); kw...)
 @inline function _linear_expansion_predicate(lex::LinearExpander, t::SymbolicT)
     (; x, arr) = lex
     isequal(t, x) && return true
-    arr isa SymbolicT && isequal(t, arr) && return true
+    return arr isa SymbolicT && isequal(t, arr) && return true
 end
 
 function _linear_expansion_occursin(lex::LinearExpander, t::SymbolicT)
@@ -372,7 +416,7 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
     isequal(t, x) && return (COMMON_ONE, COMMON_ZERO, true)
     _linear_expansion_occursin(lex, t) || return (COMMON_ZERO, t, true)
 
-    @match t begin
+    return @match t begin
         BSImpl.Term(; f) && if f isa Operator end => throw_bad_expansion()
         BSImpl.AddMul(; coeff, dict, variant, type, shape) => begin
             if variant === SymbolicUtils.AddMulVariant.ADD
@@ -430,7 +474,7 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                         end
                         delete!(newdict, _k)
                         if SymbolicUtils.ismul(_b)
-                            push!(extras, _b ^ _v)
+                            push!(extras, _b^_v)
                         else
                             newdict[_b] = _v
                         end
@@ -541,7 +585,8 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                 end
                 if dirty
                     t = BSImpl.Term{VartypeT}(
-                        f, newargs; metadata = metadata(t), type = symtype(t), shape = shape(t))
+                        f, newargs; metadata = metadata(t), type = symtype(t), shape = shape(t)
+                    )
                 end
                 return (COMMON_ZERO, t, true)
             end
@@ -590,7 +635,7 @@ function _sparse(::Type{Tv}, ::Type{Ti}, M) where {Tv, Ti}
                 cnt += 1
             end
         end
-        colptr[j+1] = cnt
+        colptr[j + 1] = cnt
     end
     return SparseMatrixCSC(size(M, 1), size(M, 2), colptr, rowval, nzval)
 end

@@ -5,7 +5,7 @@ using Base: Slice
 using SymbolicUtils: Sym, term, operation, search_variables
 import SymbolicUtils.Code: toexpr
 import LinearAlgebra
-import LinearAlgebra: dot, Adjoint, cross, Diagonal, diagm, eigmax, eigmin, opnorm
+import LinearAlgebra: dot, Adjoint, cross, Diagonal, diagm, eigmax, eigmin, normalize, opnorm
 using StaticArraysCore: SArray
 using SparseArrays: sparse
 import ..limit2
@@ -22,7 +22,7 @@ Symbolics.option_to_metadata_type(::Val{:test_meta}) = TestMetaT
     @test shape(Y) == [1:5, 1:5]
 
     A = Y[2, :]
-    @test typeof(A) <: Arr{Num,1}
+    @test typeof(A) <: Arr{Num, 1}
     @test axes(A) == (1:5,)
 
     B = A[3:5]
@@ -53,17 +53,17 @@ end
 
     XX = unwrap(X)
     idxterm = term(getindex, XX, 1, :; type = Vector{Real}, shape = [1:5])
-    @test isequal(unwrap(X[1, :]), Symbolics.@arrayop((j,), XX[1, j], term=idxterm))
+    @test isequal(unwrap(X[1, :]), Symbolics.@arrayop((j,), XX[1, j], term = idxterm))
     idxterm = term(getindex, XX, :, 2; type = Vector{Real}, shape = [1:5])
-    @test isequal(unwrap(X[:, 2]), Symbolics.@arrayop((i,), XX[i, 2], term=idxterm))
+    @test isequal(unwrap(X[:, 2]), Symbolics.@arrayop((i,), XX[i, 2], term = idxterm))
     idxterm = term(getindex, XX, :, 2:3; type = Matrix{Real}, shape = [1:5, 1:2])
-    @test isequal(unwrap(X[:, 2:3]), Symbolics.@arrayop((i, j), XX[i, j], (j in 2:3), term=idxterm))
+    @test isequal(unwrap(X[:, 2:3]), Symbolics.@arrayop((i, j), XX[i, j], (j in 2:3), term = idxterm))
 
     @variables t x(t)[1:4]
     @syms i::Int
     @test isequal(x[i], operation(unwrap(x))(t)[i])
 
-    @variables tv v(tv)[1:2] [test_meta = 4] v2(tv)[1:3] [test_meta=[1, 2, 3]]
+    @variables tv v(tv)[1:2] [test_meta = 4] v2(tv)[1:3] [test_meta = [1, 2, 3]]
     @test !isnothing(metadata(unwrap(v)))
     @test hasmetadata(unwrap(v), TestMetaT)
     @test getmetadata(unwrap(v), TestMetaT) == 4
@@ -93,7 +93,7 @@ end
 
 getdef(v) = Symbolics.getdefaultval(v)
 @testset "broadcast & scalarize" begin
-    @variables A[1:5,1:3]=42ones(5, 3) b[1:3]=[2, 3, 5] t x(t)[1:4] u[1:1]
+    @variables A[1:5, 1:3] = 42ones(5, 3) b[1:3] = [2, 3, 5] t x(t)[1:4] u[1:1]
     AA = Symbolics.scalarize(A)
     bb = Symbolics.scalarize(b)
     @test all(isequal(42), getdef.(AA))
@@ -113,13 +113,21 @@ getdef(v) = Symbolics.getdefaultval(v)
     @test size(result1) == (1, 3)
     @test size(result2) == ()
 
-    @test isequal(collect(sin.(x)),
-        sin.([x[i] for i in 1:4]))
+    @test isequal(
+        collect(sin.(x)),
+        sin.([x[i] for i in 1:4])
+    )
 
-    @test isequal(Symbolics.scalarize(sin.(A .* c)[1, 1]),
-        sin(A[1, 1] * (b[1] * A[1, 1] +
-                       b[2] * A[1, 2] +
-                       b[3] * A[1, 3])))
+    @test isequal(
+        Symbolics.scalarize(sin.(A .* c)[1, 1]),
+        sin(
+            A[1, 1] * (
+                b[1] * A[1, 1] +
+                    b[2] * A[1, 2] +
+                    b[3] * A[1, 3]
+            )
+        )
+    )
 
     D = Differential(t)
     # @test isequal(collect(D.(x) .~ x), map(i -> D(x[i]) ~ x[i], eachindex(x)))
@@ -155,29 +163,33 @@ getdef(v) = Symbolics.getdefaultval(v)
     A4_ = wrap(@arrayop (i, j) A_[i, k] * A_[k, l] * A_[l, m] * A_[m, j])
     A5_ = wrap(@arrayop (i, j) A_[i, k] * A_[k, l] * A_[l, m] * A_[m, n] * A_[n, j])
 
-    @test_broken isequal(Symbolics.scalarize((A*A)[k,k]), A[k, 1]*A[1, k] + A[2, k]*A[k, 2])
+    @test_broken isequal(Symbolics.scalarize((A * A)[k, k]), A[k, 1] * A[1, k] + A[2, k] * A[k, 2])
 
     # basic tests:
-    @test SymbolicUtils._iszero(expand((Symbolics.scalarize(A^2) * Symbolics.scalarize(A))[1,1] -
-                  Symbolics.scalarize(A^3)[1,1]))
+    @test SymbolicUtils._iszero(
+        expand(
+            (Symbolics.scalarize(A^2) * Symbolics.scalarize(A))[1, 1] -
+                Symbolics.scalarize(A^3)[1, 1]
+        )
+    )
     @testset "nested scalarize" begin
-        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A2 ), repl_dict)), test_mat^2)
+        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A2), repl_dict)), test_mat^2)
         @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A3_), repl_dict)), test_mat^3)
-        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A3 ), repl_dict)), test_mat^3)
+        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A3), repl_dict)), test_mat^3)
         @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A4_), repl_dict)), test_mat^4)
-        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A4 ), repl_dict)), test_mat^4)
+        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A4), repl_dict)), test_mat^4)
         @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A5_), repl_dict)), test_mat^5)
-        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A5 ), repl_dict)), test_mat^5)
-        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A6 ), repl_dict)), test_mat^6)
-        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A7 ), repl_dict)), test_mat^7)
+        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A5), repl_dict)), test_mat^5)
+        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A6), repl_dict)), test_mat^6)
+        @test isequal(unwrap_const.(substitute(Symbolics.scalarize(A7), repl_dict)), test_mat^7)
     end
     @test isequal(Symbolics.scalarize(x'[1, 1]), x[1])
 
     ##653
-    Symbolics.scalarize(inv(A)[1,1])
+    Symbolics.scalarize(inv(A)[1, 1])
 
     ##895
-    @test inv(Num.(reshape([1],1,1)))==Num.(reshape([1],1,1))
+    @test inv(Num.(reshape([1], 1, 1))) == Num.(reshape([1], 1, 1))
 
     # #831
     @syms symT sym1(symT) sym2(symT)
@@ -217,11 +229,11 @@ The following two testsets test jacobians for symbolic functions of symbolic arr
     @test foo(x0) == A * x0
     ex = foo(x)
 
-    fun_oop, fun_iip = build_function(ex, x, expression=Val{false})
-    @test fun_oop(x0) == A * x0# UndefVarError: foo not defined
+    fun_oop, fun_iip = build_function(ex, x, expression = Val{false})
+    @test fun_oop(x0) == A * x0 # UndefVarError: foo not defined
 
     # Generate an expression instead and eval it manually
-    fun_ex_oop, fun_ex_iip = build_function(ex, x, expression=Val{true})
+    fun_ex_oop, fun_ex_iip = build_function(ex, x, expression = Val{true})
     fun_eval = eval(fun_ex_oop)
     @test fun_eval(x0) == foo(x0)
 end
@@ -236,24 +248,24 @@ end
 
     @test shape(ex) == shape(x)
 
-    fun_oop, fun_iip = build_function(ex, x, expression=Val{false})
+    fun_oop, fun_iip = build_function(ex, x, expression = Val{false})
     @test fun_oop(x0) == A * x0
 
     # Generate an expression instead and eval it manually
-    fun_ex_oop, fun_ex_ip = build_function(ex, x, expression=Val{true})
+    fun_ex_oop, fun_ex_ip = build_function(ex, x, expression = Val{true})
     fun_eval = eval(fun_ex_oop)
     @test fun_eval(x0) == foo(x0)
 
     ## Jacobians
     @test_broken value.(jacobian(foo(x), x)) == A
-    @test_broken value.(jacobian(ex , x)) == A
+    @test_broken value.(jacobian(ex, x)) == A
 
 end
 
 @testset "Rules" begin
     @variables X[1:10, 1:5] Y[1:5, 1:10] b[1:10]
-   #r = @rule ((~A * ~B) * ~C) => (~A * (~B * ~C)) where (size(~A, 1) * size(~B, 2) >size(~B, 1)  * size(~C, 2))
-   #@test isequal(r(unwrap((X * Y) * b)), unwrap(X * (Y * b)))
+    #r = @rule ((~A * ~B) * ~C) => (~A * (~B * ~C)) where (size(~A, 1) * size(~B, 2) >size(~B, 1)  * size(~C, 2))
+    #@test isequal(r(unwrap((X * Y) * b)), unwrap(X * (Y * b)))
 end
 
 # @testset "2D Diffusion Composed With Stencil Interface" begin
@@ -345,35 +357,43 @@ end
 
     brusselator_f(x, y, t) = (((x - 0.3)^2 + (y - 0.6)^2) <= 0.1^2) * (t >= 1.1) * 5.0
 
-    x = y = range(0, stop=1, length=n)
+    x = y = range(0, stop = 1, length = n)
     dx = step(x)
 
     A = 3.4
     alpha = 10.0
 
-    dtu = @arrayop (i, j) alpha * (u[limit2(i - 1, n), j] +
-                                   u[limit2(i + 1, n), j] +
-                                   u[i, limit2(j + 1, n)] +
-                                   u[i, limit2(j - 1, n)] -
-                                   4u[i, j]) +
-                          1.0 + u[i, j]^2 * v[i, j] - (A + 1) *
-                            u[i, j] + brusselator_f(x[i], y[j], t) i in 1:n j in 1:n
-    dtv = @arrayop (i, j) alpha * (v[limit2(i - 1, n), j] +
-                                   v[limit2(i + 1, n), j] +
-                                   v[i, limit2(j + 1, n)] +
-                                   v[i, limit2(j - 1, n)] -
-                                   4v[i, j]) -
-                          u[i, j]^2 * v[i, j] + A * u[i, j] i in 1:n j in 1:n
-    lapu = @arrayop (i, j) (u[limit2(i - 1, n), j] +
-                            u[limit2(i + 1, n), j] +
-                            u[i, limit2(j + 1, n)] +
-                            u[i, limit2(j - 1, n)] -
-                            4u[i, j]) i in 1:n j in 1:n
-    lapv = @arrayop (i, j) (v[limit2(i - 1, n), j] +
-                            v[limit2(i + 1, n), j] +
-                            v[i, limit2(j + 1, n)] +
-                            v[i, limit2(j - 1, n)] -
-                            4v[i, j]) i in 1:n j in 1:n
+    dtu = @arrayop (i, j) alpha * (
+        u[limit2(i - 1, n), j] +
+            u[limit2(i + 1, n), j] +
+            u[i, limit2(j + 1, n)] +
+            u[i, limit2(j - 1, n)] -
+            4u[i, j]
+    ) +
+        1.0 + u[i, j]^2 * v[i, j] - (A + 1) *
+        u[i, j] + brusselator_f(x[i], y[j], t) i in 1:n j in 1:n
+    dtv = @arrayop (i, j) alpha * (
+        v[limit2(i - 1, n), j] +
+            v[limit2(i + 1, n), j] +
+            v[i, limit2(j + 1, n)] +
+            v[i, limit2(j - 1, n)] -
+            4v[i, j]
+    ) -
+        u[i, j]^2 * v[i, j] + A * u[i, j] i in 1:n j in 1:n
+    lapu = @arrayop (i, j) (
+        u[limit2(i - 1, n), j] +
+            u[limit2(i + 1, n), j] +
+            u[i, limit2(j + 1, n)] +
+            u[i, limit2(j - 1, n)] -
+            4u[i, j]
+    ) i in 1:n j in 1:n
+    lapv = @arrayop (i, j) (
+        v[limit2(i - 1, n), j] +
+            v[limit2(i + 1, n), j] +
+            v[i, limit2(j + 1, n)] +
+            v[i, limit2(j - 1, n)] -
+            4v[i, j]
+    ) i in 1:n j in 1:n
     s = brusselator_f.(x, y', t)
 
     dtu = wrap(dtu)
@@ -381,13 +401,13 @@ end
     lapu = wrap(lapu)
     lapv = wrap(lapv)
 
-    g, f = build_function(dtu, u, v, t, expression=Val{false}, nanmath = false)
+    g, f = build_function(dtu, u, v, t, expression = Val{false}, nanmath = false)
     du = zeros(Num, 8, 8)
-    f(du, u,v,t)
+    f(du, u, v, t)
     @test isequal(collect(du), collect(dtu))
 
-    @test isequal(collect(dtu), collect(1 .+ v .* u.^2 .- (A + 1) .* u .+ alpha .* lapu .+ s))
-    @test isequal(collect(dtv), collect(A .* u .- u.^2 .* v .+ alpha .* lapv))
+    @test isequal(collect(dtu), collect(1 .+ v .* u .^ 2 .- (A + 1) .* u .+ alpha .* lapu .+ s))
+    @test isequal(collect(dtv), collect(A .* u .- u .^ 2 .* v .+ alpha .* lapv))
 end
 
 @testset "Unwrapped array equality" begin
@@ -416,9 +436,9 @@ end
     @variables x[1:3] A[1:2, 1:2, 1:2]
 
     @test substitute(x[1], Dict(x => [1, 2, 3])) === Num(1)
-    @test substitute(A[1,2,1], Dict(A => reshape(1:8, 2, 2, 2))) === Num(3)
+    @test substitute(A[1, 2, 1], Dict(A => reshape(1:8, 2, 2, 2))) === Num(3)
 
-    @test substitute(A[1,2,1], Dict(A[1,2,1] => 9)) === Num(9)
+    @test substitute(A[1, 2, 1], Dict(A[1, 2, 1] => 9)) === Num(9)
 end
 
 @testset "Hashes" begin
@@ -559,6 +579,20 @@ end
         @test value(substitute(o, Dict(x => A); fold = Val(true))) ≈ opnorm(A)
     end
     @test opnorm(A) ≈ maximum(LinearAlgebra.svdvals(A))
+end
+
+@testset "normalize with a norm order builds a symbolic term" begin
+    @variables x[1:3] s
+    a = [3.0, -4.0, 12.0]
+    for X in (x, collect(x), ifelse.(s > 0, x, 2x)), p in (1, 2, Inf)
+        n = unwrap(normalize(X, p))
+        @test operation(n) === normalize
+        @test size(n) == (3,)
+        vals = Dict(x => a, s => 1.0)
+        @test collect(value.(substitute(n, vals; fold = Val(true)))) ≈ normalize(a, p)
+    end
+    @test operation(unwrap(normalize(x, s))) === normalize
+    @test normalize(a, 1) ≈ a ./ 19
 end
 
 @testset "`transpose(::Arr) * Arr`" begin
