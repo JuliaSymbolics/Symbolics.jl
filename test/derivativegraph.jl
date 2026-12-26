@@ -675,6 +675,17 @@ end
         )
     )
     @test ag_rep !== nothing
+    code_ag = build_function(Num(ag_rep[2]), z; expression = Val{true}, cse = false)
+    count_comparisons(ex) = if ex isa Expr
+        is_cmp = ex.head === :call && (
+            ex.args[1] in (:(<), :(>), :(<=), :(>=)) ||
+                ex.args[1] in (<, >, <=, >=)
+        )
+        return (is_cmp ? 1 : 0) + sum(count_comparisons, ex.args; init = 0)
+    else
+        return 0
+    end
+    @test count_comparisons(code_ag) == 5
     f_ag = build_function(Num(ag_rep[2]), z; expression = Val{false})
     @test f_ag(-1.0) == false
     @test f_ag(1.5) == true
@@ -841,9 +852,17 @@ cubic(t) = t^3
 reg_cubic(t) = t^3
 @register_symbolic reg_cubic(t)
 @register_derivative reg_cubic(t) 1 3t^2
+part1_only(a, t) = a^2 + t^3
+@register_symbolic part1_only(a, t)
+@register_derivative part1_only(a, t) 1 2a
+const _PART2_CALLS = Ref(0)
+part2_counted(a, t) = a^2 + t^3
+@register_symbolic part2_counted(a, t)
+@register_derivative part2_counted(a, t) 1 2a
+@register_derivative part2_counted(a, t) 2 (_PART2_CALLS[] += 1; 3t^2)
 
 @testset "Differentials in conditional guards" begin
-    @variables x y f(..)
+    @variables x y z f(..)
     e = Differential(x)(x^2)
     opaque = Differential(x)(f(x))
     unknown = Differential(x)(unregistered_fn(x^2))
@@ -865,7 +884,39 @@ reg_cubic(t) = t^3
         @test isequal(dstar_derivative(op(target > 1, target, 0), target), op(target > 1, 1, 0))
         @test isequal(dstar_derivative(op(e + opaque > 0, y, 0), y), op(2x + opaque > 0, 1, 0))
         @test isequal(dstar_derivative(op(unknown > 0, y, 0), y), op(unknown > 0, 1, 0))
+
+        q = op(z > 0, z, 0)
+        e_ind = Differential(x)(x + sqrt(q))
+        for simp in (false, true)
+            for root in (y * e_ind, op(e_ind > 0, y, 2y))
+                for s in (
+                        dstar_derivative(root, y; simplify = simp),
+                        only(dstar_jacobian([root], [y]; simplify = simp)),
+                    )
+                    for cse in (false, true)
+                        fn = build_function(s, x, z; expression = Val{false}, cse)
+                        @test fn(2.0, -1.0) == 1
+                        @test fn(2.0, 4.0) == 1
+                        root === y * e_ind && @test fn(2.0f0, -1.0f0) == 1.0f0
+                    end
+                end
+            end
+        end
     end
+
+    q_ind = Symbolics.ifelse_branching(z > 0, z, 0)
+    r_p1 = y * Differential(x)(part1_only(x, q_ind))
+    for s in (dstar_derivative(r_p1, y), only(dstar_jacobian([r_p1], [y])))
+        @test isequal(s, 2x)
+        fn = build_function(s, x, z; expression = Val{false})
+        @test fn(2.0, -1.0) == 4.0
+        @test fn(2.0, 4.0) == 4.0
+    end
+    r_p2 = y * Differential(x)(part2_counted(x, q_ind))
+    _PART2_CALLS[] = 0
+    @test isequal(dstar_derivative(r_p2, y), 2x)
+    @test isequal(only(dstar_jacobian([r_p2], [y])), 2x)
+    @test _PART2_CALLS[] == 0
 
     D = Differential(x)
     p = D(cubic(x))
@@ -972,6 +1023,39 @@ dag_sq(t) = t^2
     _DAG_RULE_CALLS[] = 0
     dstar_jacobian([r_cnt], [y])
     @test _DAG_RULE_CALLS[] == 1
+
+    # Shared derivative-search cache across multiple roots sharing one DAG operand
+    p_shared = p_dag(14, dag_sq(x))
+    roots_multi = [y * Differential(x)(sin(i * p_shared)) for i in 1:8]
+    _DAG_RULE_CALLS[] = 0
+    J_multi = dstar_jacobian(roots_multi, [y])
+    @test _DAG_RULE_CALLS[] == 1
+    xv = 0.5
+    u = xv^2
+    du = 2 * xv
+    for _ in 1:14
+        du = -du * ((1 + u)^(-2) + (2 + u)^(-2))
+        u = 1 / (1 + u) + 1 / (2 + u)
+    end
+    for i in (1, 8)
+        fn = build_function(J_multi[i, 1], x; expression = Val{false})
+        @test fn(xv) ≈ i * cos(i * u) * du
+    end
+
+    p32 = unwrap(p_dag(32, x))
+    roots_search = Symbolics.SymbolicT[unwrap(sin(i * p32)) for i in 1:64]
+    shared_cache = IdDict{Symbolics.SymbolicT, Bool}()
+    for r in roots_search
+        Symbolics._has_deriv_dag(r, shared_cache)
+    end
+    empty!(shared_cache)
+    alloc_shared = @allocated for r in roots_search
+        Symbolics._has_deriv_dag(r, shared_cache)
+    end
+    alloc_fresh = @allocated for r in roots_search
+        Symbolics._has_deriv_dag(r, IdDict{Symbolics.SymbolicT, Bool}())
+    end
+    @test alloc_shared < alloc_fresh
 end
 
 @testset "nested lazy vector operators" begin
@@ -1029,7 +1113,7 @@ end
 end
 
 @testset "Differentials of compound coordinates" begin
-    @variables x y z
+    @variables x y z w
     D = Differential(x + y)
     e = D(x + y)
     for (root, expected) in ((z * e, 1), (Symbolics.ifelse_branching(e > 0, z, 2z), 1), (z * (D^2)(x + y), 0))
@@ -1041,6 +1125,24 @@ end
             )
             @test build_function(sensitivity, x, y; expression = Val{false})(3, 4) == expected
         end
+    end
+
+    for e_mix in (
+            Differential(x)(Differential(y)(x * y)),
+            Differential(y)(Differential(x)(x * y)),
+        )
+        for simp in (false, true)
+            @test isequal(dstar_derivative(z * e_mix, z; simplify = simp), 1)
+            @test isequal(only(dstar_jacobian([z * e_mix], [z]; simplify = simp)), 1)
+            @test isequal(dstar_jacobian([e_mix, z * e_mix], [z]; simplify = simp), Num[0; 1;;])
+        end
+    end
+    for e_comp in (
+            Differential(sin(x))(Differential(y)(sin(x) * y)),
+            Differential(x + y)(Differential(z)((x + y) * z)),
+        )
+        @test isequal(dstar_derivative(w * e_comp, w), 1)
+        @test isequal(only(dstar_jacobian([w * e_comp], [w])), 1)
     end
 end
 

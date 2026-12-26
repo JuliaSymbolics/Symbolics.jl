@@ -184,6 +184,20 @@ for (name, roots, vars) in _DJ_WORKLOADS
     SUITE_DJ["$name/jacobian"] = @benchmarkable Symbolics.jacobian($roots, $vars)
 end
 
+if isdefined(Symbolics, :_dstar_active_guard) && isdefined(Symbolics, :_DStarBranch)
+    let op_then = Symbolics._DStarBranch(Symbolics.ifelse_branching, true)
+        for width in (256, 512)
+            active_sum = SymbolicUtils.add_worker(
+                Symbolics.VartypeT,
+                Symbolics.SymbolicT[
+                    Symbolics._dstar_branch(op_then, unwrap(dx > i), unwrap(dy + i * dz)) for i in 1:width
+                ]
+            )
+            SUITE_DJ["active_guard/width=$width/dstar"] = @benchmarkable Symbolics._dstar_active_guard($active_sum)
+        end
+    end
+end
+
 # ── linear_expansion ──────────────────────────────────────────────────────────
 
 @variables r           # scalar unknown
