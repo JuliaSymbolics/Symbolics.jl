@@ -1344,6 +1344,156 @@ function _is_array_element(ex)
     return issym(arr) || iscall(arr) && issym(operation(arr))
 end
 
+function _is_extrema(ex::SymbolicT)
+    return @match ex begin
+        BSImpl.Term(; f, args) => (f === max || f === min) && length(args) == 2
+        _ => false
+    end
+end
+
+function _depends_on_vars(ex::SymbolicT, vars::Set{SymbolicT}, check_arrays::Bool)
+    SymbolicUtils.query(in(vars), ex) && return true
+    return check_arrays &&
+        SymbolicUtils.query(_is_array_or_integral, ex; recurse = !_is_array_element) &&
+        any(v -> occursin_info(v, ex), vars)
+end
+
+# Group `Div` addends in an `Add` by identical denominator so `x/p + q - x/p` cancels
+# without multiplying distinct denominators together.
+function _cancel_same_denom(d::SymbolicT)
+    return @match d begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant === SymbolicUtils.AddMulVariant.ADD end => begin
+            groups = nothing
+            others = nothing
+            has_shared = false
+            for (k, v) in dict
+                @match k begin
+                    BSImpl.Div(; num, den) => begin
+                        groups === nothing && (groups = Dict{SymbolicT, Vector{SymbolicT}}())
+                        nums = get!(Vector{SymbolicT}, groups, den)
+                        push!(nums, _isone(v) ? num : v * num)
+                        length(nums) > 1 && (has_shared = true)
+                    end
+                    _ => begin
+                        others === nothing && (others = SymbolicT[])
+                        push!(others, _isone(v) ? k : v * k)
+                    end
+                end
+            end
+            has_shared || return d
+            terms = others === nothing ? SymbolicT[] : others
+            !_iszero(coeff) && push!(terms, SConst(coeff))
+            for (den, nums) in groups::Dict{SymbolicT, Vector{SymbolicT}}
+                if length(nums) == 1
+                    push!(terms, nums[1] / den)
+                else
+                    n = expand(SymbolicUtils.add_worker(VartypeT, nums), false)
+                    _iszero(n) && continue
+                    push!(terms, n / den)
+                end
+            end
+            isempty(terms) && return COMMON_ZERO
+            length(terms) == 1 && return terms[1]
+            return SymbolicUtils.add_worker(VartypeT, terms)
+        end
+        _ => d
+    end
+end
+
+# `max(a, b) == b + max(a - b, 0)`, so if `a - b` is free of `vars` then only `b` matters.
+function _try_separate_extrema(f, a::SymbolicT, b::SymbolicT, cur::SymbolicT, vars::Set{SymbolicT}, check_arrays::Bool)
+    (_iszero(a) || _iszero(b)) && return cur
+    ca = unwrap_const(a)
+    cb = unwrap_const(b)
+    ((ca isa Number && !isfinite(ca)) || (cb isa Number && !isfinite(cb))) && return cur
+    isequal(a, b) && return a
+    d = a - b
+    _depends_on_vars(d, vars, check_arrays) || return b + f(d, COMMON_ZERO)
+    d = _cancel_same_denom(expand(d, false))
+    return _depends_on_vars(d, vars, check_arrays) ? cur : b + f(d, COMMON_ZERO)
+end
+
+function _separate_extrema(ex::SymbolicT, vars::Set{SymbolicT}, check_arrays::Bool, cache::IdDict{SymbolicT, SymbolicT} = IdDict{SymbolicT, SymbolicT}())
+    cached = get(cache, ex, nothing)
+    cached !== nothing && return cached
+    res = @match ex begin
+        BSImpl.Const() => ex
+        BSImpl.Sym() => ex
+        BSImpl.ArrayOp() => ex
+        BSImpl.Div(; num, den) => begin
+            n2 = _separate_extrema(num, vars, check_arrays, cache)
+            d2 = _separate_extrema(den, vars, check_arrays, cache)
+            (n2 === num && d2 === den) ? ex : n2 / d2
+        end
+        BSImpl.AddMul(; coeff, dict, variant) => begin
+            changed = false
+            terms = nothing
+            for (k, v) in dict
+                k2 = _separate_extrema(k, vars, check_arrays, cache)
+                if !changed && k2 !== k
+                    changed = true
+                    terms = SymbolicT[]
+                    for (kp, vp) in dict
+                        isequal(kp, k) && break
+                        if variant === SymbolicUtils.AddMulVariant.ADD
+                            push!(terms, _isone(vp) ? kp : vp * kp)
+                        else
+                            push!(terms, _isone(vp) ? kp : kp^vp)
+                        end
+                    end
+                end
+                if changed
+                    tvec = terms::Vector{SymbolicT}
+                    if variant === SymbolicUtils.AddMulVariant.ADD
+                        push!(tvec, _isone(v) ? k2 : v * k2)
+                    else
+                        push!(tvec, _isone(v) ? k2 : k2^v)
+                    end
+                end
+            end
+            if !changed
+                ex
+            else
+                tvec = terms::Vector{SymbolicT}
+                if variant === SymbolicUtils.AddMulVariant.ADD
+                    !_iszero(coeff) && push!(tvec, SConst(coeff))
+                    isempty(tvec) ? COMMON_ZERO : SymbolicUtils.add_worker(VartypeT, tvec)
+                else
+                    !_isone(coeff) && push!(tvec, SConst(coeff))
+                    isempty(tvec) ? COMMON_ONE : SymbolicUtils.mul_worker(VartypeT, tvec)
+                end
+            end
+        end
+        BSImpl.Term(; f, args) => begin
+            (_is_array_element(ex) || f isa Integral) && return ex
+            nargs = length(args)
+            new_args = nothing
+            for i in 1:nargs
+                ai = args[i]
+                ai2 = _separate_extrema(ai, vars, check_arrays, cache)
+                if ai2 !== ai
+                    new_args === nothing && (new_args = copy(args))
+                    new_args[i] = ai2
+                end
+            end
+            cur = new_args === nothing ? ex : maketerm(SymbolicT, f, new_args, metadata(ex))
+            if (f === max || f === min) && nargs == 2
+                a1 = new_args === nothing ? args[1] : new_args[1]
+                a2 = new_args === nothing ? args[2] : new_args[2]
+                if symtype(a1) <: Real && symtype(a2) <: Real
+                    _try_separate_extrema(f, a1, a2, cur, vars, check_arrays)
+                else
+                    cur
+                end
+            else
+                cur
+            end
+        end
+    end
+    cache[ex] = res
+    return res
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1382,10 +1532,15 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine:
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
     # whether any of them could throw.
-    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+    has_array_or_integral = expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+    if has_array_or_integral
         for ui in u
             ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
         end
+    end
+    if affine && expr isa SymbolicT && SymbolicUtils.query(_is_extrema, expr; recurse = !_is_array_element)
+        varset = Set{SymbolicT}(ui for ui in u if ui isa SymbolicT)
+        isempty(varset) || (expr = _separate_extrema(expr, varset, has_array_or_integral))
     end
     seeds = Dict{SymbolicT, TermCombination}(ui => TermCombination(Set([Dict(i => 1)])) for (i, ui) in enumerate(u) if ui isa SymbolicT)
     lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing

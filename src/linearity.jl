@@ -41,6 +41,10 @@ end
 linearity_1(@nospecialize(f)) = get(linearity_map_1, f, false)
 linearity_2(@nospecialize(f)) = get(linearity_map_2, f, (false, false, false))
 
+# max and min have zero second derivatives almost everywhere, which is all that the
+# Hessian sparsity needs, but they are not affine
+linearity_2_affine(@nospecialize(f)) = f === max || f === min ? (false, false, false) : linearity_2(f)
+
 # TermCombination datastructure
 
 struct TermCombination
@@ -277,7 +281,7 @@ function _propagate_linearity_call(ex::SymbolicT, affine::Bool, seeds, cache)
     elseif nargs == 2
         t1 = vals[1] === nothing ? _scalar : vals[1]::TermCombination
         t2 = vals[2] === nothing ? _scalar : vals[2]::TermCombination
-        return combine_terms_2(linearity_2(op), t1, t2)
+        return combine_terms_2(affine ? linearity_2_affine(op) : linearity_2(op), t1, t2)
     end
     # unknown functions of arbitrary arity: nonzero partials in all arguments
     acc = one(TermCombination)
