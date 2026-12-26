@@ -4,9 +4,10 @@ import SpecialFunctions: polygamma
 @symbolic_wrap struct CNum <: Number
     val::BasicSymbolic{VartypeT}
 
-    function CNum(ex::BasicSymbolic{VartypeT})
-        @assert symtype(ex) <: Number
-        return new(Const{VartypeT}(ex))
+    # NOTE: The `check` optional argument is strictly INTERNAL
+    function CNum(ex::BasicSymbolic{VartypeT}, ::Val{check} = Val(true)) where {check}
+        check && @assert symtype(ex) <: Number
+        return new(ex)
     end
 
     function CNum(ex::Number)
@@ -59,10 +60,10 @@ Base.nameof(x::CNum) = nameof(value(x))
 # projections (defined concretely below).
 SymbolicUtils.@number_methods(
     CNum,
-    CNum(f(unwrap(a))),
-    CNum(f(unwrap(a), unwrap(b))),
+    CNum(f(unwrap(a)), Val(false)),
+    CNum(f(unwrap(a), unwrap(b)), Val(false)),
     [
-        abs, abs2, angle, hypot, cis, cispi, //, isfinite,
+        +, -, *, ^, /, \, abs, abs2, angle, hypot, cis, cispi, //, isfinite,
         cbrt, atan, max, min, mod, rem, copysign, signbit, ceil, floor, factorial,
         SpecialFunctions.erfinv, SpecialFunctions.erfcinv,
         NaNMath.sin, NaNMath.cos, NaNMath.tan, NaNMath.asin, NaNMath.acos,
@@ -71,47 +72,62 @@ SymbolicUtils.@number_methods(
     ],
 )
 
-Base.atan(x::CNum) = CNum(atan(unwrap(x)))
+Base.:+(x::CNum) = x
+Base.:-(x::CNum) = CNum(-(unwrap(x)), Val(false))
+for f in (+, -, *, /, \, ^)
+    for (T1, T2) in (
+            (CNum, CNum), (CNum, Num), (Num, CNum),
+            (CNum, Real), (Real, CNum), (CNum, Number), (Number, CNum),
+            (CNum, BasicSymbolic{SymReal}), (BasicSymbolic{SymReal}, CNum),
+            (CNum, BasicSymbolic{TreeReal}), (BasicSymbolic{TreeReal}, CNum),
+        )
+        @eval function (::$(typeof(f)))(x1::$T1, x2::$T2)
+            return CNum($f(unwrap(x1), unwrap(x2)), Val(false))
+        end
+    end
+end
 
-Base.conj(x::CNum) = CNum(conj(unwrap(x)))
-Base.real(x::CNum) = Num(real(unwrap(x)))
-Base.imag(x::CNum) = Num(imag(unwrap(x)))
+Base.atan(x::CNum) = CNum(atan(unwrap(x)), Val(false))
+
+Base.conj(x::CNum) = CNum(conj(unwrap(x)), Val(false))
+Base.real(x::CNum) = Num(real(unwrap(x)), Val(false))
+Base.imag(x::CNum) = Num(imag(unwrap(x)), Val(false))
 Base.reim(x::CNum) = (real(x), imag(x))
-Base.transpose(x::CNum) = CNum(transpose(unwrap(x)))
-Base.adjoint(x::CNum) = CNum(adjoint(unwrap(x)))
+Base.transpose(x::CNum) = CNum(transpose(unwrap(x)), Val(false))
+Base.adjoint(x::CNum) = CNum(adjoint(unwrap(x)), Val(false))
 Base.complex(x::CNum) = x
 Base.complex(::Type{CNum}) = CNum
 Base.float(x::CNum) = x
 
 for f in (abs, abs2, angle, hypot)
-    @eval Base.$(nameof(f))(x::CNum) = Num($f(unwrap(x)))
+    @eval Base.$(nameof(f))(x::CNum) = Num($f(unwrap(x)), Val(false))
 end
-Base.hypot(x::CNum, y::CNum) = Num(hypot(unwrap(x), unwrap(y)))
-Base.hypot(x::CNum, y::Num) = Num(hypot(unwrap(x), unwrap(y)))
-Base.hypot(x::Num, y::CNum) = Num(hypot(unwrap(x), unwrap(y)))
-Base.hypot(x::CNum, y::Number) = Num(hypot(unwrap(x), y))
-Base.hypot(x::Number, y::CNum) = Num(hypot(x, unwrap(y)))
+Base.hypot(x::CNum, y::CNum) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
+Base.hypot(x::CNum, y::Num) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
+Base.hypot(x::Num, y::CNum) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
+Base.hypot(x::CNum, y::Number) = Num(hypot(unwrap(x), y), Val(false))
+Base.hypot(x::Number, y::CNum) = Num(hypot(x, unwrap(y)), Val(false))
 LinearAlgebra.norm(x::CNum) = abs(x)
 LinearAlgebra.norm(x::CNum, p::Real) = abs(x)
 LinearAlgebra.norm(x::CNum, p::Num) = abs(x)
 
 Base.sincospi(x::CNum) = (sinpi(x), cospi(x))
-Base.numerator(x::CNum) = CNum(unwrap(numerator(unwrap(x))))
-Base.denominator(x::CNum) = CNum(unwrap(denominator(unwrap(x))))
+Base.numerator(x::CNum) = CNum(unwrap(numerator(unwrap(x))), Val(false))
+Base.denominator(x::CNum) = CNum(unwrap(denominator(unwrap(x))), Val(false))
 # Resolve ambiguities with Base's integer and rational powers.
-Base.:^(x::CNum, p::Integer) = CNum(unwrap(x)^p)
-Base.:^(x::CNum, p::Rational) = CNum(unwrap(x)^p)
+Base.:^(x::CNum, p::Integer) = CNum(unwrap(x)^p, Val(false))
+Base.:^(x::CNum, p::Rational) = CNum(unwrap(x)^p, Val(false))
 # Resolve an ambiguity with Base's `ℯ^x`.
-Base.:^(::Irrational{:ℯ}, x::CNum) = CNum(exp(unwrap(x)))
+Base.:^(::Irrational{:ℯ}, x::CNum) = CNum(exp(unwrap(x)), Val(false))
 
 # Resolve an ambiguity with `polygamma(::Integer, ::Number)` from SpecialFunctions.
-polygamma(m::Integer, x::CNum) = CNum(polygamma(m, unwrap(x)))
+polygamma(m::Integer, x::CNum) = CNum(polygamma(m, unwrap(x)), Val(false))
 
 # Base builds `cis`/`cispi` from `sincos`, which would split the result into Cartesian parts.
-Base.cis(x::Num) = CNum(exp(im * unwrap(x)))
-Base.cis(x::CNum) = CNum(exp(im * unwrap(x)))
-Base.cispi(x::Num) = CNum(cispi(unwrap(x)))
-Base.cispi(x::CNum) = CNum(cispi(unwrap(x)))
+Base.cis(x::Num) = CNum(exp(im * unwrap(x)), Val(false))
+Base.cis(x::CNum) = CNum(exp(im * unwrap(x)), Val(false))
+Base.cispi(x::Num) = CNum(cispi(unwrap(x)), Val(false))
+Base.cispi(x::CNum) = CNum(cispi(unwrap(x)), Val(false))
 
 Base.iszero(x::CNum) = SymbolicUtils._iszero(unwrap(x))
 Base.isone(x::CNum) = SymbolicUtils._isone(unwrap(x))
