@@ -172,6 +172,344 @@ function SymbolicUtils.Code.cse_inside_expr(sym, ::typeof(getindex))
     return !hasmetadata(x, VariableSource) || SymbolicUtils.is_called_function_symbolic(x)
 end
 
+# Protect unwrapped function arguments from rewriting so compound arguments
+# (e.g. `D(x)`, `u = im * θ`, or `exp(im * θ)` passed explicitly in `args`) stay intact.
+function _seed_protected_args!(protected::IdDict{Any, Nothing}, arg)
+    if arg isa Arr
+        u = unwrap(arg)
+        protected[u] = nothing
+        @match u begin
+            BSImpl.ArrayOp(; term) => term isa SymbolicT && (protected[term] = nothing)
+            _ => nothing
+        end
+    elseif arg isa Union{AbstractArray, Tuple, NamedTuple}
+        for el in arg
+            _seed_protected_args!(protected, el)
+        end
+    elseif arg isa DestructuredArgs
+        for el in arg.elems
+            _seed_protected_args!(protected, el)
+        end
+    else
+        u = unwrap(arg)
+        if u isa SymbolicT
+            protected[u] = nothing
+            @match u begin
+                BSImpl.ArrayOp(; term) => term isa SymbolicT && (protected[term] = nothing)
+                _ => nothing
+            end
+        end
+    end
+    return protected
+end
+
+function _protected_args(args)
+    protected = IdDict{Any, Nothing}()
+    for arg in args
+        _seed_protected_args!(protected, arg)
+    end
+    return protected
+end
+
+# Check whether `x` is guaranteed real-valued even when a stripped `AddMul` key
+# retains a `Complex{Real}` type tag from an enclosing complex product.
+function _is_known_real(x::SymbolicT)
+    symtype(x) <: Real && return true
+    return @match x begin
+        BSImpl.AddMul(; coeff, dict) =>
+            coeff isa Real && all(kv -> kv[2] isa Real && _is_known_real(kv[1]), dict)
+        BSImpl.Div(; num, den) => _is_known_real(num) && _is_known_real(den)
+        _ => false
+    end
+end
+
+_sym_eltype(@nospecialize(T)) = T <: AbstractArray ? eltype(T) : T
+
+# Drop a unit factor only when doing so cannot narrow the phase type (e.g. `1im`, or
+# `1.0im` on a `Float64` phase, but NOT `1.0im` on a `Float32` or abstract `Real` phase).
+function _is_non_narrowing_one(rc, @nospecialize(T))
+    _isone(rc) || return false
+    rc isa Union{Bool, Integer} && return true
+    E = _sym_eltype(T)
+    return isconcretetype(E) && promote_type(typeof(rc), E) === E
+end
+
+function _scale_imag_phase(rc, phase::SymbolicT)
+    if _isone(rc)
+        _is_non_narrowing_one(rc, symtype(phase)) && return phase
+        return Term{VartypeT}(
+            *, SArgsT((Const{VartypeT}(rc), phase));
+            type = promote_symtype(*, typeof(rc), symtype(phase)), shape = shape(phase)
+        )
+    end
+    return rc * phase
+end
+
+function _broadcast_mul_symtype(@nospecialize(c_type), b::SymbolicT)
+    T_b = symtype(b)
+    E = promote_symtype(*, c_type, _sym_eltype(T_b))
+    T_b <: AbstractArray || return E
+    sh = shape(b)
+    sh isa Unknown && return sh.ndims == -1 ? Array{E} : Array{E, sh.ndims}
+    return Array{E, length(sh)}
+end
+
+# Extract a real-typed phase `θ` when `arg == im * θ`, or return `nothing`.
+function _extract_imag_phase(arg::SymbolicT, protected::IdDict{Any, Nothing})
+    haskey(protected, arg) && return nothing
+    return @match arg begin
+        BSImpl.Const(; val) => if val isa Complex && iszero(real(val))
+            Const{VartypeT}(imag(val))
+        else
+            nothing
+        end
+        BSImpl.AddMul(; coeff, dict, variant) => if variant === SymbolicUtils.AddMulVariant.MUL
+            if !(coeff isa Complex && iszero(real(coeff)) && !iszero(imag(coeff))) || isempty(dict)
+                return nothing
+            end
+            for (k, v) in dict
+                (_is_known_real(k) && v isa Real) || return nothing
+            end
+            rc = imag(coeff)
+            if length(dict) == 1
+                k, v = first(dict)
+                if _isone(v)
+                    return _scale_imag_phase(rc, k)
+                end
+            end
+            factors = SymbolicT[]
+            for (k, v) in dict
+                push!(factors, _isone(v) ? k : k^v)
+            end
+            base = length(factors) == 1 ? factors[1] : SymbolicUtils.mul_worker(VartypeT, factors)
+            return _scale_imag_phase(rc, base)
+        else
+            (iszero(real(coeff))) || return nothing
+            terms = SymbolicT[]
+            has_imag = coeff isa Complex && !iszero(imag(coeff))
+            has_imag && push!(terms, Const{VartypeT}(imag(coeff)))
+            for (k, v) in dict
+                if v isa Complex && iszero(real(v)) && _is_known_real(k)
+                    has_imag = true
+                    push!(terms, _scale_imag_phase(imag(v), k))
+                elseif v isa Real
+                    rk = _extract_imag_phase(k, protected)
+                    rk === nothing && return nothing
+                    has_imag = true
+                    push!(terms, _scale_imag_phase(v, rk))
+                else
+                    return nothing
+                end
+            end
+            has_imag || return nothing
+            isempty(terms) && return COMMON_ZERO
+            length(terms) == 1 && return terms[1]
+            return SymbolicUtils.add_worker(VartypeT, terms)
+        end
+        BSImpl.Div(; num, den) => if _is_known_real(den)
+            rnum = _extract_imag_phase(num, protected)
+            rnum === nothing ? nothing : rnum / den
+        else
+            nothing
+        end
+        BSImpl.Term(; f, args) => if f === complex && length(args) == 2
+            re, im_ = args[1], args[2]
+            if SymbolicUtils.isconst(re) && _iszero(unwrap_const(re)) && _is_known_real(im_)
+                im_
+            else
+                nothing
+            end
+        elseif f === getindex && length(args) >= 2
+            extracted = _extract_broadcast_imag_factor(args[1], protected)
+            if extracted !== nothing
+                ic, arr = extracted
+                new_args = copy(args)
+                new_args[1] = arr
+                elem = Term{VartypeT}(getindex, new_args; type = _sym_eltype(symtype(arr)), shape = shape(arg))
+                _scale_imag_phase(ic, elem)
+            else
+                nothing
+            end
+        else
+            nothing
+        end
+        _ => nothing
+    end
+end
+
+function _extract_broadcast_imag_factor(arg::SymbolicT, protected::IdDict{Any, Nothing})
+    haskey(protected, arg) && return nothing
+    inner = @match arg begin
+        BSImpl.ArrayOp(; term) => term isa SymbolicT ? term : arg
+        _ => arg
+    end
+    haskey(protected, inner) && return nothing
+    return @match inner begin
+        BSImpl.Term(; f, args) && if f === broadcast && length(args) == 3 &&
+                SymbolicUtils.isconst(args[1]) && unwrap_const(args[1]) === (*) end => begin
+            a, b = args[2], args[3]
+            if SymbolicUtils.isconst(a)
+                c = unwrap_const(a)
+                if c isa Complex && iszero(real(c)) && !iszero(imag(c)) &&
+                        _sym_eltype(symtype(b)) <: Real
+                    return (imag(c), b)
+                end
+            elseif SymbolicUtils.isconst(b)
+                c = unwrap_const(b)
+                if c isa Complex && iszero(real(c)) && !iszero(imag(c)) &&
+                        _sym_eltype(symtype(a)) <: Real
+                    return (imag(c), a)
+                end
+            end
+            nothing
+        end
+        _ => nothing
+    end
+end
+
+function _extract_broadcast_imag_phase(arg::SymbolicT, protected::IdDict{Any, Nothing})
+    extracted = _extract_broadcast_imag_factor(arg, protected)
+    extracted === nothing && return nothing
+    ic, arr = extracted
+    return _is_non_narrowing_one(ic, symtype(arr)) ? arr : Term{VartypeT}(
+            broadcast, SArgsT((Const{VartypeT}(*), Const{VartypeT}(ic), arr));
+            type = _broadcast_mul_symtype(typeof(ic), arr), shape = shape(arr)
+        )
+end
+
+# Lower `exp(im * θ)` (for real-typed `θ`) to `cis(θ)` in Julia codegen.
+function _lower_exp_to_cis(ex::SymbolicT, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    haskey(protected, ex) && return ex
+    iscall(ex) || return ex
+    cached = get(cache, ex, nothing)
+    cached !== nothing && return cached::SymbolicT
+    res = @match ex begin
+        BSImpl.Term(; f, args) => begin
+            if f isa Operator
+                ex
+            else
+                changed = false
+                n = length(args)
+                new_args = SArgsT(undef, n)
+                for i in 1:n
+                    ai = args[i]
+                    nai = _lower_exp_to_cis(ai, cache, protected)
+                    new_args[i] = nai
+                    changed |= (nai !== ai)
+                end
+                if f === exp && n == 1
+                    phase = _extract_imag_phase(new_args[1], protected)
+                    if phase !== nothing
+                        Term{VartypeT}(cis, SArgsT((phase,)); type = symtype(ex), shape = shape(ex))
+                    elseif changed
+                        Term{VartypeT}(f, new_args; type = symtype(ex), shape = shape(ex))
+                    else
+                        ex
+                    end
+                elseif f === broadcast && n == 2 && SymbolicUtils.isconst(new_args[1]) &&
+                        unwrap_const(new_args[1]) === exp
+                    phase = _extract_broadcast_imag_phase(new_args[2], protected)
+                    if phase !== nothing
+                        Term{VartypeT}(
+                            broadcast, SArgsT((Const{VartypeT}(cis), phase));
+                            type = symtype(ex), shape = shape(ex)
+                        )
+                    elseif changed
+                        Term{VartypeT}(f, new_args; type = symtype(ex), shape = shape(ex))
+                    else
+                        ex
+                    end
+                elseif changed
+                    Term{VartypeT}(f, new_args; type = symtype(ex), shape = shape(ex))
+                else
+                    ex
+                end
+            end
+        end
+        BSImpl.Div(; num, den) => begin
+            nnum = _lower_exp_to_cis(num, cache, protected)
+            nden = _lower_exp_to_cis(den, cache, protected)
+            (nnum !== num || nden !== den) ? (nnum / nden) : ex
+        end
+        BSImpl.AddMul(; coeff, dict, variant) => begin
+            changed = false
+            for k in keys(dict)
+                nk = _lower_exp_to_cis(k, cache, protected)
+                if nk !== k
+                    changed = true
+                    break
+                end
+            end
+            if !changed
+                ex
+            elseif variant === SymbolicUtils.AddMulVariant.ADD
+                terms = SymbolicT[]
+                _iszero(coeff) || push!(terms, Const{VartypeT}(coeff))
+                for (k, v) in dict
+                    nk = _lower_exp_to_cis(k, cache, protected)
+                    push!(terms, _isone(v) ? nk : v * nk)
+                end
+                SymbolicUtils.add_worker(VartypeT, terms)
+            else
+                factors = SymbolicT[]
+                _isone(coeff) || push!(factors, Const{VartypeT}(coeff))
+                for (k, v) in dict
+                    nk = _lower_exp_to_cis(k, cache, protected)
+                    push!(factors, _isone(v) ? nk : nk^v)
+                end
+                SymbolicUtils.mul_worker(VartypeT, factors)
+            end
+        end
+        BSImpl.ArrayMaker(; regions, values) => begin
+            changed = false
+            new_vals = similar(values)
+            for i in eachindex(values)
+                vi = values[i]
+                nvi = _lower_exp_to_cis(vi, cache, protected)
+                new_vals[i] = nvi
+                changed |= (nvi !== vi)
+            end
+            changed ? BSImpl.ArrayMaker{VartypeT}(regions, new_vals; type = symtype(ex), shape = shape(ex)) : ex
+        end
+        BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges) => begin
+            nexpr = _lower_exp_to_cis(expr, cache, protected)
+            nterm = term isa SymbolicT ? _lower_exp_to_cis(term, cache, protected) : term
+            if nexpr !== expr || nterm !== term
+                BSImpl.ArrayOp{VartypeT}(output_idx, nexpr, reduce, nterm, ranges; type = symtype(ex), shape = shape(ex))
+            else
+                ex
+            end
+        end
+        _ => ex
+    end
+    cache[ex] = res
+    return res
+end
+
+function _lower_exp_to_cis(x::LinearAlgebra.Diagonal, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return LinearAlgebra.Diagonal(_lower_exp_to_cis(x.diag, cache, protected))
+end
+function _lower_exp_to_cis(x::LinearAlgebra.Symmetric, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return LinearAlgebra.Symmetric(_lower_exp_to_cis(parent(x), cache, protected), Symbol(x.uplo))
+end
+function _lower_exp_to_cis(x::LinearAlgebra.Hermitian, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return LinearAlgebra.Hermitian(_lower_exp_to_cis(parent(x), cache, protected), Symbol(x.uplo))
+end
+function _lower_exp_to_cis(x::UpperTriangular, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return UpperTriangular(_lower_exp_to_cis(parent(x), cache, protected))
+end
+function _lower_exp_to_cis(x::LowerTriangular, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return LowerTriangular(_lower_exp_to_cis(parent(x), cache, protected))
+end
+function _lower_exp_to_cis(x::AbstractArray, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return nzmap(v -> _lower_exp_to_cis(v, cache, protected), x)
+end
+function _lower_exp_to_cis(x::Union{Tuple, NamedTuple}, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing})
+    return map(v -> _lower_exp_to_cis(v, cache, protected), x)
+end
+_lower_exp_to_cis(x, cache::IdDict{Any, Any}, protected::IdDict{Any, Nothing}) = x
+_lower_exp_to_cis(x, args) = _lower_exp_to_cis(x, IdDict{Any, Any}(), _protected_args(args))
+
 function _build_function(
         target::JuliaTarget, op, args...;
         conv = toexpr,
@@ -186,13 +524,14 @@ function _build_function(
         kwargs...
     )
     op = _recursive_unwrap(op)
-    op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     if symtype(op) <: AbstractArray
         if wrap_code === nothing
             wrap_code = (identity, identity)
         end
         return _build_function(target, wrap(op), args...; conv, expression, expression_module, checkbounds, states, linenumbers, cse, nanmath, wrap_code, kwargs...)
     end
+    op = _lower_exp_to_cis(op, args)
+    op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     states.rewrites[:nanmath] = nanmath
     dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
     fun = Func(dargs, [], op)
@@ -239,6 +578,7 @@ function _build_function(
         kwargs...
     )
     op = _recursive_unwrap(op)
+    op = _lower_exp_to_cis(op, args)
     dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
     states.rewrites[:nanmath] = nanmath
     if iip_config[1]
@@ -427,6 +767,7 @@ function _build_function(
         rhss = copy(rhss)
     end
     rhss = _recursive_unwrap(rhss)
+    rhss = _lower_exp_to_cis(rhss, args)
     states.rewrites[:nanmath] = nanmath
     # Bindings introduced by postprocess_fbody are local to the outer function.
     dargs = map(
@@ -644,6 +985,15 @@ end
 function _make_array(rhs::LowerTriangular, similarto)
     return term(LowerTriangular, _make_array(parent(rhs), similarto))
 end
+function _make_array(rhs::LinearAlgebra.Diagonal, similarto)
+    return term(LinearAlgebra.Diagonal, _make_array(rhs.diag, similarto))
+end
+function _make_array(rhs::LinearAlgebra.Symmetric, similarto)
+    return term(LinearAlgebra.Symmetric, _make_array(parent(rhs), similarto), QuoteNode(Symbol(rhs.uplo)))
+end
+function _make_array(rhs::LinearAlgebra.Hermitian, similarto)
+    return term(LinearAlgebra.Hermitian, _make_array(parent(rhs), similarto), QuoteNode(Symbol(rhs.uplo)))
+end
 
 function _make_array(rhss::AbstractArray, similarto, output_eltype = nothing)
     arr = nzmap(x -> _make_array(x, similarto), rhss)
@@ -731,8 +1081,9 @@ end
 function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
     if parent(rhss) !== rhss
         # Sparse parents are written through `out.nzval`. Any other wrapper (e.g.
-        # `Transpose`) may index differently from its parent, so densify it.
-        if _issparse(rhss)
+        # `Transpose`, `Symmetric`, `Hermitian`) may index differently from its parent,
+        # so densify it.
+        if !(rhss isa Union{LinearAlgebra.Symmetric, LinearAlgebra.Hermitian}) && _issparse(rhss)
             return _set_array(out, outputidxs, parent(rhss), checkbounds, skipzeros)
         end
         rhss = collect(rhss)
@@ -838,30 +1189,131 @@ function numbered_expr(
     )
 end
 numbered_expr(c, args...; kwargs...) = c
-numbered_expr(c::Num, args...; kwargs...) = error("Num found")
+numbered_expr(c::SymbolicScalar, args...; kwargs...) = error("$(typeof(c)) found")
 
 
 # The solver introduces "safe" variants of some math functions that handle
 # negative/complex inputs in Julia. They have no C equivalent, so map them back
-# to the standard math.h names when generating C code.
-const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
+# to the standard math.h / complex.h / tgmath.h names when generating C code.
+const c_safe_function_renames = Dict(
+    :ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log,
+    :real => :creal, :imag => :cimag,
+    :abs => :fabs, :angle => :carg, :abs2 => :_sym_abs2,
+)
+const _C_IMAG_UNIT = :__sym_complex_i__
+const _MATLAB_IMAG_UNIT = :__sym_matlab_i__
+
+_is_nonreal_numeric_symtype(@nospecialize(T)) = T <: Number && !(T <: Real)
+
+function _has_complex_type(x)
+    x isa Arr && return _is_nonreal_numeric_symtype(_sym_eltype(symtype(unwrap(x))))
+    x isa AbstractArray && return any(_has_complex_type, x)
+    u = unwrap(x)
+    u isa Complex && return true
+    return u isa BasicSymbolic && _is_nonreal_numeric_symtype(_sym_eltype(symtype(u)))
+end
+
+function _has_complex_subexpr(x, cache::IdDict{SymbolicT, Bool} = IdDict{SymbolicT, Bool}())
+    if !(x isa Arr) && x isa AbstractArray
+        return any(el -> _has_complex_subexpr(el, cache), x)
+    end
+    x isa Equation && return _has_complex_subexpr(x.lhs, cache) || _has_complex_subexpr(x.rhs, cache)
+    u = unwrap(x)
+    u isa Complex && return true
+    u isa SymbolicT || return false
+    return SymbolicUtils.query(_has_complex_type, u; cache)
+end
+
+function _needs_c_complex_node(u)
+    _has_complex_type(u) && return true
+    return u isa SymbolicT && iscall(u) && operation(u) === angle
+end
+
+function _needs_c_complex_expr(x, cache::IdDict{SymbolicT, Bool})
+    if !(x isa Arr) && x isa AbstractArray
+        return any(el -> _needs_c_complex_expr(el, cache), x)
+    end
+    u = unwrap(x)
+    u isa Complex && return true
+    u isa SymbolicT || return false
+    return SymbolicUtils.query(_needs_c_complex_node, u; cache)
+end
+
+function _needs_c_complex_headers(ex, args)
+    any(_has_complex_type, args) && return true
+    cache = IdDict{SymbolicT, Bool}()
+    return _needs_c_complex_expr(ex, cache)
+end
+
+function _c_complex_literal(c::Complex)
+    re = real(c) isa Rational ? float(real(c)) : real(c)
+    im_ = imag(c) isa Rational ? float(imag(c)) : imag(c)
+    iszero(im_) && return re
+    im_term = isone(im_) ? _C_IMAG_UNIT : (im_ == -1 ? Expr(:call, :-, _C_IMAG_UNIT) : Expr(:call, :*, _C_IMAG_UNIT, im_))
+    iszero(re) && return im_term
+    if im_ < 0
+        abs_im = -im_
+        neg_im_term = isone(abs_im) ? _C_IMAG_UNIT : Expr(:call, :*, _C_IMAG_UNIT, abs_im)
+        return Expr(:call, :-, re, neg_im_term)
+    end
+    return Expr(:call, :+, re, im_term)
+end
+
+function _matlab_operators(expr)
+    if expr isa Complex
+        re = real(expr) isa Rational ? float(real(expr)) : real(expr)
+        im_ = imag(expr) isa Rational ? float(imag(expr)) : imag(expr)
+        return iszero(im_) ? re : Expr(:call, :complex, re, im_)
+    end
+    expr isa Rational && return float(expr)
+    expr isa Expr || return expr
+    for i in eachindex(expr.args)
+        expr.args[i] = _matlab_operators(expr.args[i])
+    end
+    if expr.head == :call && length(expr.args) == 2
+        if expr.args[1] === :abs2
+            return Expr(:call, :^, Expr(:call, :abs, expr.args[2]), 2)
+        elseif expr.args[1] === :cis
+            return Expr(:call, :exp, Expr(:call, :*, _MATLAB_IMAG_UNIT, expr.args[2]))
+        elseif expr.args[1] === :cispi
+            return Expr(:call, :exp, Expr(:call, :*, _MATLAB_IMAG_UNIT, :pi, expr.args[2]))
+        end
+    elseif expr.head == :call && expr.args[1] === :* && length(expr.args) == 3 &&
+            expr.args[2] isa Real && expr.args[3] isa Symbol
+        # Prevent Julia's Expr printer from contracting `0.5 * x` into invalid MATLAB `0.5x`.
+        return Expr(:call, :*, expr.args[3], expr.args[2])
+    end
+    return expr
+end
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
 function coperators(expr)
+    expr isa Complex && return _c_complex_literal(expr)
+    expr isa Rational && return float(expr)
     expr isa Expr || return expr
-    for e in expr.args
-        if e isa Expr
-            coperators(e)
+    for i in eachindex(expr.args)
+        if expr.args[i] isa Expr
+            expr.args[i] = coperators(expr.args[i])
+        elseif expr.args[i] isa Rational
+            expr.args[i] = float(expr.args[i]) # Evaluate rational numbers to floating-point
+        elseif expr.args[i] isa Complex
+            expr.args[i] = _c_complex_literal(expr.args[i])
+        end
+    end
+    if expr.head == :call && expr.args[1] === :cis && length(expr.args) == 2
+        return Expr(:call, :exp, Expr(:call, :*, _C_IMAG_UNIT, expr.args[2]))
+    elseif expr.head == :call && expr.args[1] === :cispi && length(expr.args) == 2
+        return Expr(:call, :exp, Expr(:call, :*, _C_IMAG_UNIT, Float64(pi), expr.args[2]))
+    elseif expr.head == :call && expr.args[1] === :complex
+        if length(expr.args) == 3
+            return Expr(:call, :+, expr.args[2], Expr(:call, :*, _C_IMAG_UNIT, expr.args[3]))
+        elseif length(expr.args) == 2
+            return Expr(:call, :+, expr.args[2], Expr(:call, :*, _C_IMAG_UNIT, 0.0))
         end
     end
     if expr.head == :call && expr.args[1] isa Symbol
         expr.args[1] = get(c_safe_function_renames, expr.args[1], expr.args[1])
-    end
-    for i in eachindex(expr.args)
-        if expr.args[i] isa Rational
-            expr.args[i] = float(expr.args[i]) # Evaluate rational numbers to floating-point
-        end
     end
     # Introduce another factor 1 to prevent contraction of terms like "5 * t" to "5t" (not valid C code)
     if expr.head == :call && expr.args[1] == :* && length(expr.args) == 3 && isa(expr.args[2], Real) && isa(expr.args[3], Symbol)
@@ -1040,20 +1492,46 @@ function _build_function(
                 rhsnames = rhsnames,
                 offset = -1
             ) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
+            rhs = replace(rhs, string(_C_IMAG_UNIT) => "((double _Complex)_Complex_I)")
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
-    argstrs = join(vcat("double* $(lhsname)", [typeof(args[i]) <: AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]), ", ")
+    out_complex = _has_complex_type(ex)
+    arg_complex = Bool[_has_complex_type(a) for a in args]
+    needs_complex = out_complex || _needs_c_complex_headers(ex, args)
+    out_type = out_complex ? "double _Complex*" : "double*"
+    argstrs = join(
+        vcat(
+            "$out_type $(lhsname)",
+            [
+                let ctype = arg_complex[i] ? "double _Complex" : "double"
+                    typeof(args[i]) <: AbstractArray ? "const $ctype* $(rhsnames[i])" : "const $ctype $(rhsnames[i])"
+                end for i in 1:length(args)
+            ]
+        ),
+        ", "
+    )
 
+    includes = needs_complex ?
+        "#include <math.h>\n#include <complex.h>\n#include <tgmath.h>\n#undef I" :
+        "#include <math.h>"
+    uses_abs2 = any(eqn -> occursin("_sym_abs2(", eqn), equations)
+    helper = if !uses_abs2
+        ""
+    elseif needs_complex
+        "\nstatic inline double _sym_abs2(double _Complex z) {\n  double re = creal(z), im = cimag(z);\n  return re * re + im * im;\n}"
+    else
+        "\nstatic inline double _sym_abs2(double x) {\n  return x * x;\n}"
+    end
     ccode = """
-    #include <math.h>
+    $includes$helper
     void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode
 end
-_build_function(target::CTarget, ex::Num, args...; kwargs...) = _build_function(target, [ex], args...; kwargs...)
+_build_function(target::CTarget, ex::Union{SymbolicScalar, Complex{Num}}, args...; kwargs...) = _build_function(target, [ex], args...; kwargs...)
 
 
 """
@@ -1079,6 +1557,9 @@ function _build_function(
 
     @warn "build_function(::Array{<:Equation}...) is deprecated. Use build_function(::AbstractArray...) instead."
     @assert expression == Val{true}
+    if _has_complex_subexpr(eqs) || _has_complex_type(vs) || _has_complex_type(ps) || _has_complex_type(iv)
+        throw(ArgumentError("StanTarget does not support complex expressions or complex variables."))
+    end
 
     varnumbercache = buildvarnumbercache(vs, ps...)
     par_str = join(["real $(rhsnames[2])_$i" for i in 1:length(ps)], ", ")
@@ -1131,6 +1612,9 @@ function _build_function(
     )
 
     @assert expression == Val{true}
+    if _has_complex_subexpr(ex) || _has_complex_type(vs) || _has_complex_type(ps) || _has_complex_type(iv)
+        throw(ArgumentError("StanTarget does not support complex expressions or complex variables."))
+    end
 
     if !columnmajor
         return _build_function(
@@ -1167,7 +1651,7 @@ function _build_function(
     }
     """
 end
-_build_function(target::StanTarget, ex::Num, vs, ps, iv; kwargs...) = _build_function(target, [ex], vs, ps, iv; kwargs...)
+_build_function(target::StanTarget, ex::Union{SymbolicScalar, Complex{Num}}, vs, ps, iv; kwargs...) = _build_function(target, [ex], vs, ps, iv; kwargs...)
 
 """
 Build function target: `MATLABTarget`
@@ -1262,7 +1746,8 @@ function _build_function(
                 lhsname = lhsname,
                 rhsnames = rhsnames,
                 offset = 0
-            ) |> string
+            ) |> _matlab_operators |> string
+            rhs = replace(rhs, string(_MATLAB_IMAG_UNIT) => "1i")
             push!(row_strings, rhs)
         end
         matstr = matstr * "  " * join(row_strings, ", ") * ";\n"
@@ -1275,4 +1760,4 @@ function _build_function(
     return matstr
 
 end
-_build_function(target::MATLABTarget, ex::Num, args...; kwargs...) = _build_function(target, [ex], args...; kwargs...)
+_build_function(target::MATLABTarget, ex::Union{SymbolicScalar, Complex{Num}}, args...; kwargs...) = _build_function(target, [ex], args...; kwargs...)

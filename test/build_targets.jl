@@ -230,3 +230,173 @@ let
     terms = sort(strip.(split(m[1], "+")))
     @test terms == ["internal_var___u(1)", "internal_var___u(2)", "internal_var___u(3)"]
 end
+
+@testset "Scalar and vector CNum across CTarget, MATLABTarget, and StanTarget" begin
+    @variables z::Complex w::Complex x y t I
+
+    # CTarget scalar and vector CNum
+    c_sc = build_function(z^2 + im * x + real(z) + imag(w), [z, w], x; target = Symbolics.CTarget())
+    @test occursin("#include <math.h>", c_sc)
+    @test occursin("#include <complex.h>", c_sc)
+    @test occursin("#include <tgmath.h>", c_sc)
+    @test occursin("#undef I", c_sc)
+    @test occursin("void diffeqf(double _Complex* du, const double _Complex* RHS1, const double RHS2)", c_sc)
+    @test occursin("creal(", c_sc)
+    @test occursin("cimag(", c_sc)
+    @test occursin("((double _Complex)_Complex_I)", c_sc)
+    @test !occursin(r"\d+im\b", c_sc)
+
+    c_vec = build_function(CNum[z + (2 - 3im) * x, conj(z)], [z], x; target = Symbolics.CTarget())
+    @test occursin("double _Complex* du", c_vec)
+    @test occursin("((double _Complex)_Complex_I) * 3", c_vec)
+    @test occursin("conj(", c_vec)
+    @test !occursin(r"\d+im\b", c_vec)
+
+    # Real output from complex input keeps `double* du` while typing input `double _Complex*`
+    c_re = build_function(real(z), [z]; target = Symbolics.CTarget())
+    @test occursin("void diffeqf(double* du, const double _Complex* RHS1)", c_re)
+    @test occursin("#include <complex.h>", c_re)
+    @test occursin("#undef I", c_re)
+
+    # Real input and real output with complex subexpression still emits complex headers
+    c_sub = build_function(real(exp(im * x)), x; target = Symbolics.CTarget())
+    @test occursin("void diffeqf(double* du, const double RHS1)", c_sub)
+    @test occursin("#include <complex.h>", c_sub)
+    @test occursin("#include <tgmath.h>", c_sub)
+    @test occursin("#undef I", c_sub)
+    @test occursin("((double _Complex)_Complex_I)", c_sub)
+
+    # User variable named `I` does not collide with C99 `<complex.h>` macro `I`
+    c_ivar = build_function(z + (2 - 3im) * I, [z], I; target = Symbolics.CTarget(), rhsnames = [:z, :I])
+    @test occursin("#undef I", c_ivar)
+    @test occursin("const double I)", c_ivar)
+    @test occursin("((double _Complex)_Complex_I) * 3", c_ivar)
+
+    # CTarget lowers abs, angle, abs2, and cis
+    c_ops = build_function([abs(z) + angle(z) + abs2(z) + abs(x), real(cis(x))], [z], x; target = Symbolics.CTarget())
+    @test occursin("fabs(", c_ops)
+    @test occursin("carg(", c_ops)
+    @test occursin("_sym_abs2(", c_ops)
+    @test occursin("static inline double _sym_abs2(double _Complex z)", c_ops)
+    @test occursin("exp(((double _Complex)_Complex_I) * RHS2)", c_ops)
+    @test !occursin(r"\babs2\(", c_ops)
+    @test !occursin("angle(", c_ops)
+    @test !occursin("cis(", c_ops)
+
+    # Real-only abs2 emits a real helper without complex headers
+    c_abs2_real = build_function(abs2(x), x; target = Symbolics.CTarget())
+    @test occursin("static inline double _sym_abs2(double x)", c_abs2_real)
+    @test !occursin("#include <complex.h>", c_abs2_real)
+
+    # MATLABTarget scalar, vector CNum, abs2, and cis
+    m_sc = build_function(z + (2 + 3im) * x, [z], x; target = Symbolics.MATLABTarget())
+    @test occursin("diffeqf = @(internal_var___t,internal_var___u)", m_sc)
+    @test occursin("complex(2, 3)", m_sc)
+    @test !occursin("im", m_sc)
+
+    m_vec = build_function(CNum[z + im * x, conj(z)], [z], x; target = Symbolics.MATLABTarget())
+    @test occursin("complex(0, 1)", m_vec)
+    @test !occursin("im", m_vec)
+
+    m_ops = build_function(abs2(z) + cis(x), [z], x; target = Symbolics.MATLABTarget())
+    @test occursin("abs(internal_var___u(1)) ^ 2", m_ops)
+    @test occursin("exp(1i * internal_var___p)", m_ops)
+    @test !occursin("abs2", m_ops)
+    @test !occursin("cis", m_ops)
+    @test !occursin("im", m_ops)
+
+    # StanTarget explicitly rejects complex expressions and variables
+    @test_throws ArgumentError build_function(z + x, [z], [x], t; target = Symbolics.StanTarget())
+    @test_throws ArgumentError build_function(CNum[z + x], [z], [x], t; target = Symbolics.StanTarget())
+    @test_throws ArgumentError build_function(real(exp(im * x)), [x], [y], t; target = Symbolics.StanTarget())
+
+    # General Number-typed variables (CNum with symtype === Number)
+    @variables n::Number
+    c_num_re = build_function(real(n), n; target = Symbolics.CTarget())
+    @test occursin("#include <complex.h>", c_num_re)
+    @test occursin("#include <tgmath.h>", c_num_re)
+    @test occursin("#undef I", c_num_re)
+    @test occursin("void diffeqf(double* du, const double _Complex RHS1)", c_num_re)
+    @test occursin("creal(RHS1)", c_num_re)
+
+    c_num_add = build_function(n + x, n, x; target = Symbolics.CTarget())
+    @test occursin("void diffeqf(double _Complex* du, const double _Complex RHS1, const double RHS2)", c_num_add)
+    @test_throws ArgumentError build_function(real(n), [n], [x], t; target = Symbolics.StanTarget())
+    @test_throws ArgumentError build_function(n + x, [n], [x], t; target = Symbolics.StanTarget())
+
+    # Scalar Complex{Num} dispatch and complex(...) lowering across C, MATLAB, and Stan
+    c_cplx = build_function(Complex(x, y), x, y; target = Symbolics.CTarget())
+    @test occursin("#include <complex.h>", c_cplx)
+    @test occursin("#include <tgmath.h>", c_cplx)
+    @test occursin("void diffeqf(double _Complex* du, const double RHS1, const double RHS2)", c_cplx)
+    @test occursin("RHS1 + ((double _Complex)_Complex_I) * RHS2", c_cplx)
+    @test !occursin("complex(", c_cplx)
+
+    c_cplx1 = build_function(
+        CNum(
+            Symbolics.Term{Symbolics.VartypeT}(
+                complex, Symbolics.SArgsT((unwrap(x),));
+                type = Complex{Real}
+            )
+        ), x; target = Symbolics.CTarget()
+    )
+    @test occursin("RHS1 + ((double _Complex)_Complex_I) * 0.0", c_cplx1)
+    @test !occursin("complex(", c_cplx1)
+
+    m_cplx = build_function(Complex(x, y), [x, y]; target = Symbolics.MATLABTarget())
+    @test occursin("complex(internal_var___u(1), internal_var___u(2))", m_cplx)
+    @test_throws ArgumentError build_function(Complex(x, y), [x], [y], t; target = Symbolics.StanTarget())
+
+    # cispi lowering on CTarget and MATLABTarget
+    c_cispi = build_function([cispi(x), real(cispi(x))], x; target = Symbolics.CTarget())
+    @test occursin("#include <complex.h>", c_cispi)
+    @test occursin("#include <tgmath.h>", c_cispi)
+    @test occursin("exp(((double _Complex)_Complex_I) * $(Float64(pi)) * RHS1)", c_cispi)
+    @test !occursin("cispi(", c_cispi)
+    @test !occursin("M_PI", c_cispi)
+
+    m_cispi = build_function(cispi(x), [x]; target = Symbolics.MATLABTarget())
+    @test occursin("exp(1i * pi * internal_var___u(1))", m_cispi)
+    @test !occursin("cispi", m_cispi)
+
+    # Standalone and nested Rational values on MATLABTarget
+    m_rat = build_function(Num(1 // 2), [x]; target = Symbolics.MATLABTarget())
+    @test occursin("0.5;", m_rat)
+    @test !occursin("//", m_rat)
+
+    m_rat_expr = build_function((1 // 2) * z + (3 // 4) * x, [z], x; target = Symbolics.MATLABTarget())
+    @test occursin("0.5 * internal_var___u(1)", m_rat_expr)
+    @test occursin("internal_var___p * 0.75", m_rat_expr)
+    @test !occursin("//", m_rat_expr)
+    @test !occursin("0.75internal_var___p", m_rat_expr)
+
+    # Known-shape and unknown-shape Arr handling without scalarizing/iterating
+    @variables vc[1:3]::Complex vr[1:3]::Real vn[1:3]::Number
+    v_unk = Symbolics.wrap(
+        Symbolics.SymbolicUtils.Sym{Symbolics.VartypeT}(
+            :v_unk; type = Vector{Complex{Real}}, shape = Symbolics.SymbolicUtils.Unknown(1)
+        )
+    )
+    vn_unk = Symbolics.wrap(
+        Symbolics.SymbolicUtils.Sym{Symbolics.VartypeT}(
+            :vn_unk; type = Vector{Number}, shape = Symbolics.SymbolicUtils.Unknown(1)
+        )
+    )
+    vr_unk = Symbolics.wrap(
+        Symbolics.SymbolicUtils.Sym{Symbolics.VartypeT}(
+            :vr_unk; type = Vector{Real}, shape = Symbolics.SymbolicUtils.Unknown(1)
+        )
+    )
+    @test Symbolics._has_complex_type(vc)
+    @test !Symbolics._has_complex_type(vr)
+    @test Symbolics._has_complex_type(vn)
+    @test Symbolics._has_complex_type(v_unk)
+    @test Symbolics._has_complex_type(vn_unk)
+    @test !Symbolics._has_complex_type(vr_unk)
+    @test Symbolics._has_complex_subexpr(v_unk)
+    @test Symbolics._has_complex_subexpr(vn_unk)
+    @test !Symbolics._has_complex_subexpr(vr_unk)
+    @test Symbolics._needs_c_complex_headers(v_unk, ())
+    @test Symbolics._needs_c_complex_headers(vn_unk, ())
+    @test !Symbolics._needs_c_complex_headers(vr_unk, ())
+end

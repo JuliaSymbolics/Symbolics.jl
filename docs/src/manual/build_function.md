@@ -47,6 +47,26 @@ julia> f(3) == [3 + i for i in 1:1501]
 true
 ```
 
+## Complex expressions and structured matrices
+
+`build_function` supports atomic complex scalars (`CNum`), Cartesian complex scalars
+(`Complex{Num}`), and general `Number`-typed variables across targets:
+
+- `JuliaTarget` (and `codegen_function`) preserves `Diagonal`, `Symmetric`, and
+  `Hermitian` wrappers in out-of-place code generation, evaluating only the stored
+  triangle and taking `real` on `Hermitian` diagonals. Unit phases `exp(im * θ)` (and
+  broadcast `exp.(im .* v)`) lower to `cis(θ)` when the phase is provably real.
+- `CTarget` emits C99 `double _Complex` types and `<complex.h>`/`<tgmath.h>` headers
+  (with `#undef I` so user variables named `I` do not collide with the C99 macro)
+  whenever complex inputs, outputs, or subexpressions are present. It lowers
+  `real`, `imag`, `abs`, `angle`, `abs2`, `cis`, `cispi`, and `complex` to C99
+  equivalents while keeping real-only code free of complex headers.
+- `MATLABTarget` emits `complex(re, im)` literals, converts rationals to floating-point
+  values, and lowers `abs2(z)` to `abs(z) ^ 2`, `cis(x)` to `exp(1i * x)`, and
+  `cispi(x)` to `exp(1i * pi * x)`.
+- `StanTarget` rejects complex expressions, subexpressions, and variables with an
+  `ArgumentError`.
+
 ## Low-Level Code Generation
 
 Consumers that already maintain a `SymbolicUtils.IRStructure` can generate Julia function

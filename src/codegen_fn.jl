@@ -169,6 +169,7 @@ function codegen_function(
     rewrites[Code.FUSE_OUTPUT_ELTYPE_KEY] = fuse_output_eltype
     rewrites[Code.USE_LITERAL_POW_KEY] = use_literal_pow
 
+    expr = _lower_exp_to_cis(expr, args)
     ir, expr = Code.apply_optimization_rules(ir, expr, optimize)
 
     if iip_config[1]
@@ -239,6 +240,7 @@ function codegen_function(
 
     expr = _recursive_unwrap(expr)
 
+    expr = _lower_exp_to_cis(expr, args)
     ir, expr = Code.apply_optimization_rules(ir, expr, optimize)
 
     i = findfirst(x -> x isa DestructuredArgs, args)

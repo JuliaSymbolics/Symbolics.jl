@@ -644,3 +644,242 @@ _allocs(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f(arg
     ta = build_function((x, [(x, y), (y, x)]), x, y; expression = Val(false))
     @test ta(1.0, 2.0) == (1.0, [(1.0, 2.0), (2.0, 1.0)])
 end
+
+@testset "CNum single-pass build_function (scalar, array, sparse)" begin
+    @variables z::Complex w::Complex x y
+    zv = 1.2 - 0.7im
+    wv = -0.4 + 2.1im
+    xv = 0.8
+    yv = 1.5
+
+    # Scalar CNum with cse = true and nanmath = true
+    sc_ex = z^2 + im * x + sin(z) + sqrt(z) + conj(w) + z^2
+    sc_code = build_function(sc_ex, z, w, x; cse = true, nanmath = true)
+    @test !occursin("NaNMath", string(sc_code))
+    f_sc = build_function(sc_ex, z, w, x; cse = true, nanmath = true, expression = Val(false))
+    @test f_sc(zv, wv, xv) ≈ zv^2 + im * xv + sin(zv) + sqrt(zv) + conj(wv) + zv^2
+
+    # Vector{CNum} OOP and IIP
+    vec_ex = CNum[z^2 + im * x, conj(z) + sin(w), sqrt(z) * y]
+    vec_ref = ComplexF64[zv^2 + im * xv, conj(zv) + sin(wv), sqrt(zv) * yv]
+    f_vec, f_vec! = build_function(vec_ex, [z, w], [x, y]; cse = true, nanmath = true, expression = Val(false))
+    @test f_vec([zv, wv], [xv, yv]) ≈ vec_ref
+    out_vec = zeros(ComplexF64, 3)
+    f_vec!(out_vec, [zv, wv], [xv, yv])
+    @test out_vec ≈ vec_ref
+
+    # Matrix{CNum} OOP and IIP
+    mat_ex = CNum[z + im * x w^2; conj(w) sin(z) + y]
+    mat_ref = ComplexF64[zv + im * xv wv^2; conj(wv) sin(zv) + yv]
+    f_mat, f_mat! = build_function(mat_ex, [z, w], [x, y]; cse = true, nanmath = true, expression = Val(false))
+    @test f_mat([zv, wv], [xv, yv]) ≈ mat_ref
+    out_mat = zeros(ComplexF64, 2, 2)
+    f_mat!(out_mat, [zv, wv], [xv, yv])
+    @test out_mat ≈ mat_ref
+
+    # SparseMatrixCSC{CNum} OOP and IIP
+    sp_ex = sparse([1, 2, 1], [1, 2, 2], CNum[z^2 + im * x, conj(z) + w, sqrt(z)], 2, 2)
+    sp_ref = sparse([1, 2, 1], [1, 2, 2], ComplexF64[zv^2 + im * xv, conj(zv) + wv, sqrt(zv)], 2, 2)
+    f_sp, f_sp! = build_function(sp_ex, [z, w], x; cse = true, nanmath = true, expression = Val(false))
+    res_sp = f_sp([zv, wv], xv)
+    @test res_sp isa SparseMatrixCSC
+    @test res_sp ≈ sp_ref
+    out_sp = similar(sp_ref)
+    fill!(nonzeros(out_sp), 0.0 + 0.0im)
+    f_sp!(out_sp, [zv, wv], xv)
+    @test out_sp ≈ sp_ref
+end
+
+@testset "Phase-preserving exp(im * θ) -> cis(θ) lowering in build_function" begin
+    @variables θ ω t φ x y z::Complex w::Number v[1:3]
+
+    for (ex, args, vals, expected) in [
+            (exp(im * θ), (θ,), (0.7,), exp(im * 0.7)),
+            (exp(-im * θ), (θ,), (0.7,), exp(-im * 0.7)),
+            (exp(2im * θ), (θ,), (0.7,), exp(2im * 0.7)),
+            (exp(im * (x + y)), (x, y), (0.3, 0.4), exp(im * 0.7)),
+            (exp(im * ω * t + im * φ), (ω, t, φ), (2.0, 0.5, 0.3), exp(im * (2.0 * 0.5 + 0.3))),
+            (exp(im * x / y), (x, y), (1.2, 2.5), exp(im * 1.2 / 2.5)),
+            (exp(Complex(Num(0), θ)), (θ,), (0.7,), exp(im * 0.7)),
+            (1 + 2 * exp(im * θ) + exp(-im * θ), (θ,), (0.7,), 1 + 2 * exp(im * 0.7) + exp(-im * 0.7)),
+        ]
+        code = build_function(ex, args...; cse = true, nanmath = true)
+        @test occursin("cis", string(code))
+        @test !occursin("exp", string(code))
+        f = build_function(ex, args...; cse = true, nanmath = true, expression = Val(false))
+        @test f(vals...) ≈ expected
+    end
+
+    # Tuple and broadcast Arr lowering
+    tup_code = build_function((exp(im * θ), exp(-im * θ)), θ)
+    @test occursin("cis", string(tup_code))
+    @test !occursin("exp", string(tup_code))
+    f_tup = build_function((exp(im * θ), exp(-im * θ)), θ; expression = Val(false))
+    @test f_tup(0.7)[1] ≈ cis(0.7)
+    @test f_tup(0.7)[2] ≈ cis(-0.7)
+
+    arr_oop, _ = build_function(exp.(im .* v), v)
+    @test occursin("cis", string(arr_oop))
+    f_arr, f_arr! = build_function(exp.(im .* v), v; expression = Val(false))
+    @test f_arr([0.1, 0.2, 0.3]) ≈ cis.([0.1, 0.2, 0.3])
+    out_v = zeros(ComplexF64, 3)
+    f_arr!(out_v, [0.1, 0.2, 0.3])
+    @test out_v ≈ cis.([0.1, 0.2, 0.3])
+
+    # Must NOT rewrite complex or non-real arguments
+    for (ex, args, vals, expected) in [
+            (exp(z), (z,), (0.3 + 0.7im,), exp(0.3 + 0.7im)),
+            (exp(im * z), (z,), (0.3 + 0.7im,), exp(im * (0.3 + 0.7im))),
+            (exp(im * w), (w,), (0.3 + 0.7im,), exp(im * (0.3 + 0.7im))),
+            (exp((1 + 2im) * θ), (θ,), (0.7,), exp((1 + 2im) * 0.7)),
+        ]
+        code = build_function(ex, args...)
+        @test !occursin("cis", string(code))
+        @test occursin("exp", string(code))
+        f = build_function(ex, args...; expression = Val(false))
+        @test f(vals...) ≈ expected
+    end
+
+    # Explicit compound argument in `args` stays protected (including peeled phase arguments)
+    f_arg = build_function(2 * exp(im * θ), exp(im * θ); expression = Val(false))
+    @test f_arg(3.0 + 4.0im) == 6.0 + 8.0im
+
+    u = im * θ
+    u_code = build_function(exp(u), u)
+    @test !occursin("cis", string(u_code))
+    @test occursin("exp", string(u_code))
+    f_u = build_function(exp(u), u; expression = Val(false))
+    @test f_u(0.5im) ≈ exp(0.5im)
+    f_udiv = build_function(exp(u / y), u, y; expression = Val(false))
+    @test f_udiv(0.5im, 2.0) ≈ exp(0.25im)
+
+    u_arr = im .* v
+    f_uarr, f_uarr! = build_function(exp.(u_arr), u_arr; expression = Val(false))
+    @test f_uarr([0.1im, 0.2im, 0.3im]) ≈ exp.([0.1im, 0.2im, 0.3im])
+    out_uarr = zeros(ComplexF64, 3)
+    f_uarr!(out_uarr, [0.1im, 0.2im, 0.3im])
+    @test out_uarr ≈ exp.([0.1im, 0.2im, 0.3im])
+
+    # Preserve promoted precision for Float64 unit/non-unit imaginary factors on Float32 phases
+    @variables θ32::Float32 v32[1:3]::Float32
+    f_f64_unit = build_function(exp(1.0im * θ32), θ32; expression = Val(false))
+    res_f64 = f_f64_unit(Float32(0.5))
+    @test res_f64 isa ComplexF64
+    @test res_f64 ≈ exp(1.0im * Float32(0.5))
+
+    f_int_unit = build_function(exp(1im * θ32), θ32; expression = Val(false))
+    res_f32 = f_int_unit(Float32(0.5))
+    @test res_f32 isa ComplexF32
+    @test res_f32 ≈ exp(1im * Float32(0.5))
+
+    lowered_bcast = Symbolics._lower_exp_to_cis(unwrap(exp.(2.0im .* v32)), (v32,))
+    Symbolics.@match lowered_bcast begin
+        Symbolics.BSImpl.ArrayOp(; term) => begin
+            phase_term = Symbolics.arguments(term)[2]
+            @test SymbolicUtils.symtype(phase_term) === Vector{Float64}
+        end
+        _ => @test false
+    end
+    f_bcast32, f_bcast32! = build_function(exp.(2.0im .* v32), v32; expression = Val(false))
+    res_bcast = f_bcast32(Float32[0.1, 0.2, 0.3])
+    @test res_bcast isa Vector{ComplexF64}
+    @test res_bcast ≈ cis.(2.0 .* Float32[0.1, 0.2, 0.3])
+    out_bcast = zeros(ComplexF64, 3)
+    f_bcast32!(out_bcast, Float32[0.1, 0.2, 0.3])
+    @test out_bcast ≈ cis.(2.0 .* Float32[0.1, 0.2, 0.3])
+
+    f_bcast_unit, _ = build_function(exp.(1.0im .* v32), v32; expression = Val(false))
+    res_bcast_unit = f_bcast_unit(Float32[0.1, 0.2, 0.3])
+    @test res_bcast_unit isa Vector{ComplexF64}
+    @test res_bcast_unit ≈ exp.(1.0im .* Float32[0.1, 0.2, 0.3])
+end
+
+@testset "Structured matrix preservation (Diagonal, Hermitian, Symmetric)" begin
+    @variables a b x y θ z::Complex w::Complex M_arr[1:2, 1:2]
+
+    # Guard against treating array-shaped BasicSymbolic as a scalar in symmetric/hermitian
+    @test_throws ArgumentError LinearAlgebra.symmetric(unwrap(M_arr))
+    @test_throws ArgumentError LinearAlgebra.hermitian(unwrap(M_arr))
+
+    D = Diagonal(CNum[x + im * y, z])
+    H = Hermitian(CNum[x z; w y], :U) # `w` is in the unreferenced lower triangle
+    Hl = Hermitian(CNum[x w; z y], :L) # `w` is in the unreferenced upper triangle
+    S = Symmetric(Num[x θ; y x + y], :L) # `θ` is in the unreferenced upper triangle
+
+    @test Symbolics._recursive_unwrap(D) isa Diagonal
+    @test Symbolics._recursive_unwrap(H) isa Hermitian
+    @test Symbolics._recursive_unwrap(Hl) isa Hermitian
+    @test Symbolics._recursive_unwrap(S) isa Symmetric
+
+    zv = 3.0 + 4.0im
+    for (M, args, vals, expected, T) in [
+            (D, (x, y, z), (1.0, 2.0, zv), Diagonal([1.0 + 2.0im, zv]), Diagonal),
+            (H, (x, y, z), (1.0, 2.0, zv), Hermitian([1.0 zv; 0.0 2.0], :U), Hermitian),
+            (Hl, (x, y, z), (1.0, 2.0, zv), Hermitian([1.0 0.0; zv 2.0], :L), Hermitian),
+            (S, (x, y), (1.0, 2.0), Symmetric([1.0 0.0; 2.0 3.0], :L), Symmetric),
+        ]
+        f, f! = build_function(M, args...; cse = true, expression = Val(false))
+        res = f(vals...)
+        @test res isa T
+        @test res == expected
+        out = fill(ComplexF64(NaN), size(expected))
+        f!(out, vals...)
+        @test out == expected
+    end
+
+    # Diagonal with non-concrete eltype (`Any`)
+    D_any = Diagonal(Any[z, 1])
+    f_da, f_da! = build_function(D_any, z; expression = Val(false))
+    res_da = f_da(zv)
+    @test res_da isa Diagonal
+    @test res_da == Diagonal([zv, 1.0])
+    out_da = fill(ComplexF64(NaN), 2, 2)
+    f_da!(out_da, zv)
+    @test out_da == Matrix(Diagonal([zv, 1.0]))
+    unwrapped_da_eval = Symbolics._recursive_unwrap(D_any, Val(true))
+    @test unwrapped_da_eval[1, 1] === unwrap(z)
+    @test unwrapped_da_eval[2, 2] == 1
+    @test unwrapped_da_eval[1, 2] == 0 && unwrapped_da_eval[2, 1] == 0
+
+    # Hermitian and Symmetric with `#undef` in the unreferenced triangle and complex diagonal
+    A_undef = Matrix{CNum}(undef, 2, 2)
+    A_undef[1, 1] = a + im * b
+    A_undef[1, 2] = z
+    A_undef[2, 2] = y
+    H_undef = Hermitian(A_undef, :U)
+    @test Symbolics._recursive_unwrap(H_undef) isa Hermitian
+    f_hu, f_hu! = build_function(H_undef, a, y, z; expression = Val(false))
+    res_hu = f_hu(1.0, 2.0, zv)
+    @test res_hu isa Hermitian
+    @test iszero(imag(parent(res_hu)[1, 1]))
+    @test res_hu == Hermitian([1.0 zv; 0.0 2.0], :U)
+    out_hu = fill(ComplexF64(NaN), 2, 2)
+    f_hu!(out_hu, 1.0, 2.0, zv)
+    @test out_hu == Matrix(res_hu)
+
+    S_undef_mat = Matrix{Num}(undef, 2, 2)
+    S_undef_mat[1, 1] = x
+    S_undef_mat[2, 1] = y
+    S_undef_mat[2, 2] = x + y
+    S_undef = Symmetric(S_undef_mat, :L)
+    @test Symbolics._recursive_unwrap(S_undef) isa Symmetric
+    f_su, f_su! = build_function(S_undef, x, y; expression = Val(false))
+    res_su = f_su(1.0, 2.0)
+    @test res_su isa Symmetric
+    @test res_su == Symmetric([1.0 0.0; 2.0 3.0], :L)
+    out_su = fill(NaN, 2, 2)
+    f_su!(out_su, 1.0, 2.0)
+    @test out_su == Matrix(res_su)
+
+    # Sparse parent for Hermitian drops unreferenced triangle and imaginary diagonal
+    H_sp = Hermitian(sparse([1, 1, 2, 2], [1, 2, 1, 2], CNum[a + im * b, z, w, y], 2, 2), :U)
+    @test Symbolics._recursive_unwrap(H_sp) isa Hermitian
+    f_hsp, f_hsp! = build_function(H_sp, a, y, z; expression = Val(false))
+    res_hsp = f_hsp(1.0, 2.0, zv)
+    @test res_hsp isa Hermitian
+    @test iszero(imag(parent(res_hsp)[1, 1]))
+    @test Matrix(res_hsp) == Matrix(Hermitian([1.0 zv; 0.0 2.0], :U))
+    out_hsp = fill(ComplexF64(NaN), 2, 2)
+    f_hsp!(out_hsp, 1.0, 2.0, zv)
+    @test out_hsp == Matrix(res_hsp)
+end
