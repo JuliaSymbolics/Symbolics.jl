@@ -48,7 +48,10 @@ SymbolicUtils.@number_methods(
     Num,
     Num(f(unwrap(a)), Val(false)),
     Num(f(unwrap(a), unwrap(b)), Val(false)),
-    [conj, real, transpose, +, -, *, ^, //, /, \, isfinite, cis, cispi]
+    [
+        conj, real, transpose, +, -, *, ^, //, /, \, isfinite, cis, cispi,
+        SpecialFunctions.hankelh1, SpecialFunctions.hankelh2,
+    ]
 )
 
 Base.:+(x::Num) = x

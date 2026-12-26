@@ -61,7 +61,7 @@ for f in SymbolicUtils.basic_diadic
 end
 
 for f in SymbolicUtils.diadic
-    if f ∈ (max, min, NaNMath.atanh, mod, rem, copysign, besselj, bessely, besseli, besselk)
+    if f ∈ (max, min, NaNMath.atanh, mod, rem, copysign, besselj, bessely, besseli, besselk, SF.hankelh1, SF.hankelh2)
         continue
     end
 
@@ -71,6 +71,16 @@ for f in SymbolicUtils.diadic
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
     @test isequal(fd, sym)
+end
+
+for f in (SF.hankelh1, SF.hankelh2)
+    fun = eval(:(ξ -> ($f)(0, ξ)))
+
+    fd = @invokelatest ForwardDiff.derivative(fun, 2.0)
+    sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
+
+    @test fd ≈ Symbolics.value(substitute(sym, Dict(x => 2.0); fold = Val(true)))
+    @test f(0, ForwardDiff.Dual(x, one(x))) isa Complex{<:ForwardDiff.Dual}
 end
 
 for f in (NaNMath.atanh,)

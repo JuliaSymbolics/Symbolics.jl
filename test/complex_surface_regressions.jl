@@ -583,6 +583,13 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test Symbolics.SpecialFunctions.besselj(1.0im, x) isa CNum
         @test Symbolics.SpecialFunctions.beta(x, 1.0im) isa CNum
         @test Symbolics.SpecialFunctions.beta(1.0im, x) isa CNum
+        for fop in (Symbolics.SpecialFunctions.hankelh1, Symbolics.SpecialFunctions.hankelh2)
+            @test fop(0, x) isa CNum
+            @test fop(x, 2.0) isa CNum
+            @test fop(x, y) isa CNum
+            @test fop(0, z) isa CNum
+            @test fop(0, 1.0im + x) isa CNum
+        end
         @test which(Symbolics.SpecialFunctions.invdigamma, Tuple{CNum}).module !== Symbolics
         @test !hasmethod(Symbolics.SpecialFunctions.expinti, Tuple{CNum})
         @test !hasmethod(Symbolics.SpecialFunctions.sinint, Tuple{CNum})

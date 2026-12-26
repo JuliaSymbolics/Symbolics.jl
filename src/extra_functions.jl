@@ -104,12 +104,22 @@ for f in (
     )
     @eval (f::$(typeof(f)))(a::Num, b::AbstractFloat) = invoke(f, Tuple{Num, Real}, a, b)
 end
+# Hankel functions are complex-valued even for real arguments, so they return `CNum`
+# directly rather than wrapping a complex-valued term in `Num`.
+for f in (SpecialFunctions.hankelh1, SpecialFunctions.hankelh2)
+    for (T1, T2) in (
+            (Num, Num), (Num, Real), (Real, Num),
+            (Num, Complex), (Complex, Num),
+            (Num, SymbolicT), (SymbolicT, Num),
+        )
+        @eval (::$(typeof(f)))(a::$T1, b::$T2) = CNum($f(unwrap(a), unwrap(b)), Val(false))
+    end
+end
 # Complex-capable diadic SpecialFunctions widen `(Num, Complex)` / `(Complex, Num)` to `CNum`
 # instead of falling into `Num`'s `(Num, Number)` `@number_methods` wrapper.
 for f in (
         SpecialFunctions.besseli, SpecialFunctions.besselj,
         SpecialFunctions.besselk, SpecialFunctions.bessely,
-        SpecialFunctions.hankelh1, SpecialFunctions.hankelh2,
         SpecialFunctions.polygamma, SpecialFunctions.beta,
         SpecialFunctions.logbeta, SpecialFunctions.expint,
     )
