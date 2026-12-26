@@ -860,22 +860,34 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 # constants like 9, 27, or 54 before cubing and squaring can round a zero
 # discriminant slightly negative, turning C's `sqrt` into `NaN`. Putting the two
 # terms over a common denominator in C avoids that rounding while keeping
-# factored and translated coefficient expressions unexpanded; values outside the
-# safe double range fall back to `(n1/d1)^3 + (n2/d2)^2`.
+# factored and translated coefficient expressions unexpanded. Fall back to the
+# generated radicand if the rescaled result is negative or outside the safe range.
 const c_cardano_disc_source = """
 #ifndef SYMBOLICS_CARDANO_DISC
 #define SYMBOLICS_CARDANO_DISC
-static double symbolics_cardano_disc(double n1, double d1, double n2, double d2, double c1, double c2) {
-  double p1 = c1 * n1 * n1 * n1;
-  double p2 = c2 * n2 * n2;
+#include <float.h>
+static double symbolics_cardano_disc(double n1, double d1, double n2, double c1, double c2, double fallback) {
+  double c1n1 = c1 * n1;
+  double c1n1_sq = c1n1 * n1;
+  double c2n2 = c2 * n2;
+  double p1 = c1n1_sq * n1;
+  double p2 = c2n2 * n2;
   double den = c1 * d1 * d1 * d1;
   if ((n1 == 0.0 || fabs(p1) >= 1e-300) && (n2 == 0.0 || fabs(p2) >= 1e-300) &&
       isfinite(p1) && isfinite(p2) && isfinite(den) && fabs(den) >= 1e-300) {
-    return (p1 + p2) / den;
+    double sum = p1 + p2;
+    if (p1 < 0.0 && fabs(sum) <= 8.0 * DBL_EPSILON * p2) {
+      /* The sum is exact near cancellation; compensate the product roundoff. */
+      double err1 = fma(c1, n1, -c1n1);
+      err1 = fma(err1, n1, fma(c1n1, n1, -c1n1_sq));
+      err1 = fma(err1, n1, fma(c1n1_sq, n1, -p1));
+      double err2 = fma(fma(c2, n2, -c2n2), n2, fma(c2n2, n2, -p2));
+      sum += err1 + err2;
+    }
+    double disc = sum / den;
+    if (isfinite(disc) && disc >= 0.0) return disc;
   }
-  double q1 = n1 / d1;
-  double q2 = n2 / d2;
-  return q1 * q1 * q1 + q2 * q2;
+  return fallback;
 }
 #endif
 """
@@ -984,7 +996,7 @@ function _match_common_pow_sum(O)
             isequal(value(d1), 1) && isequal(value(d2), 1) && return nothing
             cs = _common_pow_sum_coeffs(d1, d2)
             cs === nothing && return nothing
-            (n1, d1, n2, d2, cs[1], cs[2])
+            (n1, d1, n2, cs[1], cs[2])
         end
         _ => nothing
     end
@@ -993,11 +1005,12 @@ end
 function _rewrite_ssqrt_for_c(O, varnumbercache, args...; kwargs...)
     O_args = arguments(O)
     length(O_args) == 1 || return nothing
-    matched = _match_common_pow_sum(only(O_args))
+    radicand = only(O_args)
+    matched = _match_common_pow_sum(radicand)
     matched === nothing && return nothing
-    n1, d1, n2, d2, c1, c2 = matched
+    n1, d1, n2, c1, c2 = matched
     ne(x) = numbered_expr(x, varnumbercache, args...; kwargs...)
-    return Expr(:call, :sqrt, Expr(:call, :symbolics_cardano_disc, ne(n1), ne(d1), ne(n2), ne(d2), c1, c2))
+    return Expr(:call, :sqrt, Expr(:call, :symbolics_cardano_disc, ne(n1), ne(d1), ne(n2), c1, c2, ne(radicand)))
 end
 
 # Replace certain multiplication and power expressions so they form valid C code

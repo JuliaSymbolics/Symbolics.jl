@@ -298,13 +298,20 @@ end
         general_root(&r_large, 1e60, 1e60, 1e60, 1e60);
         printf("%d %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\\n",
                nans, max_rel, r1, r2, r3, r4, r5, r6, r_large);
+        general_root(&r, 0.1, -0.9, 1.5, 2.5);
+        printf("%.17g\\n", r);
+        depressed_root(&r, -0.38645663057131535, 0.09246965943832293);
+        printf("%.17g\\n", r);
+        double scale = 5.8e50;
+        depressed_root(&r, (9.0 * scale) * scale, ((-10.0 * scale) * scale) * scale);
+        printf("%.17g\\n", r);
         return 0;
     }
     """
     with_compiled_c(monic_code, general_code, depressed_code, driver) do executable
         vals = split(readchomp(`$executable`))
         nans = parse(Int, vals[1])
-        max_rel, r1, r2, r3, r4, r5, r6, r_large = parse.(Float64, vals[2:end])
+        max_rel, r1, r2, r3, r4, r5, r6, r_large, r_general, r_depressed, r_overflow = parse.(Float64, vals[2:end])
         @test nans == 0
         @test max_rel <= sqrt(eps(Float64))
         @test isapprox(r1, -21.0; rtol = sqrt(eps(Float64)))
@@ -316,6 +323,11 @@ end
         # Overflow fallback must keep large scaled cubics finite and accurate.
         expected_large = cbrt(-10 / 27 + sqrt(4 / 27)) + cbrt(-10 / 27 - sqrt(4 / 27)) - 1 / 3
         @test isfinite(r_large) && isapprox(r_large, expected_large; rtol = sqrt(eps(Float64)))
+        @test isfinite(r_general) && isapprox(r_general, -1.0; rtol = sqrt(eps(Float64)))
+        @test abs(((0.1r_general - 0.9) * r_general + 1.5) * r_general + 2.5) <= 32eps(2.5)
+        @test isfinite(r_depressed) && isapprox(r_depressed, -0.7178269341759339; rtol = sqrt(eps(Float64)))
+        # Scaling x^3 + 9x - 10 makes the sum of the scaled terms overflow in double.
+        @test isfinite(r_overflow) && isapprox(r_overflow, 5.8e50; rtol = sqrt(eps(Float64)))
     end
 
     # Depressed cubic with substituted b = 2 keeps the common denominator (27 + (p-q)^3) / 27.
