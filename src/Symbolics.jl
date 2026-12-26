@@ -188,7 +188,6 @@ import DynamicPolynomials as DP
 import MultivariatePolynomials as MP
 import MutableArithmetics as MA
 
-import ConstructionBase
 include("arrays.jl")
 
 export tosymbol, terms, factors
