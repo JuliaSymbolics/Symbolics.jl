@@ -151,6 +151,8 @@ function derivative_rule(f::SymbolicT, ::Val{N}, args::ROArgsT{VartypeT}, ::Val{
     return derivative_rule(SymbolicCallable{T}(f), Val{N}(), args, Val{I}())
 end
 
+_is_real_only_diffrule(@nospecialize(f), nargs::Int) = false
+
 # Pre-defined derivatives
 import DiffRules
 # DiffRules formulas for these assume real arguments (e.g. using `abs`, `real`, or real
@@ -164,6 +166,14 @@ let real_only_diffrules = Set(
             (:SpecialFunctions, :airybix, 1), (:SpecialFunctions, :airybiprimex, 1),
         )
     )
+    real_only_arities = Dict{Tuple{Symbol, Symbol}, Vector{Int}}()
+    for (modu, fun, arity) in real_only_diffrules
+        push!(get!(Vector{Int}, real_only_arities, (modu, fun)), arity)
+    end
+    for ((modu, fun), arities) in real_only_arities
+        arities_tup = Tuple(sort!(arities))
+        @eval _is_real_only_diffrule(::typeof($modu.$fun), nargs::Int) = nargs in $arities_tup
+    end
     for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :SpecialFunctions, :NaNMath))
         fun in [:*, :+, :abs, :inv, :mod, :rem, :max, :min] && continue # special
         for i in 1:arity

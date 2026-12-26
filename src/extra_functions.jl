@@ -8,8 +8,10 @@ for (T1, T2) in Iterators.product([Number, BasicSymbolic{VartypeT}, Num], [Integ
 end
 
 @register_derivative sign(x) 1 (symtype(x) <: Real ? COMMON_ZERO : nothing)
+_is_real_only_diffrule(::typeof(sign), nargs::Int) = nargs == 1
 @register_derivative signbit(x) 1 COMMON_ZERO
 @register_derivative abs(x) 1 (symtype(x) <: Real ? ifelse(signbit(x), -one(x), one(x)) : nothing)
+_is_real_only_diffrule(::typeof(abs), nargs::Int) = nargs == 1
 @register_derivative min(x, y) 1 ifelse(x < y, one(x), zero(x))
 @register_derivative min(x, y) 2 ifelse(x < y, zero(y), one(y))
 @register_derivative max(x, y) 1 ifelse(x > y, one(x), zero(x))

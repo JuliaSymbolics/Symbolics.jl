@@ -278,7 +278,16 @@ function nary_derivative_idx(expr::SymbolicT, arg_idx::Integer)
                 for (i, k) in enumerate(keys(dict))
                     i == key_pos && (delete!(newdict, k); break)
                 end
-                return SymbolicUtils.Mul{VartypeT}(coeff, newdict; type = symtype(expr), shape = shape(expr))
+                T = symtype(expr)
+                if !_is_real_symtype(expr) && !isempty(newdict) && !_iszero(coeff) &&
+                        !(_isone(coeff) && length(newdict) == 1)
+                    T = symtype(coeff)
+                    for (k, v) in newdict
+                        Tk = _isone(v) ? symtype(k) : SymbolicUtils.promote_symtype(^, symtype(k), symtype(v))
+                        T = SymbolicUtils.promote_symtype(*, T, Tk)
+                    end
+                end
+                return SymbolicUtils.Mul{VartypeT}(coeff, newdict; type = T, shape = shape(expr))
             end
         end
         BSImpl.Term(; f, args) && if f isa BasicSymbolic{VartypeT} end => begin
@@ -352,9 +361,14 @@ function _expand_array_term(
                 sh2 = SymbolicUtils.shape(args[2])
                 if length(sh1) == 2 && length(sh1[1]) == 1 && length(sh2) == 1 &&
                         length(sh1[2]) == length(sh2[1])
-                    a1 = SymbolicT[a for a in @view arguments(args[1])[2:end]]
-                    a2 = SymbolicT[a for a in @view arguments(args[2])[2:end]]
-                    return LinearAlgebra.dot(a1, a2)
+                    args1 = arguments(args[1])
+                    args2 = arguments(args[2])
+                    prods = SArgsT()
+                    sizehint!(prods, length(args1) - 1)
+                    for i in 2:length(args1)
+                        push!(prods, args1[i] * args2[i])
+                    end
+                    return SymbolicUtils.add_worker(VartypeT, prods)
                 end
             end
             return nothing
@@ -441,6 +455,13 @@ function populate_dergraph_depvar!(dg::DerivativeGraph{T}, var::SymbolicT, root_
     return _populate_node!(dg, var, root_idx)
 end
 
+@inline function _is_nonholomorphic_call(f, expr::SymbolicT)
+    (f === conj || f === real || f === imag || f === angle) && return true
+    args = arguments(expr)
+    (f === hypot || _is_real_only_diffrule(f, length(args))) && return any(!_is_real_symtype, args)
+    return false
+end
+
 function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::Integer) where {T}
     haskey(dg.definitions, expr) && return populate_root_reachabilities!(dg, dg.definitions[expr], root_idx)
 
@@ -462,17 +483,18 @@ function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::I
 
     !iscall(expr) && return nothing
 
-    if operation(expr) isa Differential
+    op = operation(expr)
+    if op isa Differential
         return _populate_differential!(dg, expr, root_idx)
     end
-    if operation(expr) isa LazyVectorOperator
+    if op isa LazyVectorOperator
         return _populate_lazy_vector_op!(dg, expr, root_idx)
     end
-    if operation(expr) === getindex && length(arguments(expr)) >= 2 &&
+    if op === getindex && length(arguments(expr)) >= 2 &&
             iscall(arguments(expr)[1]) && operation(arguments(expr)[1]) === SymbolicUtils.array_literal
         return _populate_operator_leaf!(dg, expr, root_idx)
     end
-    if operation(expr) isa Integral || operation(expr) isa SymbolicUtils.Operator
+    if op isa Integral || op isa SymbolicUtils.Operator || _is_nonholomorphic_call(op, expr)
         return _populate_operator_leaf!(dg, expr, root_idx)
     end
 
@@ -596,16 +618,21 @@ function _populate_operator_leaf!(
         dg::DerivativeGraph{T}, expr::SymbolicT,
         root_idx::Integer
     ) where {T}
-    is_var = haskey(dg.var_to_idxs, expr)
-    post_idx = _new_node!(dg, expr)
-    is_var && _register_var!(dg, expr, post_idx)
-
+    deps = Tuple{Int, T, SymbolicT}[]
     for (var_idx, var) in enumerate(dg.vars)
+        isequal(var, expr) && continue
         occursin_info(var, expr) || continue
+        partial = executediff(Differential(var), expr)
+        _iszero_derivative(partial) && continue
         var_post = _populate_dispatch(dg, var, root_idx)
         isnothing(var_post) && continue
-        partial = executediff(Differential(var), expr)
-        _iszero(partial) && continue
+        push!(deps, (var_idx, var_post, partial))
+    end
+
+    post_idx = _new_node!(dg, expr)
+    haskey(dg.var_to_idxs, expr) && _register_var!(dg, expr, post_idx)
+
+    for (var_idx, var_post, partial) in deps
         vars = falses(length(dg.vars))
         vars[var_idx] = 1
         roots = falses(length(dg.roots))
@@ -1951,6 +1978,7 @@ function _expand_dstar_differential(
                             f isa BasicSymbolic || f isa Differential || f isa Integral ||
                                 f isa NormalDerivative || f isa SymbolicUtils.Operator ||
                                 f === getindex || f === SymbolicUtils.array_literal ||
+                                _is_nonholomorphic_call(f, resolved_inner) ||
                                 is_symstruct_projection(resolved_inner)
                         ) && !any(a -> SymbolicUtils.is_array_shape(shape(a)), args)
                         summed_args = SymbolicUtils.ArgsT{VartypeT}()
@@ -2006,7 +2034,9 @@ function _resolve_dstar_primals(
             return _resolve_dstar_primals(arg, target, expansions, resolved, has_deriv_cache)
         end
         all(i -> new_args[i] === args[i], eachindex(args)) && return expr
-        return maketerm(SymbolicT, op, new_args, metadata(expr); type = symtype(expr))
+        return op === SymbolicUtils.array_literal ?
+            maketerm(SymbolicT, op, new_args, metadata(expr); type = symtype(expr)) :
+            maketerm(SymbolicT, op, new_args, metadata(expr))
     end
 end
 
@@ -2017,7 +2047,7 @@ Computes the Jacobian of `roots` w.r.t. `vars` using the D* automatic differenti
 
 (see [this paper](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/main-65.pdf) for more details on the algorithm)
 
-Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressions with heavy shared subexpressions. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
+Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressions with heavy shared subexpressions. Supports complex expressions (`CNum` and `Complex{Num}`): holomorphic operations use full D* subgraph factoring, while non-holomorphic projections (`conj`, `real`, `imag`, `abs`, `abs2`, `angle`, `hypot`) and real-only rules on complex arguments delegate as operator leaves to `executediff` (without inner DAG sharing beneath those leaves), matching [`jacobian`](@ref) and [`expand_derivatives`](@ref). `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
 
 # Arguments
 
@@ -2029,7 +2059,7 @@ Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressi
 function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
     roots isa Arr && (roots = scalarize(unwrap(roots)))
     # numeric literals become constants, which differentiate to zero rows
-    roots isa AbstractVector{SymbolicT} || (roots = SymbolicT[SConst(unwrap(r)) for r in roots])
+    roots isa AbstractVector{SymbolicT} || (roots = SymbolicT[_diff_raw(r) for r in roots])
 
     # deduplicate roots; a duplicate root would populate the graph with an
     # identical subgraph and can cause redundant factoring proposals
@@ -2094,9 +2124,7 @@ end
 function dstar_jacobian(roots, vars; simplify::Bool = false)
     roots, vars = _normalize_jacobian_args(roots, vars)
     _res = dstar_jacobian(roots, vars; simplify)
-    res = similar(_res, Num)
-    map!(Num, res, _res)
-    return res
+    return _wrap_diff_result(_res)
 end
 
 """
@@ -2104,9 +2132,9 @@ $(SIGNATURES)
 
 Computes the derivative of `root` w.r.t. `var` using the D* differentiation algorithm.
 
-Mostly the same usage as [`derivative`](@ref), but can be faster on large expressions with heavy shared subexpressions. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
+Mostly the same usage as [`derivative`](@ref), but can be faster on large expressions with heavy shared subexpressions. Supports complex expressions (`CNum` and `Complex{Num}`): holomorphic operations use full D* subgraph factoring, while non-holomorphic projections (`conj`, `real`, `imag`, `abs`, `abs2`, `angle`, `hypot`) and real-only rules on complex arguments delegate as operator leaves to `executediff` (without inner DAG sharing beneath those leaves), matching [`derivative`](@ref) and [`expand_derivatives`](@ref). `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
 
-Wrapper for R1->R1 case of `dstar_jacobian`. See [`dstar_jacobian`](@ref) for more information.
+Wrapper for the scalar case of `dstar_jacobian`. See [`dstar_jacobian`](@ref) for more information.
 
 # Arguments
 - `root`: Expression to differentiate
@@ -2114,5 +2142,17 @@ Wrapper for R1->R1 case of `dstar_jacobian`. See [`dstar_jacobian`](@ref) for mo
 - `simplify::Bool=false`: Whether to simplify the resulting expression using
     [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
 """
-dstar_derivative(root::Union{Real, SymbolicT}, var::Union{Num, SymbolicT}; simplify::Bool = false) =
-    Num(only(dstar_jacobian(unwrap.([root]), unwrap.([var]); simplify)))
+function dstar_derivative(root::Real, var::Num; simplify::Bool = false)
+    res = only(dstar_jacobian(SymbolicT[_diff_raw(root)], SymbolicT[unwrap(var)]; simplify))
+    return Num(res, Val(false))
+end
+
+function dstar_derivative(root::Number, var::Union{SymbolicScalar, SymbolicT}; simplify::Bool = false)
+    res = only(dstar_jacobian(SymbolicT[_diff_raw(root)], SymbolicT[unwrap(var)]; simplify))
+    return _is_real_symtype(res) ? Num(res, Val(false)) : CNum(res, Val(false))
+end
+
+function dstar_derivative(root::SymbolicT, var::Union{SymbolicScalar, SymbolicT}; simplify::Bool = false)
+    res = only(dstar_jacobian(SymbolicT[root], SymbolicT[unwrap(var)]; simplify))
+    return wrap(res)
+end

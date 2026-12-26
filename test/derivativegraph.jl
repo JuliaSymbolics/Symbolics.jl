@@ -1408,3 +1408,278 @@ end
     @test collect(sub.edges) == [e2, e1, e3]
     @test sub.edges isa Symbolics.DataStructures.OrderedSet
 end
+
+@testset "complex expressions (CNum and Complex{Num})" begin
+    @variables t::Real ω::Real x::Real y::Real z::Complex w::Complex
+    same(a, b) = iszero(simplify(a - b; expand = true))
+
+    @testset "holomorphic expressions and shared subgraphs" begin
+        d_exp = dstar_derivative(exp(im * ω * t), t)
+        @test d_exp isa CNum
+        @test same(d_exp, Symbolics.derivative(exp(im * ω * t), t))
+        @test same(d_exp, im * ω * exp(im * ω * t))
+
+        for ex in (z^2 + sin(z), cis(z), log(z) + sqrt(z) + inv(z), exp(im * z) * cos(z))
+            dd = dstar_derivative(ex, z)
+            ref = Symbolics.derivative(ex, z)
+            @test dd isa CNum
+            @test same(dd, ref)
+        end
+
+        # Multi-output shared-subgraph complex Jacobian
+        u = z^2 + im * z * w
+        roots = [u^2 + sin(u), u * exp(w) + u^2 / (1 + w), cis(u)]
+        J_dstar = dstar_jacobian(roots, [z, w])
+        J_ref = jacobian(roots, [z, w])
+        @test J_dstar isa Matrix{CNum}
+        @test size(J_dstar) == size(J_ref)
+        at = Dict(z => 1.2 + 0.7im, w => -0.4 + 0.9im)
+        eval_c(M) = ComplexF64.(Symbolics.value.(substitute.(M, (at,); fold = Val(true))))
+        @test eval_c(J_dstar) ≈ eval_c(J_ref) rtol = 1.0e-12
+
+        # Mixed real/complex variables and symtype narrowing
+        d_real = dstar_derivative(x * y * z, z)
+        @test d_real isa Num
+        @test isequal(d_real, x * y)
+        J_real = dstar_jacobian([x * y * z], [z])
+        @test J_real isa Matrix{Num}
+        @test isequal(J_real, Num[x * y;;])
+
+        J_mixed = dstar_jacobian([x * z, x^2 + im * z, x * y * z], [x, y, z])
+        @test J_mixed isa Matrix{CNum}
+        @test all(same.(J_mixed, jacobian([x * z, x^2 + im * z, x * y * z], [x, y, z])))
+
+        # Complex constant literal roots differentiate to zero
+        @test dstar_derivative(1 + 2im, z) isa Num
+        @test iszero(dstar_derivative(1 + 2im, z))
+        @test dstar_derivative(1 + 2im, x) isa Num
+        @test iszero(dstar_derivative(1 + 2im, x))
+        @test dstar_jacobian([x^2], [z]) isa Matrix{Num}
+        @test all(iszero, dstar_jacobian([x^2], [z]))
+
+        # Complex array variables
+        @variables zv[1:2]::Complex
+        @test dstar_jacobian(2zv, zv) isa Matrix{Num}
+        @test isequal(dstar_jacobian(2zv, zv), jacobian(2zv, zv))
+        @test dstar_jacobian(im * zv, zv) isa Matrix{CNum}
+        @test all(same.(dstar_jacobian(im * zv, zv), jacobian(im * zv, zv)))
+
+        # Conditional branches with complex values
+        d_if = dstar_derivative(ifelse(x > 0, im * x^2, x), x)
+        @test d_if isa CNum
+        f_if = build_function(d_if, x; expression = Val(false))
+        @test f_if(2.0) == 4.0im
+        @test f_if(-2.0) == 1.0
+
+        # Type inference: Num/Num stays concrete Num; CNum stays in SymbolicScalar
+        @test @inferred(dstar_derivative(x^2, x)) isa Num
+        @test @inferred(dstar_derivative(x^2, x; simplify = true)) isa Num
+        @test @inferred(dstar_derivative(2.0, x)) isa Num
+        @test only(Base.return_types(dstar_derivative, (CNum, CNum))) <: Symbolics.SymbolicScalar
+        @test only(Base.return_types(dstar_derivative, (CNum, Num))) <: Symbolics.SymbolicScalar
+
+        # simplify = true on complex expressions
+        d_simp = dstar_derivative(z^2 + 0 * z + im * z, z; simplify = true)
+        @test d_simp isa CNum
+        @test same(d_simp, 2z + im)
+        J_simp = dstar_jacobian([z^2 + im * z * w, x * y * z], [z, w]; simplify = true)
+        @test J_simp isa Matrix{CNum}
+        @test all(same.(J_simp, jacobian([z^2 + im * z * w, x * y * z], [z, w]; simplify = true)))
+
+        # 1xN complex array_literal product is unconjugated bilinear product
+        row_lit = Symbolics.Arr(reshape([z, im * w], 1, 2))
+        col_lit = Symbolics.Arr([x, y])
+        prod_lit = row_lit * col_lit
+        J_lit = dstar_jacobian([unwrap(prod_lit)], unwrap.([z, w, x, y]))
+        @test isequal(J_lit, unwrap.(CNum[x im * y z im * w]))
+        @test all(same.(dstar_jacobian(prod_lit, [z, w, x, y]), CNum[x im * y z im * w]))
+
+        # Complex dot, adjoint product, and norm
+        @variables wv[1:2]::Complex zt1(t)::Complex zt2(t)::Complex wt1(t)::Complex wt2(t)::Complex
+        zvc, wvc = collect(zv), collect(wv)
+        ztv = Symbolics.Arr([zt1, zt2])
+        wtv = Symbolics.Arr([wt1, wt2])
+        @test isequal(dstar_derivative(dot(zv, wv), wvc[1]), conj(zvc[1]))
+        @test isequal(dstar_derivative(dot(zv, wv), zvc[1]), Symbolics.derivative(dot(zv, wv), zvc[1]))
+        @test isequal(dstar_derivative(zv' * wv, wvc[1]), conj(zvc[1]))
+        @test isequal(dstar_derivative(zv' * wv, zvc[1]), Symbolics.derivative(zv' * wv, zvc[1]))
+        @test isequal(expand(dstar_derivative(dot(ztv, wtv), t)), expand(Symbolics.derivative(dot(ztv, wtv), t)))
+        @test isequal(expand(dstar_derivative(norm(ztv), t)), expand(Symbolics.derivative(norm(ztv), t)))
+        @test isequal(dstar_derivative(norm(zv), zvc[1]), Symbolics.derivative(norm(zv), zvc[1]))
+    end
+
+    @testset "real-parameter derivatives of non-holomorphic projections" begin
+        @variables t::Real xt(t)::Real zt(t)::Complex
+
+        for (ex, expected_type) in (
+                (conj(zt), CNum),
+                (real(zt), Num),
+                (imag(zt), Num),
+                (abs2(zt), Num),
+                (abs(zt), Num),
+                (angle(zt), Num),
+                (hypot(zt, xt), Num),
+                (hypot(zt, t), Num),
+            )
+            dd = dstar_derivative(ex, t)
+            ref = Symbolics.derivative(ex, t)
+            @test dd isa expected_type
+            @test isequal(expand(dd), expand(ref))
+            dj = dstar_jacobian([ex], [t])
+            @test dj isa Matrix{expected_type}
+            @test isequal(expand(only(dj)), expand(ref))
+        end
+
+        # Shared non-holomorphic projections inside larger expressions
+        p = exp(im * t) + t + im * (2t + 1)
+        exprs = [conj(p), real(p), imag(p), abs2(p), abs(p), angle(p), hypot(p, 2t), sin(abs2(p)) + cos(real(p))]
+        J_dstar = dstar_jacobian(exprs, [t])
+        J_ref = jacobian(exprs, [t])
+        @test J_dstar isa Matrix{CNum}
+        t0 = 0.43
+        for i in eachindex(exprs)
+            fd = build_function(J_dstar[i, 1], t; expression = Val(false))
+            fr = build_function(J_ref[i, 1], t; expression = Val(false))
+            @test fd(t0) ≈ fr(t0) rtol = 1.0e-12
+        end
+
+        # Postorder invariant for operator leaves inside larger DAGs
+        for (roots_dag, vars_dag) in (
+                ([abs2(zt) * sin(xt)], [t]),
+                ([abs2(z) * sin(x), abs2(z) + cos(x)], [z, x]),
+                ([y * sin(Differential(t)(im * x + t^2))], [y, t]),
+                ([conj(zt), sin(conj(zt))], [conj(zt), t]),
+            )
+            dg = Symbolics.DerivativeGraph(unwrap.(roots_dag), unwrap.(vars_dag))
+            @test all(
+                e -> e.top_vertex > e.bott_vertex,
+                (e for v in eachindex(dg) for e in dg.child_edges[v])
+            )
+        end
+        @test all(
+            isequal.(
+                expand.(dstar_jacobian([abs2(zt) * sin(xt)], [t])),
+                expand.(jacobian([abs2(zt) * sin(xt)], [t]))
+            )
+        )
+        @test all(
+            isequal.(
+                dstar_jacobian([abs2(z) * sin(x), abs2(z) + cos(x)], [z, x]),
+                jacobian([abs2(z) * sin(x), abs2(z) + cos(x)], [z, x])
+            )
+        )
+        J_diff_narrow = dstar_jacobian([y * sin(Differential(t)(im * x + t^2))], [y, t])
+        @test J_diff_narrow isa Matrix{Num}
+        @test isequal(J_diff_narrow, Num[sin(2t) 2y * cos(2t)])
+
+        # Resolving Differential inside a complex expression narrows symtype to Real/Num
+        d_narrow = dstar_derivative(y * sin(Differential(t)(im * x + t^2)), y)
+        @test d_narrow isa Num
+        @test isequal(d_narrow, sin(2t))
+
+        # Non-holomorphic projection in vars alongside real parameter (no self-loop)
+        J_var = dstar_jacobian([conj(zt), sin(conj(zt))], [conj(zt), t])
+        @test J_var isa Matrix{CNum}
+        @test isequal(J_var[1, 1], CNum(1))
+        @test isequal(J_var[1, 2], Symbolics.derivative(conj(zt), t))
+        @test isequal(J_var[2, 1], cos(conj(zt)))
+        @test isequal(J_var[2, 2], cos(conj(zt)) * Symbolics.derivative(conj(zt), t))
+
+        # Nested Differential of non-holomorphic projection inside a root
+        @test isequal(
+            dstar_derivative(y * Differential(t)(conj(zt)), y),
+            Symbolics.derivative(conj(zt), t)
+        )
+        @test isequal(
+            expand(dstar_derivative(y * Differential(t)(abs2(zt)), y)),
+            expand(Symbolics.derivative(abs2(zt), t))
+        )
+    end
+
+    @testset "Complex{Num} interoperability" begin
+        c = Complex(x, y)^2
+        @test dstar_derivative(c, x) isa CNum
+        @test same(dstar_derivative(c, x), Symbolics.derivative(c, x))
+        @test same(dstar_derivative(c, y), Symbolics.derivative(c, y))
+        @test isequal(dstar_derivative(Complex(x, 0), x), Num(1))
+        @test dstar_derivative(Complex(x, 0), x) isa Num
+
+        # Complex{Num} transcendentals
+        zc = Complex(x, y)
+        pt = (0.7, 1.3)
+        for fop in (exp, sin, log, sqrt)
+            ex = fop(zc)
+            for (var, ref_deriv) in ((x, Symbolics.derivative(ex, x)), (y, Symbolics.derivative(ex, y)))
+                dd = dstar_derivative(ex, var)
+                fd = build_function(dd, x, y; expression = Val(false))
+                fr = build_function(ref_deriv, x, y; expression = Val(false))
+                @test fd(pt...) ≈ fr(pt...) rtol = 1.0e-12
+            end
+        end
+
+        J_cart = dstar_jacobian([c, Complex(x, y)], [x, y])
+        J_cart_ref = jacobian([c, Complex(x, y)], [x, y])
+        @test J_cart isa Matrix{CNum}
+        @test all(same.(J_cart, J_cart_ref))
+
+        # Direct SymbolicT-vars overload with mixed literal/Complex{Num}/CNum roots
+        J_raw = dstar_jacobian(Any[1 + 2im, Complex(x, y), z], [unwrap(x), unwrap(z)])
+        @test J_raw isa Matrix{Symbolics.SymbolicT}
+        @test isequal(J_raw, unwrap.(CNum[0 0; 1 0; 0 1]))
+    end
+
+    @testset "non-holomorphic and real-only rules on complex arguments" begin
+        @variables t::Real zt(t)::Complex
+        SF = Symbolics.SpecialFunctions
+        scalar_cterm(f, args...) = CNum(
+            Symbolics.BSImpl.Term{Symbolics.VartypeT}(
+                f, Symbolics.SArgsT(Symbolics.SymbolicT[Symbolics._diff_raw(a) for a in args]);
+                type = Complex{Real}, shape = SymbolicUtils.ShapeVecT()
+            )
+        )
+
+        for (ex, expected_type) in (
+                (conj(z), CNum),
+                (real(z), Num),
+                (imag(z), Num),
+                (abs2(z), Num),
+                (abs(z), Num),
+                (angle(z), Num),
+                (hypot(z, 1 + im), Num),
+                (sign(z), CNum),
+                (asec(z), CNum),
+                (acsc(z), CNum),
+                (asecd(z), CNum),
+                (acscd(z), CNum),
+                (acsch(z), CNum),
+                (scalar_cterm(SF.airybix, z), CNum),
+                (scalar_cterm(SF.airybiprimex, z), CNum),
+                (scalar_cterm(SF.besselix, 1, z), CNum),
+                (scalar_cterm(SF.besseljx, 1, z), CNum),
+                (scalar_cterm(SF.besselyx, 1, z), CNum),
+                (scalar_cterm(atan, z, x), CNum),
+            )
+            dd = dstar_derivative(ex, z)
+            ref = Symbolics.derivative(ex, z)
+            @test dd isa expected_type
+            @test Symbolics.is_derivative(dd)
+            @test isequal(dd, ref)
+            dj = dstar_jacobian([ex], [z])
+            @test dj isa Matrix{expected_type}
+            @test isequal(dj, jacobian([ex], [z]))
+        end
+
+        # 1-arg atan(z) remains holomorphic
+        @test same(dstar_derivative(atan(z), z), inv(1 + z^2))
+
+        @test isequal(
+            dstar_derivative(sin(conj(z)), z),
+            Symbolics.derivative(sin(conj(z)), z)
+        )
+        # sign(zt) has a real-path derivative rule along real t; asec(zt) stays unevaluated
+        @test isequal(dstar_derivative(sign(zt), t), Symbolics.derivative(sign(zt), t))
+        @test !Symbolics.is_derivative(dstar_derivative(sign(zt), t))
+        @test isequal(dstar_derivative(asec(zt), t), Symbolics.derivative(asec(zt), t))
+        @test Symbolics.is_derivative(dstar_derivative(asec(zt), t))
+    end
+end
