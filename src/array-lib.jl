@@ -329,14 +329,15 @@ end
 @wrapped function LinearAlgebra.tr(x::AbstractMatrix)
     return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
         cx = Const{VartypeT}(x)
-        T = symtype(cx)
-        retT = T <: AbstractArray ? eltype(T) : Number
+        retT = promote_symtype(LinearAlgebra.tr, symtype(cx))
         Term{VartypeT}(LinearAlgebra.tr, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
     else
         LinearAlgebra.tr(x)
     end
 end
-SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.tr), T::Type) = T <: AbstractArray ? eltype(T) : Number
+function SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.tr), T::SU.TypeT)
+    return T <: AbstractArray ? SU.safe_eltype(T) : Number
+end
 SymbolicUtils.promote_shape(::typeof(LinearAlgebra.tr), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 
 # Eigenvalues of a symbolic matrix have no closed form, so `eigmax`/`eigmin`
@@ -352,15 +353,15 @@ SymbolicUtils.promote_shape(::typeof(LinearAlgebra.tr), @nospecialize(sh::Symbol
 @wrapped function LinearAlgebra.logdet(x::AbstractMatrix)
     return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
         cx = Const{VartypeT}(x)
-        T = symtype(cx)
-        retT = (T <: AbstractArray && eltype(T) <: Real) ? Real : Number
+        retT = promote_symtype(LinearAlgebra.logdet, symtype(cx))
         Term{VartypeT}(LinearAlgebra.logdet, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
     else
         LinearAlgebra.logdet(x)
     end
 end
-SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.logdet), T::Type) =
-    (T <: AbstractArray && eltype(T) <: Real) ? Real : Number
+function SymbolicUtils.promote_symtype(::typeof(LinearAlgebra.logdet), T::SU.TypeT)
+    return (T <: AbstractArray && SU.safe_eltype(T) <: Real) ? Real : Number
+end
 SymbolicUtils.promote_shape(::typeof(LinearAlgebra.logdet), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 
 # The default (p = 2) operator norm is the largest singular value, which has no closed
