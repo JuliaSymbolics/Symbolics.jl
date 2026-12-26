@@ -579,6 +579,38 @@ function indexed_array_diff(D::Differential, arg::BasicSymbolic{VartypeT}, arr::
     return nothing
 end
 
+function _lower_adjoint_product(arg::SymbolicT)
+    return @match arg begin
+        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 end => begin
+            if isempty(shape)
+                @match args[1] begin
+                    BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
+                        return LinearAlgebra.dot(
+                            collect(args2[1])::Vector{SymbolicT},
+                            collect(args[2])::Vector{SymbolicT}
+                        )
+                    end
+                    _ => nothing
+                end
+            end
+            if SymbolicUtils.is_array_shape(shape) && length(shape) == 1 && length(only(shape)) == 1 &&
+                    iscall(args[1]) && operation(args[1]) === SymbolicUtils.array_literal &&
+                    iscall(args[2]) && operation(args[2]) === SymbolicUtils.array_literal
+                sh1 = SymbolicUtils.shape(args[1])
+                sh2 = SymbolicUtils.shape(args[2])
+                if length(sh1) == 2 && length(sh1[1]) == 1 && length(sh2) == 1 &&
+                        length(sh1[2]) == length(sh2[1])
+                    a1 = SymbolicT[a for a in @view arguments(args[1])[2:end]]
+                    a2 = SymbolicT[a for a in @view arguments(args[2])[2:end]]
+                    return LinearAlgebra.dot(a1, a2)
+                end
+            end
+            return nothing
+        end
+        _ => nothing
+    end
+end
+
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # simplify the final result once; the recursion below runs with `simplify = false`
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
@@ -591,18 +623,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         return arg
     end
     isequal(arg, D.x) && return COMMON_ONE
+    lowered = _lower_adjoint_product(arg)
+    lowered === nothing || (arg = lowered)
     @match arg begin
-        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 && isempty(shape) end => begin
-            @match args[1] begin
-                BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
-                    arg = LinearAlgebra.dot(
-                        collect(args2[1])::Vector{SymbolicT},
-                        collect(args[2])::Vector{SymbolicT}
-                    )
-                end
-                _ => nothing
-            end
-        end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.dot end => begin
             arg = LinearAlgebra.dot(
                 collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}

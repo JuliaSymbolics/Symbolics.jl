@@ -521,6 +521,41 @@ end
             end
         end
     end
+
+    # Guard folding must stay linear/DAG-shared on a deep guard-free coefficient
+    @variables c::Bool
+    probe_a(d) = begin
+        p = foldl((acc, _) -> 1 / (acc + 1) + 1 / (acc + 2), 1:d; init = z)
+        r = x * p + b(c, x, 0)
+        return p, r
+    end
+    p10, r10 = probe_a(10)
+    p20, r20 = probe_a(20)
+    @test isequal(dstar_derivative(r10, x), p10 + b(c, 1, 0))
+    @test isequal(dstar_derivative(r20, x), p20 + b(c, 1, 0))
+    a10 = @allocated dstar_derivative(r10, x)
+    a20 = @allocated dstar_derivative(r20, x)
+    @test a20 < 4 * max(a10, 1)
+
+    # Sum of single-arm guards reaching a shared continuation must not expand exponentially
+    probe_b(n) = foldl((acc, i) -> b(z > i, 2acc, 0) + b(w > i, 3acc, 0), 1:n; init = x)
+    for n in (6, 12, 16)
+        u = probe_b(n)
+        s = dstar_derivative(u, x)
+        code = build_function(s, z, w; expression = Val{true})
+        @test count_conditionals(code) <= 2n
+        slope = build_function(s, z, w; expression = Val{false})
+        @test slope(n + 1.0, n + 1.0) == 5^n
+        @test slope(n + 1.0, 0.0) == 2^n
+        @test slope(0.0, n + 1.0) == 3^n
+        @test slope(0.0, 0.0) == 0
+    end
+    ub8, ub16 = probe_b(8), probe_b(16)
+    dstar_derivative(ub8, x)
+    dstar_derivative(ub16, x)
+    ab8 = @allocated dstar_derivative(ub8, x)
+    ab16 = @allocated dstar_derivative(ub16, x)
+    @test ab16 < 4 * max(ab8, 1)
 end
 
 # Array symbolics
@@ -935,4 +970,114 @@ end
             @test Symbolics._mask_subset(a, b) == all(b[a])
         end
     end
+end
+
+@testset "equal variables with distinct metadata" begin
+    @variables x t u(t)
+    xm = Num(SymbolicUtils.setmetadata(unwrap(x), Symbolics.VariableDefaultValue, 1.0))
+    @test isequal(x, xm) && unwrap(x) !== unwrap(xm)
+    for simp in (false, true)
+        for (roots, expected) in (([x, xm^2], Num[1; 2x;;]), ([xm^2, x], Num[2x; 1;;]))
+            @test isequal(dstar_jacobian(roots, [x]; simplify = simp), expected)
+            raw = dstar_jacobian(unwrap.(roots), unwrap.([x]); simplify = simp)
+            @test isequal(raw, unwrap.(expected))
+        end
+        s = dstar_derivative(sin(x) + cos(xm), x; simplify = simp)
+        f = build_function(s, x; expression = Val{false})
+        @test f(0.4) ≈ cos(0.4) - sin(0.4)
+    end
+    um = Num(SymbolicUtils.setmetadata(unwrap(u), Symbolics.VariableDefaultValue, 2.0))
+    @test isequal(u, um) && unwrap(u) !== unwrap(um)
+    @test isequal(dstar_jacobian([u, um^2], [u]), Num[1; 2u;;])
+    @test isequal(dstar_jacobian([um^2, u], [u]), Num[2u; 1;;])
+end
+
+@testset "uncollected adjoint inner products" begin
+    @variables v[1:3] w[1:3]
+    vc = collect(v)
+    wc = collect(w)
+    dv = dstar_derivative(v' * v, v[1])
+    dw = dstar_derivative(w' * v, v[1])
+    @test isequal(dv, 2v[1])
+    @test isequal(dw, w[1])
+    fv = build_function(dv, vc; expression = Val{false})
+    fw = build_function(dw, wc; expression = Val{false})
+    @test fv([3.0, 4.0, 5.0]) == 6.0
+    @test fw([7.0, 8.0, 9.0]) == 7.0
+    @test isequal(dstar_jacobian([v' * v], vc), reshape(2 .* vc, 1, :))
+    @test isequal(dstar_jacobian([w' * v], vc), reshape(wc, 1, :))
+    @test isequal(dstar_jacobian([unwrap(v' * v)], unwrap.(vc)), reshape(unwrap.(2 .* vc), 1, :))
+    @test isequal(dstar_jacobian([unwrap(w' * v)], unwrap.(vc)), reshape(unwrap.(wc), 1, :))
+end
+
+@testset "indexed array conditionals" begin
+    @variables c::Bool d::Bool a b i::Int xv[1:2] yv[1:2]
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        @test isequal(dstar_derivative(op(c, [a^2, b], [b, a])[1], a), op(c, 2a, 0))
+        for (idx, expected) in ((1, 1), (2, 0))
+            der = dstar_derivative(op(c, xv, yv)[idx], xv[1])
+            @test isequal(substitute(der, Dict(c => true); fold = Val(true)), expected)
+            @test iszero(substitute(der, Dict(c => false); fold = Val(true)))
+        end
+        der_y = dstar_derivative(op(c, xv, yv)[1], yv[1])
+        @test isequal(substitute(der_y, Dict(c => false); fold = Val(true)), 1)
+        @test iszero(substitute(der_y, Dict(c => true); fold = Val(true)))
+        nested = dstar_derivative(op(c, op(d, xv, yv), yv)[1], xv[1])
+        @test isequal(substitute(nested, Dict(c => true, d => true); fold = Val(true)), 1)
+        @test iszero(substitute(nested, Dict(c => true, d => false); fold = Val(true)))
+        @test iszero(substitute(nested, Dict(c => false, d => true); fold = Val(true)))
+    end
+    der_i = dstar_derivative(Symbolics.Arr([a^2, a * b])[i], a)
+    @test isequal(substitute(der_i, Dict(i => 1); fold = Val(true)), 2a)
+    @test isequal(substitute(der_i, Dict(i => 2); fold = Val(true)), b)
+    @test iszero(dstar_derivative(Symbolics.Arr([a, b])[i], i))
+    der_xi = dstar_derivative(Symbolics.Arr([xv[1]^2, xv[2]])[i], xv[1])
+    @test isequal(substitute(der_xi, Dict(i => 1); fold = Val(true)), 2xv[1])
+    @test iszero(substitute(der_xi, Dict(i => 2); fold = Val(true)))
+end
+
+@testset "indexed dependent variable formal partials" begin
+    @variables t u(t)[1:2] x(t) y1(x) y(x)[1:1] Y(x)[1:1, 1:1]
+    Dt, Dx = Differential.([t, x])
+    @test isequal(dstar_derivative(u[1], t), Dt(u[1]))
+    @test isequal(dstar_derivative(y1, t), Dt(x) * Dx(y1))
+    @test isequal(dstar_derivative(y[1], t), Dt(x) * Dx(y[1]))
+    @test isequal(dstar_derivative(Y[1, 1], t), Dt(x) * Dx(Y[1, 1]))
+end
+
+@testset "guard folding inference, graph invariants, mask allocations, and edge order" begin
+    @variables x y c::Bool
+    q = unwrap(ifelse(c, x, 0) / (y + 1))
+    folded = @inferred Symbolics._fold_ifelse_guards(q)
+    @test substitute(Num(folded), Dict(c => true, x => 6.0, y => 2.0); fold = Val(true)) == 2.0
+    @test substitute(Num(folded), Dict(c => false, x => 6.0, y => 2.0); fold = Val(true)) == 0.0
+
+    dg = Symbolics.DerivativeGraph(unwrap.([x * y + sin(x), y^2]), unwrap.([x, y]))
+    for v in eachindex(dg)
+        @test haskey(dg.child_edges, v)
+        @test haskey(dg.parent_edges, v)
+        for e in dg.child_edges[v]
+            @test any(pe -> pe === e, dg.parent_edges[e.bott_vertex])
+        end
+        for e in dg.parent_edges[v]
+            @test any(ce -> ce === e, dg.child_edges[e.top_vertex])
+        end
+    end
+
+    # 65-bit masks: overlap/disjoint checks without per-outer-bit `findall` allocation
+    dm = trues(65)
+    nm = trues(65)
+    sub = Symbolics.FactorableSubgraph{Int32, Symbolics.DominatorSubgraph}(Int32(2), Int32(1), trues(65), trues(65), dm, dg)
+    e1 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), BitVector(isodd.(1:65)), BitVector(1:65 .== 1))
+    e2 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), BitVector(iseven.(1:65)), BitVector(1:65 .== 2))
+    e3 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), BitVector(isodd.(1:65)), BitVector(1:65 .== 1))
+    @test !Symbolics.has_shared_path(sub, [e1, e2])
+    @test Symbolics.has_shared_path(sub, [e1, e3])
+    alloc_disjoint = @allocated Symbolics.has_shared_path(sub, [e1, e2])
+    @test alloc_disjoint < 1024
+
+    # Distinct parallel edges retain insertion order in DataStructures.OrderedSet
+    push!(sub.edges, e2, e1, e3)
+    @test collect(sub.edges) == [e2, e1, e3]
+    @test sub.edges isa Symbolics.DataStructures.OrderedSet
 end
