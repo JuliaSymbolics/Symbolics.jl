@@ -89,6 +89,9 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Differentiation Test" begin
             include("diff.jl")
         end
+        @safetestset "Wirtinger Differentiation Test" begin
+            include("wirtinger.jl")
+        end
         @safetestset "D* differentiation Test" begin
             include("derivativegraph.jl")
         end

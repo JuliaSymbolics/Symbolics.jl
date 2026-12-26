@@ -217,6 +217,7 @@ export Grad, Divergence, Curl, Laplacian
 @public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
+include("wirtinger.jl")
 include("derivativegraph.jl")
 
 export SymbolicsSparsityDetector
@@ -661,6 +662,7 @@ include("despecialize.jl")
 
 @public Arr, NAMESPACE_SEPARATOR, SymbolicScalar, VariableDefaultValue, VariableSource
 @public _parse_vars, derivative, dstar_derivative, gradient, jacobian, sparsejacobian, dstar_jacobian, hessian, sparsehessian
+@public wirtinger_derivative, wirtinger_gradient, wirtinger_jacobian, sparse_wirtinger_jacobian, wirtinger_hessian
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op

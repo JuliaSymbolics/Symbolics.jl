@@ -84,6 +84,13 @@ differentiate along real variables (`symtype(var) <: Real`) and stay unevaluated
 `DerivativeNotDefinedError` when `throw_no_derivative = true`) with respect to complex
 variables.
 
+For non-holomorphic differentiation with respect to complex variables (CR-calculus),
+use [`Symbolics.wirtinger_derivative`](@ref), [`Symbolics.wirtinger_gradient`](@ref),
+[`Symbolics.wirtinger_jacobian`](@ref), [`Symbolics.sparse_wirtinger_jacobian`](@ref),
+and [`Symbolics.wirtinger_hessian`](@ref). See
+[Choosing a Differentiation Function](@ref choosing_differentiation) for a comparison with
+standard holomorphic differentiation and D* graph differentiation.
+
 ## API
 
 ```@docs
