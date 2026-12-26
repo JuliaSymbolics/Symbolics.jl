@@ -418,10 +418,12 @@ _reg_cplx_fn(x::Complex) = abs2(x)
 
         @test _reg_num_fn(x) isa CNum
         @test _reg_num_fn(z) isa CNum
-        @test _reg_num_fn(Complex(x, x)) isa CNum
+        @test _reg_num_fn(CNum(Complex(x, x))) isa CNum
+        @test which(_reg_num_fn, Tuple{Complex{Num}}).sig !== Tuple{typeof(_reg_num_fn), Complex{Num}}
         @test SymbolicUtils.symtype(_reg_num_fn(z)) === Complex{Real}
         @test _reg_cplx_fn(z) isa Num
-        @test _reg_cplx_fn(Complex(x, x)) isa Num
+        @test _reg_cplx_fn(CNum(Complex(x, x))) isa Num
+        @test which(_reg_cplx_fn, Tuple{Complex{Num}}).sig !== Tuple{typeof(_reg_cplx_fn), Complex{Num}}
 
         for (ex, ref) in (
                 (sqrt(z), sqrt(1.0 + 2.0im)),
@@ -588,12 +590,11 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test !hasmethod(Symbolics.SpecialFunctions.sinint, Tuple{CNum})
         @test !hasmethod(Symbolics.SpecialFunctions.cosint, Tuple{CNum})
 
-        # Complex{Num} array dispatch in @wrapped/@register_symbolic, wrap idempotence, and Cartesian ops.
-        @test logdet(Mcart) isa CNum
+        # Complex{Num} explicit Cartesian ops and wrap idempotence.
         @test tr(Mcart) isa Complex{Num}
-        @test opnorm(Mcart) isa Num
-        @test eigmax(Mcart) isa Num
         @test Symbolics.wrap(cart) === cart
+        @test Symbolics.wrap(z) === z
+        @test Symbolics.wrap(x) === x
         @test ifelse(x > 0, cart, y) isa Complex{Num}
         @test ifelse(x > 0, cart, 1.0) isa Complex{Num}
         @test cart^Complex(x, y) isa Complex{Num}

@@ -110,6 +110,7 @@ iswrapped(x) = false
 Wrap the symbolic or non-symbolic value `x` in the appropriate wrapper type.
 """
 function wrap(x)
+    iswrapped(x) && return x
     T = SymbolicUtils.symtype(x)
     return Symbolics.has_symwrapper(T) ?
         Symbolics.wrapper_type(T)(x) : x
@@ -121,7 +122,6 @@ function wraps_type end
 has_symwrapper(::Type) = false
 is_wrapper_type(::Type) = false
 wrapper_types(::Type{T}) where {T} = has_symwrapper(T) ? (wrapper_type(T),) : ()
-_is_symbolic_arg_type(::Type{T}) where {T} = is_wrapper_type(T)
 
 fntype_callable_type(::Type{FnType{A, R, T}}) where {A, R, T} = T
 fntype_callable_type(::Any) = Nothing
@@ -225,7 +225,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
                 push!(Ts, _arr_type_fn(SymbolicT))
                 arr_wrappers = eT == Any ? wrapper_types(Number) : wrapper_types(eT)
                 for W in arr_wrappers
-                    _is_symbolic_arg_type(W) || continue
+                    is_wrapper_type(W) || continue
                     push!(Ts, _arr_type_fn(W))
                 end
             end
@@ -250,10 +250,10 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
             while _inner isa UnionAll
                 _inner = _inner.body
             end
-            return _inner.parameters[1] == T.var && _is_symbolic_arg_type(T.var.ub)::Bool ||
-                _is_symbolic_arg_type(eltype(T))::Bool
+            return _inner.parameters[1] == T.var && is_wrapper_type(T.var.ub)::Bool ||
+                is_wrapper_type(eltype(T))::Bool
         elseif T isa DataType
-            return _is_symbolic_arg_type(eltype(T))::Bool
+            return is_wrapper_type(eltype(T))::Bool
         end
         error("Unreachable")
     end
@@ -279,7 +279,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
             all(i -> any(U -> Ts[i] <: U, types[i]), eachindex(Ts)) ||
                 throw(ArgumentError("argument signatures must use supported argument types"))
             any(
-                T -> T <: SymbolicT || _is_symbolic_arg_type(T) ||
+                T -> T <: SymbolicT || is_wrapper_type(T) ||
                     (
                     T <: AbstractArray && (
                         T <: AbstractArray{<:SymbolicT} ||
@@ -305,7 +305,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
             name = names[i]
             T = Ts[i]
             method_args[i] = Expr(:(::), name, T)
-            if _is_symbolic_arg_type(T)
+            if is_wrapper_type(T)
                 any_wrapper = true
                 impl_args[i] = :($unwrap($name))
             elseif T <: AbstractArray && is_wrapped_array_eltype(T)

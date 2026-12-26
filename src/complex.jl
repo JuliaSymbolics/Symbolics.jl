@@ -23,9 +23,8 @@ function wrap(x::SymbolicT)
 end
 wrap(x::Complex{Num}) = x
 
-wrapper_types(::Type{Number}) = (Num, CNum, Complex{Num})
-wrapper_types(::Type{<:Complex}) = (CNum, Complex{Num})
-_is_symbolic_arg_type(::Type{Complex{Num}}) = true
+wrapper_types(::Type{Number}) = (Num, CNum)
+wrapper_types(::Type{<:Complex}) = (CNum,)
 
 const ConcreteReal = Union{AbstractFloat, Integer, Rational, AbstractIrrational}
 

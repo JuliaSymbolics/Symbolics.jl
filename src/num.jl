@@ -20,8 +20,6 @@ const _StaticArray = StaticArraysCore.StaticArray
     end
 end
 
-const RCNum = Union{Num, Complex{Num}}
-
 SymbolicUtils.unwrap(x::Num) = x.val
 SU.infer_vartype(::Type{Num}) = VartypeT
 

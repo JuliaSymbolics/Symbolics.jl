@@ -282,24 +282,26 @@ export partial_frac_decomposition
 # Hacks to make wrappers "nicer"
 const NumberTypes = Union{AbstractFloat, Integer, Complex{<:AbstractFloat}, Complex{<:Integer}}
 (::Type{T})(x::SymbolicUtils.BasicSymbolic) where {T <: NumberTypes} = throw(ArgumentError("Cannot convert Sym to $T since Sym is symbolic and $T is concrete. Use `substitute` to replace the symbolic unwraps."))
-for T in [Num, Complex{Num}]
+for T in (Num, CNum, Complex{Num})
     @eval begin
-        #(::Type{S})(x::$T) where {S<:Union{NumberTypes,AbstractArray}} = S(Symbolics.unwrap(x))::S
-
-        SymbolicUtils.simplify(n::$T; kw...) = $T(SymbolicUtils.simplify(unwrap(n); kw...))
-        SymbolicUtils.simplify_fractions(n::$T; kw...) = $T(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
-        SymbolicUtils.expand(n::$T) = $T(SymbolicUtils.expand(unwrap(n)))
-
         SymbolicUtils.Code.toexpr(x::$T) = SymbolicUtils.Code.toexpr(unwrap(x))
-
         SymbolicUtils.setmetadata(x::$T, t, v) = $T(SymbolicUtils.setmetadata(unwrap(x), t, v))
         SymbolicUtils.getmetadata(x::$T, t) = SymbolicUtils.getmetadata(unwrap(x), t)
         SymbolicUtils.hasmetadata(x::$T, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
-
         Broadcast.broadcastable(x::$T) = x
     end
 end
-SymbolicUtils.scalarize(x::Num) = Num(scalarize(unwrap(x)))
+for T in (Num, CNum)
+    @eval begin
+        SymbolicUtils.simplify(n::$T; kw...) = wrap(SymbolicUtils.simplify(unwrap(n); kw...))
+        SymbolicUtils.simplify_fractions(n::$T; kw...) = wrap(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
+        SymbolicUtils.expand(n::$T) = wrap(SymbolicUtils.expand(unwrap(n)))
+        SymbolicUtils.scalarize(x::$T) = wrap(SymbolicUtils.scalarize(unwrap(x)))
+    end
+end
+SymbolicUtils.simplify(n::Complex{Num}; kw...) = Complex{Num}(SymbolicUtils.simplify(unwrap(n); kw...))
+SymbolicUtils.simplify_fractions(n::Complex{Num}; kw...) = Complex{Num}(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
+SymbolicUtils.expand(n::Complex{Num}) = Complex{Num}(SymbolicUtils.expand(unwrap(n)))
 SymbolicUtils.scalarize(x::Complex{Num}) = Complex{Num}(scalarize(real(x)), scalarize(imag(x)))
 
 # Symbolic solver

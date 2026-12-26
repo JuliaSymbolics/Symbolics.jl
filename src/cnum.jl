@@ -291,16 +291,7 @@ function Base.Docs.getdoc(x::CNum)
     return Markdown.parse(join(strings, "\n\n  "))
 end
 
-SymbolicUtils.simplify(x::CNum; kw...) = wrap(SymbolicUtils.simplify(unwrap(x); kw...))
-SymbolicUtils.simplify_fractions(x::CNum; kw...) = wrap(SymbolicUtils.simplify_fractions(unwrap(x); kw...))
-SymbolicUtils.expand(x::CNum) = wrap(SymbolicUtils.expand(unwrap(x)))
-SymbolicUtils.Code.toexpr(x::CNum) = SymbolicUtils.Code.toexpr(unwrap(x))
 Code.cse(x::CNum) = Code.cse(unwrap(x))
-SymbolicUtils.setmetadata(x::CNum, t, v) = CNum(SymbolicUtils.setmetadata(unwrap(x), t, v))
-SymbolicUtils.getmetadata(x::CNum, t) = SymbolicUtils.getmetadata(unwrap(x), t)
-SymbolicUtils.hasmetadata(x::CNum, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
-Broadcast.broadcastable(x::CNum) = x
-SymbolicUtils.scalarize(x::CNum) = wrap(SymbolicUtils.scalarize(unwrap(x)))
 
 function SymbolicUtils.search_variables!(buffer, expr::CNum; kw...)
     return SymbolicUtils.search_variables!(buffer, unwrap(expr); kw...)
