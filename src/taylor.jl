@@ -36,7 +36,15 @@ function series(y::Num, x::Number, x0::Number, ns::AbstractArray)
     cs, = @variables $(nameof(y))[ns]
     return series(cs, x, x0, ns)
 end
-function series(y::Num, x::Number, ns::AbstractArray)
+function series(y::CNum, x::Number, x0::Number, ns::AbstractArray)
+    cs = if symtype(y) <: Complex
+        only(@variables $(nameof(y))[ns]::Complex)
+    else
+        only(@variables $(nameof(y))[ns]::Number)
+    end
+    return series(cs, x, x0, ns)
+end
+function series(y::SymbolicScalar, x::Number, ns::AbstractArray)
     return series(y, x, 0, ns)
 end
 
@@ -176,9 +184,9 @@ function taylor(f, x, ns; rationalize = true, kwargs...)
     end
 end
 function taylor(f, x, x0, n; rationalize = true, kwargs...)
-    # 1) substitute dummy x′ = x - x0
+    # 1) substitute dummy x′ = x - x0, preserving the domain of x
     name = Symbol(nameof(x), "′") # e.g. Symbol("x′")
-    x′ = only(@variables $name)
+    x′ = wrap(Sym{VartypeT}(name; type = symtype(x)))
     f = substitute_in_deriv(f, x => x′ + x0; kwargs...)
 
     # 2) expand f around x′ = 0

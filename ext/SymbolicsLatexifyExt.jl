@@ -176,7 +176,7 @@ function align_side(n)
     return wrapped isa Symbolics.Arr ? recipe(n) : wrapped
 end
 
-@latexrecipe function f(n::Num)
+@latexrecipe function f(n::Union{Num, Symbolics.CNum})
     env --> :equation
     mult_symbol --> "~"
     fmt --> FancyNumberFormatter(5)
@@ -261,11 +261,11 @@ end
     end
 end
 
-Base.show(io::IO, ::MIME"text/latex", x::Symbolics.RCNum) = print(io, "\$\$ " * latexify(x) * " \$\$")
+Base.show(io::IO, ::MIME"text/latex", x::Union{Symbolics.SymbolicScalar, Complex{Num}}) = print(io, "\$\$ " * latexify(x) * " \$\$")
 Base.show(io::IO, ::MIME"text/latex", x::SymbolicUtils.BasicSymbolic) = print(io, "\$\$ " * latexify(x) * " \$\$")
 Base.show(io::IO, ::MIME"text/latex", x::Equation) = print(io, "\$\$ " * latexify(x) * " \$\$")
 Base.show(io::IO, ::MIME"text/latex", x::Vector{Equation}) = print(io, "\$\$ " * latexify(x) * " \$\$")
-Base.show(io::IO, ::MIME"text/latex", x::AbstractArray{<:Symbolics.RCNum}) = print(io, "\$\$ " * latexify(x) * " \$\$")
+Base.show(io::IO, ::MIME"text/latex", x::AbstractArray{<:Union{Symbolics.SymbolicScalar, Complex{Num}}}) = print(io, "\$\$ " * latexify(x) * " \$\$")
 
 # Iterate a node's metadata, dispatching to the `Symbolics._toexpr_metadata` hook for
 # each context. The per-context hook (and the `Symbolics._toexpr_op` hook used below) is
@@ -312,7 +312,7 @@ function _toexpr_plain(O; latexwrapper = default_latex_wrapper)
             end
             base, pow = arguments(term)
             pow = value(pow)
-            isneg = (pow isa Number && pow < 0) || (iscall(pow) && operation(pow) === (-) && length(arguments(pow)) == 1)
+            isneg = (pow isa Real && pow < 0) || (iscall(pow) && operation(pow) === (-) && length(arguments(pow)) == 1)
             if !isneg
                 if SymbolicUtils._isone(pow)
                     pushfirst!(numer, _toexpr(base))

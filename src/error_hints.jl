@@ -120,7 +120,7 @@ const SYMBOLIC_ARRAY_BOUNDS_ERROR = """
 """
 
 Base.Experimental.register_error_hint(TypeError) do io, e, args, kwargs
-    if e.expected === Bool && typeof(e.got) <: Union{Symbolics.Arr, Num, Symbolics.BasicSymbolic}
+    if e.expected === Bool && typeof(e.got) <: Union{Symbolics.Arr, Num, CNum, Symbolics.BasicSymbolic}
         println(io, "\n")
         println(io, SYMBOLIC_BOOLEAN_CONTROL_FLOW)
         # Also show array bounds hint as this is a common case

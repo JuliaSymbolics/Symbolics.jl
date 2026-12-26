@@ -51,8 +51,7 @@ rhss(xs) = map(x -> x.rhs, xs)
 """
 $(TYPEDSIGNATURES)
 
-Create an [`Equation`](@ref) out of two [`Num`](@ref) instances, or an
-`Num` and a `Number`.
+Create an [`Equation`](@ref) out of two symbolic or numeric expressions.
 
 # Examples
 
@@ -83,24 +82,11 @@ function Base.:~(lhs, rhs)
         Equation(lhs, rhs)
     end
 end
-for T in [:Num, :Complex, :Number], S in [:Num, :Complex, :Number]
-    (T != :Complex && S != :Complex) && continue
-    @eval Base.:~(a::$T, b::$S) = let ar = value(real(a)), br = value(real(b)),
-            ai = value(imag(a)), bi = value(imag(b))
-        if ar isa Number && br isa Number && ai isa Number && bi isa Number
-            error("Equation $a ~ $b does not contain any symbols")
-        elseif ar isa Number && br isa Number
-            ai ~ bi
-        elseif ai isa Number && bi isa Number
-            ar ~ br
-        else
-            [
-                ar ~ br
-                ai ~ bi
-            ]
-        end
-    end
-end
+
+Base.real(eq::Equation) = Equation(real(eq.lhs), real(eq.rhs))
+Base.imag(eq::Equation) = Equation(imag(eq.lhs), imag(eq.rhs))
+Base.reim(eq::Equation) = (real(eq), imag(eq))
+Base.conj(eq::Equation) = Equation(conj(eq.lhs), conj(eq.rhs))
 
 canonical_form(eq::Equation) = eq.lhs - eq.rhs ~ 0
 

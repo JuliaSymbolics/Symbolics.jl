@@ -153,19 +153,38 @@ end
 
 # Pre-defined derivatives
 import DiffRules
-for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :SpecialFunctions, :NaNMath))
-    fun in [:*, :+, :abs, :mod, :rem, :max, :min] && continue # special
-    for i in 1:arity
+# DiffRules formulas for these assume real arguments (e.g. using `abs`, `real`, or real
+# branch-cut identities); return `nothing` on non-real arguments so `executediff` handles
+# real-path differentiation or leaves the derivative unevaluated.
+let real_only_diffrules = Set(
+        (
+            (:Base, :abs2, 1), (:Base, :hypot, 2), (:Base, :hypot, 3), (:Base, :atan, 2),
+            (:Base, :asec, 1), (:Base, :acsc, 1), (:Base, :asecd, 1), (:Base, :acscd, 1), (:Base, :acsch, 1),
+            (:SpecialFunctions, :besselix, 2), (:SpecialFunctions, :besseljx, 2), (:SpecialFunctions, :besselyx, 2),
+            (:SpecialFunctions, :airybix, 1), (:SpecialFunctions, :airybiprimex, 1),
+        )
+    )
+    for (modu, fun, arity) in DiffRules.diffrules(; filter_modules = (:Base, :SpecialFunctions, :NaNMath))
+        fun in [:*, :+, :abs, :inv, :mod, :rem, :max, :min] && continue # special
+        for i in 1:arity
+            expr = if arity == 1
+                DiffRules.diffrule(modu, fun, :(args[1]))
+            else
+                DiffRules.diffrule(modu, fun, ntuple(k -> :(args[$k]), arity)...)[i]
+            end
 
-        expr = if arity == 1
-            DiffRules.diffrule(modu, fun, :(args[1]))
-        else
-            DiffRules.diffrule(modu, fun, ntuple(k -> :(args[$k]), arity)...)[i]
-        end
-
-        # Using the macro here doesn't work somehow.
-        @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
-            return $SConst($expr)
+            # Using the macro here doesn't work somehow.
+            if (modu, fun, arity) in real_only_diffrules
+                real_check = Expr(:&&, (:(symtype(args[$k]) === Real || symtype(args[$k]) <: Real) for k in 1:arity)...)
+                @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
+                    $real_check || return nothing
+                    return $SConst($expr)
+                end
+            else
+                @eval function derivative_rule(::typeof($modu.$fun), ::Val{$arity}, args::ROArgsT{VartypeT}, ::Val{$i})
+                    return $SConst($expr)
+                end
+            end
         end
     end
 end
@@ -276,7 +295,12 @@ end
         t1 * t2
     end
 end
+@register_derivative Base.inv(x) 1 -inv(x)^2
 @register_derivative one(x) 1 COMMON_ZERO
+@register_derivative complex(x, y) 1 COMMON_ONE
+@register_derivative complex(x, y) 2 SConst(im)
+@register_derivative cis(x) 1 im * cis(x)
+@register_derivative cispi(x) 1 im * pi * cispi(x)
 
 """
 $(SIGNATURES)

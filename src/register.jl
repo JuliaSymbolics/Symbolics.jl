@@ -1,3 +1,9 @@
+@inline function _normalize_symtype(@nospecialize(T))
+    T === Complex && return Complex{Real}
+    T isa DataType && return T
+    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+end
+
 """
     @register_symbolic(expr, define_promotion = true, Ts = [Real])
 
@@ -36,7 +42,7 @@ macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block
     f, ftype, argnames, Ts, ret_type = destructure_registration_expr(expr)
 
     args′ = map((a, T) -> :($a::$T), argnames, Ts)
-    ret_type = isnothing(ret_type) ? Real : ret_type
+    ret_type = isnothing(ret_type) ? Real : :($_normalize_symtype($ret_type))
     N = length(args′)
     symbolicT = Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
     inner = :(
@@ -131,6 +137,8 @@ end
 symbolic_eltype(x) = eltype(x)
 symbolic_eltype(x::AbstractArray{BasicSymbolic{T}}) where {T} = eltype(symtype(Const{T}(x)))
 symbolic_eltype(::AbstractArray{Num}) = Real
+symbolic_eltype(::AbstractArray{CNum}) = Number
+symbolic_eltype(::AbstractArray{Complex{Num}}) = Complex{Real}
 symbolic_eltype(::AbstractArray{symT}) where {eT, symT <: Arr{eT}} = eT
 
 # An array with the given shape, so that a registered `size` expression evaluated in
@@ -183,10 +191,11 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
                 $assigns
                 $shape_expr
                 eltype = $eltype ∘ $symtype
+                etype = $_normalize_symtype($eltype_expr)
                 type = if nd == -1
-                    $container_type{$eltype_expr}
+                    $container_type{etype}
                 else
-                    $container_type{$eltype_expr, nd}
+                    $container_type{etype, nd}
                 end
                 $Term{$VartypeT}($f, $(SymbolicUtils.ArgsT){$VartypeT}(args); type, shape = sh)
             else
@@ -224,7 +233,7 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
             f = $fn_arg_name
             container_type = $container_type
             nd = $promote_nd
-            etype = $eltype_expr
+            etype = $_normalize_symtype($eltype_expr)
             if nd == -1
                 return container_type{etype}
             else

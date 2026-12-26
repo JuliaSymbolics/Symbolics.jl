@@ -5,7 +5,7 @@ const linearity_map_1 = IdDict{Function, Bool}()
 const linearity_map_2 = IdDict{Function, Tuple{Bool, Bool, Bool}}()
 
 # 1-arg
-const monadic_linear = [deg2rad, +, rad2deg, transpose, -, conj]
+const monadic_linear = [deg2rad, +, rad2deg, transpose, -, conj, real, imag]
 
 const monadic_nonlinear = [asind, log1p, acsch, erfc, digamma, acos, asec, acosh, airybiprime, acsc, cscd, log, tand, log10, csch, asinh, airyai, abs2, gamma, lgamma, erfcx, bessely0, cosh, sin, cos, atan, cospi, cbrt, acosd, bessely1, acoth, erfcinv, erf, dawson, inv, acotd, airyaiprime, erfinv, trigamma, asecd, besselj1, exp, acot, sqrt, sind, sinpi, asech, log2, tan, invdigamma, airybi, exp10, sech, erfi, coth, asin, cotd, cosd, sinh, abs, besselj0, csc, tanh, secd, atand, sec, acscd, cot, exp2, expm1, atanh, slog, ssqrt, scbrt]
 
@@ -18,7 +18,7 @@ for f in monadic_nonlinear
 end
 
 # 2-arg
-for f in [+, rem2pi, -, >, isless, <, isequal, max, min, convert, <=, >=]
+for f in [+, rem2pi, -, >, isless, <, isequal, max, min, convert, <=, >=, complex]
     linearity_map_2[f] = (true, true, true)
 end
 

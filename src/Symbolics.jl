@@ -121,20 +121,19 @@ function warn_load_latexify()
     return nothing
 end
 
-export Num
+export Num, CNum
 import MacroTools: splitdef
 include("wrapper-types.jl")
 
 @recompile_invalidations begin
     include("num.jl")
+    include("complex.jl")
 end
 function (s::SymbolicUtils.Substituter)(x::Num)
-    return Num(s(unwrap(x)))
+    return wrap(s(unwrap(x)))
 end
 
-
 include("rewrite-helpers.jl")
-include("complex.jl")
 
 """
     substitute(expr, s; fold=Val(false))
@@ -296,9 +295,10 @@ for T in [Num, Complex{Num}]
         SymbolicUtils.hasmetadata(x::$T, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
 
         Broadcast.broadcastable(x::$T) = x
-        SymbolicUtils.scalarize(x::$T) = $T(scalarize(unwrap(x)))
     end
 end
+SymbolicUtils.scalarize(x::Num) = Num(scalarize(unwrap(x)))
+SymbolicUtils.scalarize(x::Complex{Num}) = Complex{Num}(scalarize(real(x)), scalarize(imag(x)))
 
 # Symbolic solver
 include("solver/preprocess.jl")
@@ -638,7 +638,6 @@ function __init__()
         end
     end
     SymbolicUtils.hashcons(RootsOf, true)
-    SymbolicUtils.hashcons(IM, true)
     SymbolicUtils.hashcons(COMMON_ONE, true)
     SymbolicUtils.hashcons(COMMON_ZERO, true)
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
@@ -656,7 +655,7 @@ include("distributions.jl")
 
 include("despecialize.jl")
 
-@public Arr, NAMESPACE_SEPARATOR, VariableDefaultValue, VariableSource
+@public Arr, NAMESPACE_SEPARATOR, SymbolicScalar, VariableDefaultValue, VariableSource
 @public _parse_vars, derivative, gradient, jacobian, sparsejacobian, hessian, sparsehessian
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander

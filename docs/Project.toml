@@ -25,3 +25,6 @@ StaticArrays = "1.5"
 SymbolicSMT = "1.2"
 SymbolicUtils = "4.2"
 Symbolics = "7"
+
+[sources]
+SymbolicUtils = {url = "https://github.com/oameye/SymbolicUtils.jl.git", rev = "review/complex-number-minimal"}
