@@ -593,18 +593,6 @@ function _lower_adjoint_product(arg::SymbolicT)
                     _ => nothing
                 end
             end
-            if SymbolicUtils.is_array_shape(shape) && length(shape) == 1 && length(only(shape)) == 1 &&
-                    iscall(args[1]) && operation(args[1]) === SymbolicUtils.array_literal &&
-                    iscall(args[2]) && operation(args[2]) === SymbolicUtils.array_literal
-                sh1 = SymbolicUtils.shape(args[1])
-                sh2 = SymbolicUtils.shape(args[2])
-                if length(sh1) == 2 && length(sh1[1]) == 1 && length(sh2) == 1 &&
-                        length(sh1[2]) == length(sh2[1])
-                    a1 = SymbolicT[a for a in @view arguments(args[1])[2:end]]
-                    a2 = SymbolicT[a for a in @view arguments(args[2])[2:end]]
-                    return LinearAlgebra.dot(a1, a2)
-                end
-            end
             return nothing
         end
         _ => nothing

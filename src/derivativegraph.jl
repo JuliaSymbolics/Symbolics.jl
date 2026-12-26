@@ -37,7 +37,6 @@ struct DGScratch{T <: Integer}
     strip_cache::IdDict{SymbolicT, _GuardStripResult}
     fold_cache::IdDict{SymbolicT, SymbolicT}
     prod_cache::IdDict{Tuple{SymbolicT, SymbolicT}, SymbolicT}
-    safe_cache::IdDict{SymbolicT, Bool}
 end
 
 DGScratch{T}() where {T} = DGScratch{T}(
@@ -45,8 +44,7 @@ DGScratch{T}() where {T} = DGScratch{T}(
     Set{Tuple{Int, Int}}(), Dict{T, T}(), Dict{T, Vector{SymbolicT}}(),
     IdDict{SymbolicT, _GuardStripResult}(),
     IdDict{SymbolicT, SymbolicT}(),
-    IdDict{Tuple{SymbolicT, SymbolicT}, SymbolicT}(),
-    IdDict{SymbolicT, Bool}()
+    IdDict{Tuple{SymbolicT, SymbolicT}, SymbolicT}()
 )
 
 # grow `buf` to at least `n` bits and reset it to all false
@@ -329,11 +327,26 @@ end
 # to ordinary scalar expressions, mirroring `executediff`'s preprocessing in
 # `src/diff.jl`: `norm(v)` -> `sqrt(sum(abs2, v))`, `dot(a, b)` and scalar
 # `ArrayOp`s (mapreduce-style) -> their eager scalarization.
-function _expand_array_term(ex)
+function _expand_array_term(ex, resolved_differentials::Union{Nothing, Dict{SymbolicT, SymbolicT}} = nothing)
     ex isa SymbolicT || return nothing
     lowered = _lower_adjoint_product(ex)
     lowered === nothing || return lowered
     return @match ex begin
+        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 end => begin
+            if SymbolicUtils.is_array_shape(shape) && length(shape) == 1 && length(only(shape)) == 1 &&
+                    iscall(args[1]) && operation(args[1]) === SymbolicUtils.array_literal &&
+                    iscall(args[2]) && operation(args[2]) === SymbolicUtils.array_literal
+                sh1 = SymbolicUtils.shape(args[1])
+                sh2 = SymbolicUtils.shape(args[2])
+                if length(sh1) == 2 && length(sh1[1]) == 1 && length(sh2) == 1 &&
+                        length(sh1[2]) == length(sh2[1])
+                    a1 = SymbolicT[a for a in @view arguments(args[1])[2:end]]
+                    a2 = SymbolicT[a for a in @view arguments(args[2])[2:end]]
+                    return LinearAlgebra.dot(a1, a2)
+                end
+            end
+            return nothing
+        end
         BSImpl.Term(; f, args) && if f === getindex && length(args) >= 2 && iscall(args[1]) end => begin
             arr = args[1]
             arr_op = operation(arr)
@@ -344,6 +357,17 @@ function _expand_array_term(ex)
             elseif arr_op === SymbolicUtils.array_literal && all(_is_scalar_literal, @view args[2:end])
                 slice, _ = indexed_literal_slice(arr, @view args[2:end])
                 slice isa SymbolicT && return slice
+            elseif arr_op isa LazyVectorOperator && all(_is_scalar_literal, @view args[2:end])
+                expansions = resolved_differentials === nothing ? Dict{SymbolicT, SymbolicT}() : resolved_differentials
+                resolved = _resolve_dstar_primals(arr, nothing, expansions, IdDict{SymbolicT, SymbolicT}())
+                if !isequal(resolved, arr)
+                    idxs = map(unwrap_const, @view args[2:end])
+                    val = SymbolicUtils.isconst(resolved) ? unwrap_const(resolved) : resolved
+                    if val isa AbstractArray
+                        return unwrap(val[idxs...])::SymbolicT
+                    end
+                    return unwrap(resolved[idxs...])::SymbolicT
+                end
             end
             return nothing
         end
@@ -410,7 +434,7 @@ function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::I
     # `norm`/`dot`/scalar `ArrayOp` terms expand to ordinary scalar
     # expressions; the expansion's subgraph computes the same value, so the
     # node for `expr` is simply the expansion's root
-    expanded = _expand_array_term(expr)
+    expanded = _expand_array_term(expr, dg.resolved_differentials)
     isleaf = false
     if expanded !== nothing
         post_idx = _populate_dispatch(dg, expanded, root_idx)
@@ -1436,33 +1460,34 @@ function _dstar_has_add_branches(ex::SymbolicT)::Bool
     end
 end
 
-function _is_domain_safe(ex::SymbolicT, safe_cache::IdDict{SymbolicT, Bool})::Bool
-    return get!(safe_cache, ex) do
-        @match ex begin
-            BSImpl.Const(; val) => !(val isa Number) || isfinite(val)
-            BSImpl.Sym(;) => true
-            BSImpl.AddMul(; coeff, dict, variant) => begin
-                (!(coeff isa Number) || isfinite(coeff)) || return false
-                is_add = variant == SymbolicUtils.AddMulVariant.ADD
-                for (k, p) in dict
-                    ok_p = is_add ? (!(p isa Number) || isfinite(p)) : (p isa Integer && p >= 0)
-                    (ok_p && _is_domain_safe(k, safe_cache)) || return false
-                end
-                return true
+function _promote_dstar_select(a::_DStarSelect, b::_DStarSelect)::_DStarSelect
+    a === b && return a
+    (a === ifelse_branching || b === ifelse_branching) && return ifelse_branching
+    (a === ifelse || b === ifelse) && return ifelse
+    return ifelse_eager
+end
+
+function _dstar_active_guard(ex::SymbolicT)::Union{Nothing, Tuple{_DStarSelect, SymbolicT}}
+    return @match ex begin
+        BSImpl.AddMul(; coeff, dict, variant) && if variant == SymbolicUtils.AddMulVariant.ADD && _iszero(coeff) && !isempty(dict) end => begin
+            sel = nothing
+            conds = SymbolicT[]
+            for k in keys(dict)
+                parts = _dstar_branch_parts(k)
+                parts === nothing && return nothing
+                op, cond, branch = parts
+                # Require `branch` to reach unconditionally so `cond`/`!cond` is an
+                # exact active condition and never over-approximates nested domain guards.
+                _dstar_reaches_unconditionally(branch) || return nothing
+                sel = sel === nothing ? op.select : _promote_dstar_select(sel, op.select)
+                arm_cond = op.is_then ? cond : !cond
+                any(c -> isequal(c, arm_cond), conds) || push!(conds, arm_cond)
             end
-            BSImpl.Term(; f, args) => begin
-                if f === (^) && length(args) == 2
-                    exp = unwrap_const(args[2])
-                    return exp isa Integer && exp >= 0 && _is_domain_safe(args[1], safe_cache)
-                end
-                ok_f = f === ifelse || f === ifelse_eager || f === ifelse_branching ||
-                    f === (<) || f === (<=) || f === (>) || f === (>=) ||
-                    f === (==) || f === (!=) || f === (+) || f === (-) || f === (*) ||
-                    f isa _DStarBranch
-                return ok_f && all(a -> _is_domain_safe(a, safe_cache), args)
-            end
-            _ => false
+            sel === nothing && return nothing
+            active_cond = length(conds) == 1 ? only(conds) : foldl(|, conds)
+            return (sel, active_cond::SymbolicT)
         end
+        _ => nothing
     end
 end
 
@@ -1541,24 +1566,33 @@ function _dstar_path_product_uncached(outer::SymbolicT, inner::SymbolicT, scratc
             return _dstar_branch(op, condition, _dstar_path_product(branch, inner, scratch; fold_safe = true))
         end
         if _dstar_has_add_branches(outer)
-            inner_safe = _is_domain_safe(inner, scratch.safe_cache)
-            if inner_safe || _dstar_reaches_unconditionally(outer)
+            if _dstar_reaches_unconditionally(outer)
                 outer_f = _fold_ifelse_guards(outer, scratch.fold_cache, scratch.strip_cache)
-                inner_f = inner_safe ? _fold_ifelse_guards(inner, scratch.fold_cache, scratch.strip_cache) : inner
-                return outer_f * inner_f
+                return _dstar_path_product(outer_f, inner, scratch; fold_safe = true)
             end
-        end
-        inner_parts = _dstar_branch_parts(inner)
-        if inner_parts !== nothing
-            op, condition, branch = inner_parts
-            return _dstar_branch(op, condition, _dstar_path_product(outer, branch, scratch; fold_safe = true))
-        end
-        if _dstar_has_add_branches(inner)
-            outer_safe = _is_domain_safe(outer, scratch.safe_cache)
-            if outer_safe || _dstar_reaches_unconditionally(inner)
-                inner_f = _fold_ifelse_guards(inner, scratch.fold_cache, scratch.strip_cache)
-                outer_f = outer_safe ? _fold_ifelse_guards(outer, scratch.fold_cache, scratch.strip_cache) : outer
-                return outer_f * inner_f
+            ag = _dstar_active_guard(outer)
+            if ag !== nothing
+                sel, active_cond = ag
+                outer_f = _fold_ifelse_guards(outer, scratch.fold_cache, scratch.strip_cache)
+                return _dstar_branch(_DStarBranch(sel, true), active_cond, _dstar_path_product(outer_f, inner, scratch; fold_safe = true))
+            end
+        else
+            inner_parts = _dstar_branch_parts(inner)
+            if inner_parts !== nothing
+                op, condition, branch = inner_parts
+                return _dstar_branch(op, condition, _dstar_path_product(outer, branch, scratch; fold_safe = true))
+            end
+            if _dstar_has_add_branches(inner)
+                if _dstar_reaches_unconditionally(inner)
+                    inner_f = _fold_ifelse_guards(inner, scratch.fold_cache, scratch.strip_cache)
+                    return outer * inner_f
+                end
+                ag = _dstar_active_guard(inner)
+                if ag !== nothing
+                    sel, active_cond = ag
+                    inner_f = _fold_ifelse_guards(inner, scratch.fold_cache, scratch.strip_cache)
+                    return _dstar_branch(_DStarBranch(sel, true), active_cond, outer * inner_f)
+                end
             end
         end
     end
@@ -1682,26 +1716,57 @@ function _fold_ifelse_guards_uncached(
             changed || return ex
             if variant == SymbolicUtils.AddMulVariant.ADD
                 # f(c,A,0)+f(c,0,B) selects exactly one of A,B — merge into
-                # f(c,A,B) to match the `ifelse(c, Da, Db)` form
-                for (k, v) in collect(newdict)
-                    haskey(newdict, k) || continue
-                    iscall(k) || continue
+                # f(c,A,B) to match the `ifelse(c, Da, Db)` form in one pass.
+                unpaired = Dict{Tuple{_DStarSelect, SymbolicT, Bool}, SymbolicT}()
+                extra::Union{Nothing, Dict{Tuple{_DStarSelect, SymbolicT, Bool}, Vector{SymbolicT}}} = nothing
+                pairs::Union{Nothing, Vector{Tuple{SymbolicT, SymbolicT, SymbolicT}}} = nothing
+                for (k, v) in newdict
+                    (iszero(v) || !iscall(k)) && continue
                     f = operation(k)
                     (f === ifelse || f === ifelse_eager || f === ifelse_branching) || continue
                     fsel = f::_DStarSelect
                     args = SymbolicUtils.arguments(k)
-                    _iszero(args[2]) || continue
-                    for (k2, v2) in collect(newdict)
-                        (k2 === k || !haskey(newdict, k2) || !iscall(k2)) && continue
-                        operation(k2) === fsel || continue
-                        args2 = SymbolicUtils.arguments(k2)
-                        (isequal(args2[1], args[1]) && _iszero(args2[3])) || continue
-                        # v*f(c,0,B)+v2*f(c,A,0) = f(c,v2*A,v*B)
-                        merged = _dstar_select(fsel, args[1], v2 * args2[2], v * args[3])
-                        delete!(newdict, k)
+                    z2 = _iszero(args[2])
+                    z3 = _iszero(args[3])
+                    z2 == z3 && continue
+                    is_then = z3
+                    cond = args[1]
+                    opp_key = (fsel, cond, !is_then)
+                    other_k = get(unpaired, opp_key, nothing)
+                    if other_k !== nothing
+                        if extra !== nothing
+                            bucket = get(extra, opp_key, nothing)
+                            if bucket !== nothing && !isempty(bucket)
+                                unpaired[opp_key] = pop!(bucket)
+                            else
+                                delete!(unpaired, opp_key)
+                            end
+                        else
+                            delete!(unpaired, opp_key)
+                        end
+                        other_v = newdict[other_k]
+                        other_args = SymbolicUtils.arguments(other_k)
+                        # v*f(c,A,0)+v2*f(c,0,B) = f(c,v*A,v2*B)
+                        merged = is_then ?
+                            _dstar_select(fsel, cond, v * args[2], other_v * other_args[3]) :
+                            _dstar_select(fsel, cond, other_v * other_args[2], v * args[3])
+                        pairs === nothing && (pairs = Tuple{SymbolicT, SymbolicT, SymbolicT}[])
+                        push!(pairs, (k, other_k, merged))
+                    else
+                        self_key = (fsel, cond, is_then)
+                        if !haskey(unpaired, self_key)
+                            unpaired[self_key] = k
+                        else
+                            extra === nothing && (extra = Dict{Tuple{_DStarSelect, SymbolicT, Bool}, Vector{SymbolicT}}())
+                            push!(get!(Vector{SymbolicT}, extra, self_key), k)
+                        end
+                    end
+                end
+                if pairs !== nothing
+                    for (k1, k2, merged) in pairs
+                        delete!(newdict, k1)
                         delete!(newdict, k2)
-                        newdict[merged] = get(newdict, merged, 0) + 1
-                        break
+                        newdict[merged] = haskey(newdict, merged) ? newdict[merged] + 1 : 1
                     end
                 end
                 isempty(newdict) && return SConst(coeff)
@@ -1719,30 +1784,11 @@ function _fold_ifelse_guards_uncached(
     end
 end
 
-function _expand_dstar_child(op::Differential, child, expansions)
-    child isa SymbolicT && !SymbolicUtils.isconst(child) || return COMMON_ZERO
-    return _expand_dstar_differential(op(child), expansions)
-end
-
 function _expand_dstar_differential(expr, expansions)
     return get!(expansions, expr) do
         op = operation(expr)
         inner = only(arguments(expr))
         isequal(inner, op.x) && return executediff(op, inner)
-        if isinteger(op.order) && floor(Int, op.order) > 1
-            order = floor(Int, op.order)
-            step = Differential(op.x)
-            cur = inner
-            for k in 1:order
-                if SymbolicUtils.isconst(cur)
-                    return COMMON_ZERO
-                elseif iscall(cur) && operation(cur) isa Differential && isequal(operation(cur).x, op.x)
-                    return Differential(op.x, operation(cur).order + (order - k + 1))(only(arguments(cur)))
-                end
-                cur = _expand_dstar_differential(step(cur), expansions)
-            end
-            return cur
-        end
         resolved_inner = if hasderiv(inner)
             _resolve_dstar_primals(inner, op.x, expansions, IdDict{SymbolicT, SymbolicT}())
         else
@@ -1759,47 +1805,7 @@ function _expand_dstar_differential(expr, expansions)
                 return fallback
             end
         end
-        inner = resolved_inner
-        if isinteger(op.order) && floor(Int, op.order) == 1
-            @match inner begin
-                BSImpl.AddMul(; variant) => begin
-                    if variant == SymbolicUtils.AddMulVariant.ADD
-                        summed_args = SymbolicUtils.ArgsT{VartypeT}()
-                        for iarg in arguments(inner)
-                            t2 = _expand_dstar_child(op, iarg, expansions)
-                            _iszero_derivative(t2) && continue
-                            push!(summed_args, t2)
-                        end
-                        return SymbolicUtils.add_worker(VartypeT, summed_args)
-                    else
-                        inner_args = copy(parent(arguments(inner)))
-                        summed_args = SymbolicUtils.ArgsT{VartypeT}()
-                        for (i, iarg) in enumerate(inner_args)
-                            t2 = _expand_dstar_child(op, iarg, expansions)
-                            _iszero_derivative(t2) && continue
-                            inner_args[i] = t2
-                            push!(summed_args, SymbolicUtils.mul_worker(VartypeT, inner_args))
-                            inner_args[i] = iarg
-                        end
-                        return SymbolicUtils.add_worker(VartypeT, summed_args)
-                    end
-                end
-                BSImpl.Div(; num, den) => begin
-                    dnum = _expand_dstar_child(op, num, expansions)
-                    dden = _expand_dstar_child(op, den, expansions)
-                    _iszero_derivative(dnum) && _iszero_derivative(dden) && return COMMON_ZERO
-                    _iszero_derivative(dden) && return dnum / den
-                    return dnum / den - num * dden / den^2
-                end
-                _ => nothing
-            end
-        end
-        try
-            return executediff(op, inner; throw_no_derivative = true)
-        catch err
-            err isa DerivativeNotDefinedError || rethrow()
-            return fallback
-        end
+        return executediff(op, resolved_inner)
     end
 end
 

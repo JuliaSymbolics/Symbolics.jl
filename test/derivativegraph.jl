@@ -477,6 +477,61 @@ domainlog(t) = t > 0 ? log(t) : throw(DomainError(t))
         @test f(guarded_sum, diff).((-1.0, 0.5, 2.0)) == (0, 1, 0)
         @test f(guarded_shared, diff).((-1.0, 0.5, 2.0)) == (0, 0, 1)
     end
+
+    # Inactive-branch overflow: shared high-degree powers must stay under the
+    # union of active branch conditions so inactive finite inputs return zero.
+    r_f32 = b(x < 1, 2x^21, 0) + b(x < 2, 3x^21, 0)
+    r_f16 = b(x < 1, 2x^6, 0) + b(x < 2, 3x^6, 0)
+    r_f64 = b(x < 1, 2x^400, 0) + b(x < 2, 3x^400, 0)
+    r_else = b(x > 1, 0, 2x^21) + b(x > 2, 0, 3x^21)
+    r_mixed = b(x < 1, 2x^21, 0) + b(x > 2, 0, 3x^21)
+    u_dom = b(domainlog(x) > 0, x, 0)
+    r_dom = b(x > 0, 2u_dom, 0) + b(x > 1, 3u_dom, 0)
+    for simp in (false, true)
+        for s in (
+                dstar_derivative(r_f32, x; simplify = simp),
+                only(dstar_jacobian([r_f32], [x]; simplify = simp)),
+            )
+            fn = build_function(s, x; expression = Val{false})
+            @test iszero(fn(100.0f0))
+            @test fn(0.5) == 105 * 0.5^20
+            @test fn(1.5) == 63 * 1.5^20
+        end
+        for s in (
+                dstar_derivative(r_f16, x; simplify = simp),
+                only(dstar_jacobian([r_f16], [x]; simplify = simp)),
+            )
+            fn = build_function(s, x; expression = Val{false})
+            @test iszero(fn(Float16(10)))
+            @test fn(0.5) == 30 * 0.5^5
+        end
+        for s in (
+                dstar_derivative(r_f64, x; simplify = simp),
+                only(dstar_jacobian([r_f64], [x]; simplify = simp)),
+            )
+            fn = build_function(s, x; expression = Val{false})
+            @test iszero(fn(10.0))
+            @test fn(0.5) == 2000 * 0.5^399
+        end
+        for r_other in (r_else, r_mixed)
+            for s in (
+                    dstar_derivative(r_other, x; simplify = simp),
+                    only(dstar_jacobian([r_other], [x]; simplify = simp)),
+                )
+                fn = build_function(s, x; expression = Val{false})
+                @test iszero(fn(100.0f0))
+            end
+        end
+        for s in (
+                dstar_derivative(r_dom, x; simplify = simp),
+                only(dstar_jacobian([r_dom], [x]; simplify = simp)),
+            )
+            fn = build_function(s, x; expression = Val{false})
+            @test fn(-1.0) == 0.0
+            @test fn(0.5) == 0.0
+            @test fn(2.0) == 5.0
+        end
+    end
 end
 
 @testset "shared conditional continuations" begin
@@ -543,7 +598,7 @@ end
         u = probe_b(n)
         s = dstar_derivative(u, x)
         code = build_function(s, z, w; expression = Val{true})
-        @test count_conditionals(code) <= 2n
+        @test count_conditionals(code) <= 3n
         slope = build_function(s, z, w; expression = Val{false})
         @test slope(n + 1.0, n + 1.0) == 5^n
         @test slope(n + 1.0, 0.0) == 2^n
@@ -556,6 +611,30 @@ end
     ab8 = @allocated dstar_derivative(ub8, x)
     ab16 = @allocated dstar_derivative(ub16, x)
     @test ab16 < 4 * max(ab8, 1)
+
+    # Single-pass complementary guard pairing: preserve coefficients/collisions
+    # and keep allocation growth subquadratic on wide unmatched sums.
+    @variables c1::Bool c2::Bool a1 a2 a3
+    mixed_sum = unwrap(2b(c1, a1, 0) + 3b(c1, 0, a2) + 4b(c2, 0, a3) + b(c1, 2a1, 3a2))
+    folded_mixed = Symbolics._fold_ifelse_guards(mixed_sum)
+    fm = build_function(Num(folded_mixed), c1, c2, a1, a2, a3; expression = Val{false})
+    for cv1 in (false, true), cv2 in (false, true)
+        expected = (cv1 ? 2 * 1.0 + 2.0 : 3 * 2.0 + 6.0) + (cv2 ? 0.0 : 4 * 5.0)
+        @test fm(cv1, cv2, 1.0, 2.0, 5.0) == expected
+    end
+    make_else_sum(n) = unwrap(sum(i -> b(z > i, 0, 1) * (x + i), 1:n))
+    es256, es512 = make_else_sum(256), make_else_sum(512)
+    fes256 = Symbolics._fold_ifelse_guards(es256)
+    fes512 = Symbolics._fold_ifelse_guards(es512)
+    al256 = @allocated Symbolics._fold_ifelse_guards(es256)
+    al512 = @allocated Symbolics._fold_ifelse_guards(es512)
+    @test al512 < 3 * max(al256, 1)
+    ff256 = build_function(Num(fes256), x, z; expression = Val{false})
+    @test ff256(0.0, 0.0) == 256 * 257 ÷ 2
+    @test ff256(0.0, 300.0) == 0.0
+    ff512 = build_function(Num(fes512), x, z; expression = Val{false})
+    @test ff512(0.0, 0.0) == 512 * 513 ÷ 2
+    @test ff512(0.0, 600.0) == 0.0
 end
 
 # Array symbolics
@@ -770,6 +849,28 @@ reg_cubic(t) = t^3
         end
     end
 
+    # Supplied opaque differential nested beneath known outer operations
+    p_cub = D(cubic(x))
+    for (e_cub, expected_val, expected_guard) in (
+            (D(x + cubic(x)^2), 193.0, 1.0),
+            (D(sin(cubic(x))), cos(8.0) * 12.0, 2.0),
+            (D(sqrt(cubic(x))), 12.0 / (2 * sqrt(8.0)), 1.0),
+        )
+        for simp in (false, true)
+            for (root, expected) in ((y * e_cub, expected_val), (Symbolics.ifelse_branching(e_cub > 1, y, 2y), expected_guard))
+                for sensitivity in (
+                        dstar_derivative(root, y; simplify = simp),
+                        only(dstar_jacobian([root], [y]; simplify = simp)),
+                        dstar_jacobian([root, e_cub], [y]; simplify = simp)[1, 1],
+                        dstar_jacobian([e_cub, root], [y]; simplify = simp)[2, 1],
+                    )
+                    fn = build_function(sensitivity, x, p_cub; expression = Val{false})
+                    @test fn(2.0, 12.0) ≈ expected
+                end
+            end
+        end
+    end
+
     # Control: registered derivative for composed call
     pr = D(reg_cubic(2x))
     er = D(x + reg_cubic(2x)) - pr
@@ -807,6 +908,16 @@ end
         @test isequal(dstar_derivative(z * a, a), z)
         @test isequal(dstar_derivative(a, a), Num(1))
     end
+
+    @variables y
+    g_vec = Grad([x, y])(x^3 + y^2)
+    @test isequal(dstar_derivative(g_vec[1], x), 6x)
+    @test iszero(dstar_derivative(g_vec[2], x))
+    @test isequal(dstar_jacobian([g_vec[1], g_vec[2]], [x, y]), Num[6x 0; 0 2])
+
+    c_vec = Curl([x, y, z])([y^2 * z, x * z^2, x^2 * y])
+    @test isequal(dstar_derivative(c_vec[1], x), 2x - 2z)
+    @test isequal(only(dstar_jacobian([c_vec[1]], [x])), 2x - 2z)
 end
 
 @testset "Differentials of compound coordinates" begin
