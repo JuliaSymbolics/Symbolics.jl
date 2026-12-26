@@ -2,7 +2,8 @@ using Symbolics
 using SymbolicUtils
 using Test
 using LinearAlgebra
-using Symbolics: value, unwrap, dstar_derivative, dstar_jacobian, jacobian
+using SparseArrays
+using Symbolics: value, unwrap, dstar_derivative, dstar_jacobian, dstar_sparsejacobian, jacobian
 
 # Standard derivative
 @variables x
@@ -1292,11 +1293,28 @@ end
 
 @testset "mask subset" begin
     for n in (0, 1, 64, 65)
-        a = BitVector(isodd.(1:n))
-        for b in (trues(n), falses(n), copy(a), .!a, BitVector((1:n) .!= n))
-            @test Symbolics._mask_subset(a, b) == all(b[a])
+        odds = Int32[i for i in 1:n if isodd(i)]
+        evens = Int32[i for i in 1:n if iseven(i)]
+        a = Symbolics._ReachMask(odds)
+        all_m = Symbolics._ReachMask(Int32[i for i in 1:n])
+        empty_m = Symbolics._ReachMask()
+        drop_last = Symbolics._ReachMask(Int32[i for i in 1:(n - 1)])
+        for b in (all_m, empty_m, copy(a), Symbolics._ReachMask(evens), drop_last)
+            @test Symbolics._mask_subset(a, b) == issubset(odds, b.idxs)
+            @test Symbolics._masks_overlap(a, b) == !isempty(intersect(odds, b.idxs))
+            @test Symbolics._mask_diff(a, b).idxs == sort!(setdiff(odds, b.idxs))
+            dst = copy(a)
+            changed = Symbolics._mask_intersect!(dst, b)
+            @test dst.idxs == sort!(intersect(odds, b.idxs))
+            @test changed == (dst.idxs != odds)
         end
     end
+    m = Symbolics._ReachMask()
+    @test Symbolics._mask_push!(m, 5)
+    @test !Symbolics._mask_push!(m, 5)
+    @test Symbolics._mask_push!(m, 2)
+    @test Symbolics._mask_push!(m, 9)
+    @test m.idxs == Int32[2, 5, 9]
 end
 
 @testset "equal variables with distinct metadata" begin
@@ -1391,13 +1409,12 @@ end
         end
     end
 
-    # 65-bit masks: overlap/disjoint checks without per-outer-bit `findall` allocation
-    dm = trues(65)
-    nm = trues(65)
-    sub = Symbolics.FactorableSubgraph{Int32, Symbolics.DominatorSubgraph}(Int32(2), Int32(1), trues(65), trues(65), dm, dg)
-    e1 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), BitVector(isodd.(1:65)), BitVector(1:65 .== 1))
-    e2 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), BitVector(iseven.(1:65)), BitVector(1:65 .== 2))
-    e3 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), BitVector(isodd.(1:65)), BitVector(1:65 .== 1))
+    # 65-element sparse masks: overlap/disjoint checks without allocating
+    all65 = Symbolics._ReachMask(Int32.(1:65))
+    sub = Symbolics.FactorableSubgraph{Int32, Symbolics.DominatorSubgraph}(Int32(2), Int32(1), all65, all65, all65, dg)
+    e1 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), Symbolics._ReachMask(Int32.(1:2:65)), Symbolics._ReachMask(1))
+    e2 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), Symbolics._ReachMask(Int32.(2:2:65)), Symbolics._ReachMask(2))
+    e3 = Symbolics.Edge{Int32}(Symbolics.COMMON_ONE, Int32(2), Int32(1), Symbolics._ReachMask(Int32.(1:2:65)), Symbolics._ReachMask(1))
     @test !Symbolics.has_shared_path(sub, [e1, e2])
     @test Symbolics.has_shared_path(sub, [e1, e3])
     alloc_disjoint = @allocated Symbolics.has_shared_path(sub, [e1, e2])
@@ -1407,4 +1424,132 @@ end
     push!(sub.edges, e2, e1, e3)
     @test collect(sub.edges) == [e2, e1, e3]
     @test sub.edges isa Symbolics.DataStructures.OrderedSet
+end
+
+@testset "dstar_sparsejacobian" begin
+    @variables x y z w t u[1:3]
+
+    # Basic sparse parity, duplicate roots/vars, constant roots, unused vars
+    roots = [x^2, y, x^2, Num(1), Num(0)]
+    vars = [x, y, x, z]
+    Js = dstar_sparsejacobian(roots, vars)
+    Jd = dstar_jacobian(roots, vars)
+    @test Js isa SparseMatrixCSC{Num, Int}
+    @test size(Js) == (5, 4)
+    @test nnz(Js) == 5
+    @test isequal(Matrix(Js), Jd)
+
+    vars_uniq = [x, y, z]
+    Js_u = dstar_sparsejacobian(roots, vars_uniq)
+    Jref_u = Symbolics.sparsejacobian(roots, vars_uniq)
+    @test nnz(Js_u) == nnz(Jref_u) == 3
+    @test isequal(Matrix(Js_u), Matrix(Jref_u))
+
+    # Raw SymbolicT inputs and empty inputs
+    Js_raw = dstar_sparsejacobian(unwrap.(roots), unwrap.(vars))
+    @test Js_raw isa SparseMatrixCSC{Symbolics.SymbolicT, Int}
+    @test isequal(Matrix(Js_raw), unwrap.(Jd))
+    @test size(dstar_sparsejacobian(Num[], [x])) == (0, 1)
+    @test nnz(dstar_sparsejacobian(Num[], [x])) == 0
+    @test size(dstar_sparsejacobian([x], Num[])) == (1, 0)
+    @test nnz(dstar_sparsejacobian([x], Num[])) == 0
+
+    # Arr input and numeric literals in vector
+    Ja = dstar_sparsejacobian([u[1] * u[2], u[3]^2], u)
+    @test nnz(Ja) == 3
+    @test isequal(Matrix(Ja), dstar_jacobian([u[1] * u[2], u[3]^2], u))
+    Jlit = dstar_sparsejacobian(Any[1, x, 0], unwrap.([x, y]))
+    @test nnz(Jlit) == 1 && isequal(Jlit[2, 1], unwrap(Num(1)))
+
+    # Exact-zero dropping (both before and after simplify)
+    h = y * (sin(x)^2 + cos(x)^2 - 1) + x
+    Jh_unsimp = dstar_sparsejacobian([h], [x, y]; simplify = false)
+    Jh_simp = dstar_sparsejacobian([h], [x, y]; simplify = true)
+    @test nnz(Jh_unsimp) == 2
+    @test nnz(Jh_simp) == 1
+    @test isequal(Matrix(Jh_simp), Num[1 0])
+    @test nnz(dstar_sparsejacobian([sin(x)^2 + cos(x)^2], [x]; simplify = true)) == 0
+
+    # Conditionals, opaque differentials, and lazy vector operators
+    for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
+        rc = [op(z > 0, x^2, y^3), w]
+        Jcs = dstar_sparsejacobian(rc, [x, y, w])
+        @test nnz(Jcs) == 3
+        @test isequal(Matrix(Jcs), dstar_jacobian(rc, [x, y, w]))
+    end
+    g_vec = Grad([x, y])(x^3 + y^2)
+    Jgrad = dstar_sparsejacobian([g_vec[1], g_vec[2]], [x, y])
+    @test nnz(Jgrad) == 2
+    @test isequal(Matrix(Jgrad), Num[6x 0; 0 2])
+    @variables f(..)
+    Jop = dstar_sparsejacobian([Differential(x)(f(x)) * y, x], [x, y])
+    @test nnz(Jop) == 3
+    @test isequal(Matrix(Jop), dstar_jacobian([Differential(x)(f(x)) * y, x], [x, y]))
+
+    # 2D Brusselator PDE parity + compiled sparse codegen parity + subquadratic scaling
+    function make_brusselator(N)
+        @variables bu[1:N, 1:N] bv[1:N, 1:N]
+        uc, vc = collect(bu), collect(bv)
+        vs = vcat(vec(uc), vec(vc))
+        alpha = 0.02 * N^2
+        du = Vector{Num}(undef, N * N)
+        dv = Vector{Num}(undef, N * N)
+        for j in 1:N, i in 1:N
+            k = i + (j - 1) * N
+            lu = uc[mod1(i + 1, N), j] + uc[mod1(i - 1, N), j] + uc[i, mod1(j + 1, N)] + uc[i, mod1(j - 1, N)] - 4uc[i, j]
+            lv = vc[mod1(i + 1, N), j] + vc[mod1(i - 1, N), j] + vc[i, mod1(j + 1, N)] + vc[i, mod1(j - 1, N)] - 4vc[i, j]
+            u2v = uc[i, j]^2 * vc[i, j]
+            du[k] = 3.4 + u2v - 2.0 * uc[i, j] + alpha * lu
+            dv[k] = uc[i, j] - u2v + alpha * lv
+        end
+        return vcat(du, dv), vs
+    end
+    eqs6, vars6 = make_brusselator(6)
+    Jb_ds = dstar_sparsejacobian(eqs6, vars6)
+    Jb_sp = Symbolics.sparsejacobian(eqs6, vars6)
+    @test nnz(Jb_ds) == 432
+    @test nnz(Jb_ds) == nnz(Jb_sp)
+    r_ds, c_ds, v_ds = findnz(Jb_ds)
+    r_sp, c_sp, v_sp = findnz(Jb_sp)
+    @test r_ds == r_sp && c_ds == c_sp
+    u0 = range(0.3, 1.7; length = length(vars6)) |> collect
+    for cse in (false, true)
+        fds! = build_function(v_ds, vars6; expression = Val{false}, cse)[2]
+        fsp! = build_function(v_sp, vars6; expression = Val{false}, cse)[2]
+        ods, osp = zeros(length(v_ds)), zeros(length(v_sp))
+        fds!(ods, u0)
+        fsp!(osp, u0)
+        @test ods ≈ osp
+    end
+
+    # 1D shared-flux FV PDE parity
+    @variables fu[1:32]
+    fvs = collect(fu)
+    fflux(uL, uR) = exp(0.5 * (uL + uR)) * (uR - uL) + 0.25 * (uL^2 + uR^2)
+    F = [fflux(fvs[i], fvs[mod1(i + 1, 32)]) for i in 1:32]
+    feqs = [-32.0 * (F[i] - F[mod1(i - 1, 32)]) for i in 1:32]
+    Jf_ds = dstar_sparsejacobian(feqs, fvs)
+    Jf_sp = Symbolics.sparsejacobian(feqs, fvs)
+    @test nnz(Jf_ds) == 96
+    rf_ds, cf_ds, vf_ds = findnz(Jf_ds)
+    rf_sp, cf_sp, vf_sp = findnz(Jf_sp)
+    @test rf_ds == rf_sp && cf_ds == cf_sp
+    fu0 = range(0.1, 0.9; length = 32) |> collect
+    for cse in (false, true)
+        fds! = build_function(vf_ds, fvs; expression = Val{false}, cse)[2]
+        fsp! = build_function(vf_sp, fvs; expression = Val{false}, cse)[2]
+        ods, osp = zeros(length(vf_ds)), zeros(length(vf_sp))
+        fds!(ods, fu0)
+        fsp!(osp, fu0)
+        @test ods ≈ osp
+    end
+
+    # Subquadratic allocation scaling on 2D Brusselator: 4x vars (N=8 -> N=16) must stay < 8x allocs
+    eqs8, vars8 = make_brusselator(8)
+    eqs16, vars16 = make_brusselator(16)
+    dstar_sparsejacobian(eqs8, vars8)
+    dstar_sparsejacobian(eqs16, vars16)
+    al8 = @allocated dstar_sparsejacobian(eqs8, vars8)
+    al16 = @allocated dstar_sparsejacobian(eqs16, vars16)
+    @test al16 < 8 * max(al8, 1)
 end
