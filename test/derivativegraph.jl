@@ -615,14 +615,18 @@ end
     # Single-pass complementary guard pairing: preserve coefficients/collisions
     # and keep allocation growth subquadratic on wide unmatched sums.
     @variables c1::Bool c2::Bool a1 a2 a3
-    mixed_sum = unwrap(2b(c1, a1, 0) + 3b(c1, 0, a2) + 4b(c2, 0, a3) + b(c1, 2a1, 3a2))
+    mixed_sum = unwrap(2a1 * b(c1, 1, 0) + 3a2 * b(c1, 0, 1) + 4a3 * b(c2, 0, 1) + b(c1, 2a1, 3a2))
     folded_mixed = Symbolics._fold_ifelse_guards(mixed_sum)
+    @test isequal(folded_mixed, unwrap(2b(c1, 2a1, 3a2) + 4b(c2, 0, a3)))
     fm = build_function(Num(folded_mixed), c1, c2, a1, a2, a3; expression = Val{false})
     for cv1 in (false, true), cv2 in (false, true)
         expected = (cv1 ? 2 * 1.0 + 2.0 : 3 * 2.0 + 6.0) + (cv2 ? 0.0 : 4 * 5.0)
         @test fm(cv1, cv2, 1.0, 2.0, 5.0) == expected
     end
-    make_else_sum(n) = unwrap(sum(i -> b(z > i, 0, 1) * (x + i), 1:n))
+    make_else_sum(n) = SymbolicUtils.add_worker(
+        Symbolics.VartypeT,
+        Symbolics.SymbolicT[unwrap(b(z > i, 0, 1) * (x + i)) for i in 1:n]
+    )
     es256, es512 = make_else_sum(256), make_else_sum(512)
     fes256 = Symbolics._fold_ifelse_guards(es256)
     fes512 = Symbolics._fold_ifelse_guards(es512)
@@ -635,6 +639,58 @@ end
     ff512 = build_function(Num(fes512), x, z; expression = Val{false})
     @test ff512(0.0, 0.0) == 512 * 513 ÷ 2
     @test ff512(0.0, 600.0) == 0.0
+
+    # Nested lazy guards must compose exact activation predicates and emit linear conditionals
+    nested_b(n) = foldl(1:n; init = x) do a, i
+        b(z > i, b(w > i, 2a, 0), 0) + b(z < -i, b(w < -i, 3a, 0), 0)
+    end
+    for n in (4, 8, 12)
+        r_nest = nested_b(n)
+        for s in (dstar_derivative(r_nest, x), only(dstar_jacobian([r_nest], [x])))
+            for cse in (false, true)
+                code = build_function(s, z, w; expression = Val{true}, cse)
+                @test count_conditionals(code) <= 8n
+                slope = build_function(s, z, w; expression = Val{false}, cse)
+                @test slope(n + 1.0, n + 1.0) == 2^n
+                @test slope(-(n + 1.0), -(n + 1.0)) == 3^n
+                @test slope(0.0, 0.0) == 0
+                @test slope(n + 1.0, 0.0) == 0
+            end
+        end
+    end
+
+    # Active-guard deduplication and type inference for _dstar_branch_parts
+    op_then = Symbolics._DStarBranch(b, true)
+    br1 = Symbolics._dstar_branch(op_then, unwrap(z > 1), unwrap(x))
+    @test Base.return_types(Symbolics._dstar_branch_parts, (Symbolics.SymbolicT,)) == [Symbolics._DStarBranchParts]
+    @test Symbolics._dstar_branch_parts(br1) !== nothing
+    br_scaled = unwrap(2 * Num(br1))
+    @test Symbolics._dstar_branch_parts(br_scaled) !== nothing
+    ag_rep = Symbolics._dstar_active_guard(
+        SymbolicUtils.add_worker(
+            Symbolics.VartypeT,
+            Symbolics.SymbolicT[
+                Symbolics._dstar_branch(op_then, unwrap(z > (i ÷ 2)), unwrap(x + i * w)) for i in 1:8
+            ]
+        )
+    )
+    @test ag_rep !== nothing
+    f_ag = build_function(Num(ag_rep[2]), z; expression = Val{false})
+    @test f_ag(-1.0) == false
+    @test f_ag(1.5) == true
+    @test f_ag(10.0) == true
+    make_active_sum(n) = SymbolicUtils.add_worker(
+        Symbolics.VartypeT,
+        Symbolics.SymbolicT[
+            Symbolics._dstar_branch(op_then, unwrap(z > i), unwrap(x + i * w)) for i in 1:n
+        ]
+    )
+    as256, as512 = make_active_sum(256), make_active_sum(512)
+    Symbolics._dstar_active_guard(as256)
+    Symbolics._dstar_active_guard(as512)
+    aag256 = @allocated Symbolics._dstar_active_guard(as256)
+    aag512 = @allocated Symbolics._dstar_active_guard(as512)
+    @test aag512 < 3 * max(aag256, 1)
 end
 
 # Array symbolics
@@ -878,6 +934,46 @@ reg_cubic(t) = t^3
     @test build_function(dstar_derivative(Symbolics.ifelse_branching(er > 2, y, 2y), y), x; expression = Val{false})(-1.0) == 2
 end
 
+const _DAG_RULE_CALLS = Ref(0)
+dag_sq(t) = t^2
+@register_symbolic dag_sq(t)
+@register_derivative dag_sq(t) 1 (_DAG_RULE_CALLS[] += 1; 2t)
+
+@testset "shared differential DAG expansion" begin
+    @variables x y
+    p_dag(d, init) = foldl((a, _) -> 1 / (1 + a) + 1 / (2 + a), 1:d; init = init)
+    for d in (2, 4, 6)
+        r = y * Differential(x)(p_dag(d, x))
+        xv = 0.5
+        u = xv
+        du = 1.0
+        for _ in 1:d
+            du = -du * ((1 + u)^(-2) + (2 + u)^(-2))
+            u = 1 / (1 + u) + 1 / (2 + u)
+        end
+        for s in (dstar_derivative(r, y), only(dstar_jacobian([r], [y])))
+            fn = build_function(s, x; expression = Val{false})
+            @test fn(xv) ≈ du
+        end
+    end
+    r7 = y * Differential(x)(p_dag(7, x))
+    r14 = y * Differential(x)(p_dag(14, x))
+    dstar_derivative(r7, y)
+    dstar_derivative(r14, y)
+    @test (@allocated dstar_derivative(r14, y)) < 4 * max((@allocated dstar_derivative(r7, y)), 1)
+    dstar_jacobian([r7], [y])
+    dstar_jacobian([r14], [y])
+    @test (@allocated dstar_jacobian([r14], [y])) < 4 * max((@allocated dstar_jacobian([r7], [y])), 1)
+
+    r_cnt = y * Differential(x)(p_dag(14, dag_sq(x)))
+    _DAG_RULE_CALLS[] = 0
+    dstar_derivative(r_cnt, y)
+    @test _DAG_RULE_CALLS[] == 1
+    _DAG_RULE_CALLS[] = 0
+    dstar_jacobian([r_cnt], [y])
+    @test _DAG_RULE_CALLS[] == 1
+end
+
 @testset "nested lazy vector operators" begin
     @variables x z
     for a in (Laplacian([x])(x^3), Divergence([x])([3x^2]), Laplacian{true}([x])(x^3), 6x)
@@ -918,6 +1014,18 @@ end
     c_vec = Curl([x, y, z])([y^2 * z, x * z^2, x^2 * y])
     @test isequal(dstar_derivative(c_vec[1], x), 2x - 2z)
     @test isequal(only(dstar_jacobian([c_vec[1]], [x])), 2x - 2z)
+
+    allocs = Int[]
+    for n in (32, 64)
+        @variables gv[1:n]
+        gvs = collect(gv)
+        g = Grad(gvs)(gvs[1]^3)
+        comps = [g[i] for i in 1:n]
+        expected = reshape(Num[6gvs[1]; fill(Num(0), n - 1)], n, 1)
+        @test isequal(dstar_jacobian(comps, [gvs[1]]), expected)
+        push!(allocs, @allocated dstar_jacobian(comps, [gvs[1]]))
+    end
+    @test allocs[2] < 3 * max(allocs[1], 1)
 end
 
 @testset "Differentials of compound coordinates" begin
