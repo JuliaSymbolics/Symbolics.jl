@@ -1298,8 +1298,15 @@ end
         a = Symbolics._ReachMask(odds)
         all_m = Symbolics._ReachMask(Int32[i for i in 1:n])
         empty_m = Symbolics._ReachMask()
+        evens_m = Symbolics._ReachMask(evens)
         drop_last = Symbolics._ReachMask(Int32[i for i in 1:(n - 1)])
-        for b in (all_m, empty_m, copy(a), Symbolics._ReachMask(evens), drop_last)
+        for m in (a, all_m, empty_m, evens_m, drop_last)
+            mset = Set(m.idxs)
+            for idx in 0:(n + 1)
+                @test Symbolics._mask_has(m, idx) == (Int32(idx) in mset)
+            end
+        end
+        for b in (all_m, empty_m, copy(a), evens_m, drop_last)
             @test Symbolics._mask_subset(a, b) == issubset(odds, b.idxs)
             @test Symbolics._masks_overlap(a, b) == !isempty(intersect(odds, b.idxs))
             @test Symbolics._mask_diff(a, b).idxs == sort!(setdiff(odds, b.idxs))
@@ -1307,8 +1314,87 @@ end
             changed = Symbolics._mask_intersect!(dst, b)
             @test dst.idxs == sort!(intersect(odds, b.idxs))
             @test changed == (dst.idxs != odds)
+
+            dst_d = copy(a)
+            dirty = falses(n + 2)
+            dirty[n + 1] = true
+            n >= 2 && (dirty[2] = true)
+            premarked = copy(dirty)
+            changed_d = Symbolics._mask_intersect!(dst_d, b, dirty)
+            removed = setdiff(odds, b.idxs)
+            expected_dirty = copy(premarked)
+            for x in removed
+                expected_dirty[x] = true
+            end
+            @test dst_d.idxs == sort!(intersect(odds, b.idxs))
+            @test changed_d == (dst_d.idxs != odds)
+            @test dirty == expected_dirty
         end
     end
+
+    # Contiguous and non-contiguous masks longer than 12
+    contig = Symbolics._ReachMask(Int32[5:20...])
+    @test all(i -> Symbolics._mask_has(contig, i), 5:20)
+    @test !Symbolics._mask_has(contig, 4)
+    @test !Symbolics._mask_has(contig, 21)
+    noncontig = Symbolics._ReachMask(Int32[1:2:29...])
+    @test all(i -> Symbolics._mask_has(noncontig, i) == isodd(i), 0:30)
+
+    # _mask_keep_bypass_or_outside! with premarked dirty buffer and overlapping masks
+    dst0 = Int32[1, 2, 4, 6, 7, 10, 15, 20]
+    sub0 = Int32[2, 3, 4, 7, 10, 12, 15]
+    byp0 = Int32[4, 7, 12]
+    pre = falses(20)
+    pre[1] = true
+    pre[18] = true
+
+    dst = Symbolics._ReachMask(copy(dst0))
+    dirty = copy(pre)
+    changed = Symbolics._mask_keep_bypass_or_outside!(
+        dst, Symbolics._ReachMask(copy(byp0)), Symbolics._ReachMask(copy(sub0)), dirty
+    )
+    expected_dst = sort!(setdiff(dst0, setdiff(sub0, byp0)))
+    expected_dirty = copy(pre)
+    for x in setdiff(dst0, expected_dst)
+        expected_dirty[x] = true
+    end
+    @test changed
+    @test dst.idxs == expected_dst
+    @test dirty == expected_dirty
+
+    # Empty bypass mask
+    dst_eb = Symbolics._ReachMask(copy(dst0))
+    dirty_eb = copy(pre)
+    changed_eb = Symbolics._mask_keep_bypass_or_outside!(
+        dst_eb, Symbolics._ReachMask(), Symbolics._ReachMask(copy(sub0)), dirty_eb
+    )
+    expected_dst_eb = sort!(setdiff(dst0, sub0))
+    expected_dirty_eb = copy(pre)
+    for x in setdiff(dst0, expected_dst_eb)
+        expected_dirty_eb[x] = true
+    end
+    @test changed_eb
+    @test dst_eb.idxs == expected_dst_eb
+    @test dirty_eb == expected_dirty_eb
+
+    # Empty sub_mask: no change
+    dst_es = Symbolics._ReachMask(copy(dst0))
+    dirty_es = copy(pre)
+    @test !Symbolics._mask_keep_bypass_or_outside!(
+        dst_es, Symbolics._ReachMask(copy(byp0)), Symbolics._ReachMask(), dirty_es
+    )
+    @test dst_es.idxs == dst0
+    @test dirty_es == pre
+
+    # sub_mask ⊆ bypass: no change
+    dst_sb = Symbolics._ReachMask(copy(dst0))
+    dirty_sb = copy(pre)
+    @test !Symbolics._mask_keep_bypass_or_outside!(
+        dst_sb, Symbolics._ReachMask(copy(sub0)), Symbolics._ReachMask(copy(sub0)), dirty_sb
+    )
+    @test dst_sb.idxs == dst0
+    @test dirty_sb == pre
+
     m = Symbolics._ReachMask()
     @test Symbolics._mask_push!(m, 5)
     @test !Symbolics._mask_push!(m, 5)
@@ -1473,9 +1559,15 @@ end
     # Conditionals, opaque differentials, and lazy vector operators
     for op in (ifelse, Symbolics.ifelse_eager, Symbolics.ifelse_branching)
         rc = [op(z > 0, x^2, y^3), w]
-        Jcs = dstar_sparsejacobian(rc, [x, y, w])
-        @test nnz(Jcs) == 3
-        @test isequal(Matrix(Jcs), dstar_jacobian(rc, [x, y, w]))
+        expected_c = Num[op(z > 0, 2x, 0) op(z > 0, 0, 3y^2) 0; 0 0 1]
+        for simp in (false, true)
+            Jcd = dstar_jacobian(rc, [x, y, w]; simplify = simp)
+            Jcs = dstar_sparsejacobian(rc, [x, y, w]; simplify = simp)
+            @test nnz(Jcs) == 3
+            @test isequal(Matrix(Jcs), Jcd)
+            @test isequal(Jcd, expected_c)
+            @test isequal(Matrix(Jcs), expected_c)
+        end
     end
     g_vec = Grad([x, y])(x^3 + y^2)
     Jgrad = dstar_sparsejacobian([g_vec[1], g_vec[2]], [x, y])
@@ -1552,4 +1644,39 @@ end
     al8 = @allocated dstar_sparsejacobian(eqs8, vars8)
     al16 = @allocated dstar_sparsejacobian(eqs16, vars16)
     @test al16 < 8 * max(al8, 1)
+
+    # Shared nonlinear reduction with contiguous and non-contiguous root masks longer than 12
+    ns = 16
+    @variables sw[1:ns]
+    sxs = collect(sw)
+    sp = +(sxs...)
+    sroots = [cos(sin(sp) + i) for i in 1:ns]
+    Jd_s = dstar_jacobian(sroots, sxs)
+    Js_s = dstar_sparsejacobian(sroots, sxs)
+    @test size(Jd_s) == (ns, ns)
+    @test nnz(Js_s) == ns * ns
+    @test isequal(Matrix(Js_s), Jd_s)
+    for i in 1:ns
+        expected_i = -sin(sin(sp) + i) * cos(sp)
+        @test all(j -> isequal(Jd_s[i, j], expected_i), 1:ns)
+        @test all(j -> isequal(Js_s[i, j], expected_i), 1:ns)
+    end
+
+    sroots_nc = Num[]
+    for i in 1:ns
+        push!(sroots_nc, cos(sin(sp) + i))
+        push!(sroots_nc, Num(0))
+    end
+    Jd_nc = dstar_jacobian(sroots_nc, sxs)
+    Js_nc = dstar_sparsejacobian(sroots_nc, sxs)
+    @test size(Jd_nc) == (2 * ns, ns)
+    @test nnz(Js_nc) == ns * ns
+    @test isequal(Matrix(Js_nc), Jd_nc)
+    for i in 1:ns
+        expected_i = -sin(sin(sp) + i) * cos(sp)
+        @test all(j -> isequal(Jd_nc[2i - 1, j], expected_i), 1:ns)
+        @test all(j -> isequal(Js_nc[2i - 1, j], expected_i), 1:ns)
+        @test all(j -> isequal(Jd_nc[2i, j], Num(0)), 1:ns)
+        @test all(j -> isequal(Js_nc[2i, j], Num(0)), 1:ns)
+    end
 end

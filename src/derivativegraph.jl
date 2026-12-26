@@ -23,8 +23,13 @@ Base.iterate(m::_ReachMask, st) = iterate(m.idxs, st)
 
 @inline function _mask_has(m::_ReachMask, idx::Integer)::Bool
     v = m.idxs
-    x = Int32(idx)
     n = length(v)
+    n == 0 && return false
+    x = Int32(idx)
+    @inbounds lo = v[1]
+    @inbounds hi = v[n]
+    (x < lo || x > hi) && return false
+    Int(hi) - Int(lo) == n - 1 && return true
     if n <= 12
         @inbounds for i in 1:n
             vi = v[i]
@@ -953,7 +958,8 @@ end
 
 # Follows the algorithm described in this paper: https://www.cs.tufts.edu/comp/150FP/archive/keith-cooper/dom14.pdf
 # Returns only `(dominated, dominating)` pairs where `dominated` has 2+ parents
-# carrying `root`, running in O(|reachable|) rather than O(|V|).
+# carrying `root`. Only reachable vertices are scheduled. Each pass scans their
+# incident edges and checks the corresponding reachability masks.
 function get_dominators(dg::DerivativeGraph{T}, root::Integer)::Vector{Tuple{T, T}} where {T}
     pairs_out = Tuple{T, T}[]
     root_node = get(dg.root_idx_to_postorder, root, zero(T))
@@ -1049,7 +1055,8 @@ function get_dominators(dg::DerivativeGraph{T}, root::Integer)::Vector{Tuple{T, 
 end
 
 # Returns only `(postdominated, postdominating)` pairs where `postdominated` has
-# 2+ children reaching `var`, running in O(|reachable|) rather than O(|V|).
+# 2+ children reaching `var`. Only reachable vertices are scheduled. Each pass
+# scans their incident edges and checks the corresponding reachability masks.
 function get_postdominators(dg::DerivativeGraph{T}, var::Integer)::Vector{Tuple{T, T}} where {T}
     pairs_out = Tuple{T, T}[]
     var_node = get(dg.var_idx_to_postorder, var, zero(T))
@@ -1603,6 +1610,14 @@ function factor_subgraphs!(dg::DerivativeGraph{T}) where {T}
     return
 end
 
+@inline function _edge_reaches(e::Edge, root::Integer, var::Integer)::Bool
+    if length(e.reachable_vars) <= length(e.reachable_roots)
+        return _mask_has(e.reachable_vars, var) && _mask_has(e.reachable_roots, root)
+    else
+        return _mask_has(e.reachable_roots, root) && _mask_has(e.reachable_vars, var)
+    end
+end
+
 # evaluate the derivative of root w.r.t. var using a fully factored DerivativeGraph
 function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Dict{Tuple{Int, Edge{T}}, SymbolicT}) where {T}
     haskey(dg.root_idx_to_postorder, root) || return COMMON_ZERO
@@ -1616,7 +1631,7 @@ function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cach
     # sum-of-products representation; parallel edges are distinct summands)
     terms = SymbolicT[]
     for e in dg.child_edges[root_postorder]
-        (_mask_has(e.reachable_roots, root) && _mask_has(e.reachable_vars, var)) || continue
+        _edge_reaches(e, root, var) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
     return _dstar_path_sum(terms, dg.scratch)
@@ -1630,7 +1645,7 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
 
     terms = SymbolicT[]
     for e in dg.child_edges[edge.bott_vertex]
-        (_mask_has(e.reachable_roots, root) && _mask_has(e.reachable_vars, var)) || continue
+        _edge_reaches(e, root, var) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
     downstream = _dstar_path_sum(terms, dg.scratch)
@@ -2235,22 +2250,6 @@ function _resolve_dstar_primals(
     end
 end
 
-"""
-$(SIGNATURES)
-
-Computes the Jacobian of `roots` w.r.t. `vars` using the D* automatic differentiation algorithm using the `DerivativeGraph` data structure.
-
-(see [this paper](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/main-65.pdf) for more details on the algorithm)
-
-Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressions with heavy shared subexpressions. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
-
-# Arguments
-
-- `roots::AbstractVector`: Vector of expressions to differentiate or array-type symbolic expression (e.g. function registered with `@register_array_symbolic`)
-- `vars::AbstractVector`: Vector of variables to differentiate w.r.t. or single array-type variable (e.g. `@variables x[1:4]`)
-- `simplify::Bool=false`: Whether to simplify the resulting expressions using
-    [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
-"""
 function _dstar_build_graph(roots::AbstractVector, vars::AbstractVector{SymbolicT})
     roots isa Arr && (roots = scalarize(unwrap(roots)))
     # numeric literals become constants, which differentiate to zero rows
@@ -2296,17 +2295,15 @@ function _dstar_build_graph(roots::AbstractVector, vars::AbstractVector{Symbolic
     return dg, unique_roots, unique_vars, root_map, var_map, has_ifelse, length(roots), length(vars)
 end
 
-function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
-    dg, unique_roots, unique_vars, root_map, var_map, has_ifelse, _, _ = _dstar_build_graph(roots, vars)
-
-    result = fill(COMMON_ZERO, length(unique_roots), length(unique_vars))
-    idx_type = keytype(dg.child_edges)
-    cache = Dict{Tuple{Int, Edge{idx_type}}, SymbolicT}()
-
+function _dstar_foreach_entry(
+        f::F, dg::DerivativeGraph{T}, unique_vars::AbstractVector{SymbolicT},
+        has_ifelse::Bool, simplify::Bool
+    ) where {F, T}
+    cache = Dict{Tuple{Int, Edge{T}}, SymbolicT}()
     resolved_primals = IdDict{SymbolicT, SymbolicT}()
     for (var, target) in enumerate(unique_vars)
-        var_post = get(dg.var_idx_to_postorder, var, zero(idx_type))
-        var_post == zero(idx_type) && continue
+        var_post = get(dg.var_idx_to_postorder, var, zero(T))
+        var_post == zero(T) && continue
         roots_for_var = reachable_roots(dg, var_post)
         isempty(roots_for_var) && continue
         empty!(cache)
@@ -2319,8 +2316,35 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
                 r = _resolve_dstar_primals(r, target, dg.resolved_differentials, resolved, dg.scratch.has_deriv_cache)
             end
             simplify && (r = SymbolicUtils.simplify(r))
-            result[root, var] = r
+            f(root, var, r)
         end
+    end
+    return nothing
+end
+
+"""
+$(SIGNATURES)
+
+Computes the Jacobian of `roots` w.r.t. `vars` using the D* automatic differentiation algorithm using the `DerivativeGraph` data structure.
+
+(see [this paper](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/main-65.pdf) for more details on the algorithm)
+
+Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressions with heavy shared subexpressions. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
+
+# Arguments
+
+- `roots::AbstractVector`: Vector of expressions to differentiate or array-type symbolic expression (e.g. function registered with `@register_array_symbolic`)
+- `vars::AbstractVector`: Vector of variables to differentiate w.r.t. or single array-type variable (e.g. `@variables x[1:4]`)
+- `simplify::Bool=false`: Whether to simplify the resulting expressions using
+    [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
+"""
+function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
+    dg, unique_roots, unique_vars, root_map, var_map, has_ifelse, _, _ = _dstar_build_graph(roots, vars)
+
+    result = fill(COMMON_ZERO, length(unique_roots), length(unique_vars))
+    _dstar_foreach_entry(dg, unique_vars, has_ifelse, simplify) do root, var, r
+        result[root, var] = r
+        return nothing
     end
 
     return result[root_map, var_map]
@@ -2339,7 +2363,7 @@ $(SIGNATURES)
 
 Computes the sparse Jacobian of `roots` w.r.t. `vars` using the D* automatic differentiation algorithm and returns a `SparseMatrixCSC`.
 
-Only `(root, var)` entries reachable in the [`DerivativeGraph`](@ref) are evaluated, and exact-zero entries (including entries that simplify to zero when `simplify = true`) are omitted from the stored nonzeros. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
+Only `(root, var)` entries reachable in the `DerivativeGraph` are evaluated, and exact-zero entries (including entries that simplify to zero when `simplify = true`) are omitted from the stored nonzeros. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
 
 # Arguments
 
@@ -2363,33 +2387,14 @@ function dstar_sparsejacobian(roots::AbstractVector, vars::AbstractVector{Symbol
     I = Int[]
     J = Int[]
     V = SymbolicT[]
-    idx_type = keytype(dg.child_edges)
-    cache = Dict{Tuple{Int, Edge{idx_type}}, SymbolicT}()
-    resolved_primals = IdDict{SymbolicT, SymbolicT}()
-
-    for (var, target) in enumerate(unique_vars)
-        var_post = get(dg.var_idx_to_postorder, var, zero(idx_type))
-        var_post == zero(idx_type) && continue
-        roots_for_var = reachable_roots(dg, var_post)
-        isempty(roots_for_var) && continue
-        empty!(cache)
-        resolved = iscall(target) ? IdDict{SymbolicT, SymbolicT}() : resolved_primals
-        orig_vars = uniq_to_orig_vars[var]
-        for root_i32 in roots_for_var
-            root = Int(root_i32)
-            r = evaluate_path(dg, root, var, cache)
-            r = has_ifelse ? _fold_ifelse_guards(r, dg.scratch.fold_cache, dg.scratch.strip_cache) : r
-            if _has_deriv_dag(r, dg.scratch.has_deriv_cache)
-                r = _resolve_dstar_primals(r, target, dg.resolved_differentials, resolved, dg.scratch.has_deriv_cache)
-            end
-            simplify && (r = SymbolicUtils.simplify(r))
-            _iszero_derivative(r) && continue
-            for ov in orig_vars, or in uniq_to_orig_roots[root]
-                push!(I, or)
-                push!(J, ov)
-                push!(V, r)
-            end
+    _dstar_foreach_entry(dg, unique_vars, has_ifelse, simplify) do root, var, r
+        _iszero_derivative(r) && return nothing
+        for ov in uniq_to_orig_vars[var], or in uniq_to_orig_roots[root]
+            push!(I, or)
+            push!(J, ov)
+            push!(V, r)
         end
+        return nothing
     end
 
     return SparseArrays.sparse(I, J, V, nroots, nvars)

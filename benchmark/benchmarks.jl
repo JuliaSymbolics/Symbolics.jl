@@ -198,6 +198,18 @@ if isdefined(Symbolics, :_dstar_active_guard) && isdefined(Symbolics, :_DStarBra
     end
 end
 
+if isdefined(Symbolics, :dstar_jacobian)
+    let
+        n = 384
+        @variables ss_w[1:n]
+        xs = collect(ss_w)
+        ss_p = +(xs...)
+        ss_roots = unwrap.([cos(sin(ss_p) + i) for i in 1:n])
+        ss_vars = unwrap.(xs)
+        SUITE_DJ["shared_sum_384/dstar"] = @benchmarkable Symbolics.dstar_jacobian($ss_roots, $ss_vars)
+    end
+end
+
 if isdefined(Symbolics, :dstar_sparsejacobian)
     let
         # 2D Brusselator PDE (8×8 grid, 128 state vars, sparse stencil)
