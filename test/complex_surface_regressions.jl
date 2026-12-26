@@ -614,5 +614,12 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test eps(CNum) isa Num
         @test Laplacian([x, y])(1 + 2im) isa CNum
         @test Symbolics._derivative_rule_proxy(hypot, (unwrap(z), unwrap(w), unwrap(x)), Val(1)) === nothing
+
+        # #2172: mixed numeric Cartesian constants in Equation preserve ComplexF64 precision and substitution.
+        lhs_prec = complex(Num(1 // 3), Num(0.5))
+        eq_prec = lhs_prec ~ x + im * y
+        @test SymbolicUtils.symtype(eq_prec.lhs) === ComplexF64
+        @test isequal(eq_prec.lhs, unwrap(lhs_prec))
+        @test isequal(substitute(eq_prec, Dict(unwrap(lhs_prec) => 0.0)), 0.0 ~ x + im * y)
     end
 end
