@@ -118,7 +118,7 @@ SymPy = "2.2"
 SymPyPythonCall = "0.5"
 SymbolicIndexingInterface = "0.3.14"
 SymbolicLimits = "1.1"
-SymbolicUtils = "4.54"
+SymbolicUtils = "4.59"
 TermInterface = "2"
 julia = "1.10"
 Libdl = "1"
@@ -155,6 +155,3 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays"]
-
-[sources]
-SymbolicUtils = {url = "https://github.com/oameye/SymbolicUtils.jl.git", rev = "review/complex-number-minimal"}
