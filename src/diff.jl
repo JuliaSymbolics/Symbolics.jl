@@ -579,6 +579,26 @@ function indexed_array_diff(D::Differential, arg::BasicSymbolic{VartypeT}, arr::
     return nothing
 end
 
+function _lower_adjoint_product(arg::SymbolicT)
+    return @match arg begin
+        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 end => begin
+            if isempty(shape)
+                @match args[1] begin
+                    BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
+                        return LinearAlgebra.dot(
+                            collect(args2[1])::Vector{SymbolicT},
+                            collect(args[2])::Vector{SymbolicT}
+                        )
+                    end
+                    _ => nothing
+                end
+            end
+            return nothing
+        end
+        _ => nothing
+    end
+end
+
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # simplify the final result once; the recursion below runs with `simplify = false`
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
@@ -591,18 +611,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         return arg
     end
     isequal(arg, D.x) && return COMMON_ONE
+    lowered = _lower_adjoint_product(arg)
+    lowered === nothing || (arg = lowered)
     @match arg begin
-        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 && isempty(shape) end => begin
-            @match args[1] begin
-                BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
-                    arg = LinearAlgebra.dot(
-                        collect(args2[1])::Vector{SymbolicT},
-                        collect(args[2])::Vector{SymbolicT}
-                    )
-                end
-                _ => nothing
-            end
-        end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.dot end => begin
             arg = LinearAlgebra.dot(
                 collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}
@@ -1078,24 +1089,29 @@ function _augment_with_call_args!(vs)
     return union!(vs, extra, nested)
 end
 
-function jacobian(ops, vars; simplify = false, kwargs...)
+# shared input normalization for `jacobian`-family entry points: scalarize and
+# unwrap to `Vector{SymbolicT}` (suboptimal for `Arr`, but prevents wrong
+# results — an `Arr` from a symbolic function would fail on unknown size)
+function _normalize_jacobian_args(ops, vars)
     ops = vec(scalarize(ops))
     ops isa Vector || (ops = collect(ops))
     if ops isa Vector{Num}
         ops = unwrap.(ops)::Vector{SymbolicT}
-    elseif ops isa Vector{SymbolicT}
-    else
+    elseif !(ops isa Vector{SymbolicT})
         ops = ops::Vector{eltype(ops)}
     end
-    # Suboptimal, but prevents wrong results on Arr for now. Arr resulting from a symbolic function will fail on this due to unknown size.
     vars = vec(scalarize(vars))
     vars isa Vector || (vars = collect(vars))
     if vars isa Vector{Num}
         vars = unwrap.(vars)::Vector{SymbolicT}
-    elseif vars isa Vector{SymbolicT}
-    else
+    elseif !(vars isa Vector{SymbolicT})
         error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
     end
+    return ops, vars
+end
+
+function jacobian(ops, vars; simplify = false, kwargs...)
+    ops, vars = _normalize_jacobian_args(ops, vars)
     _res = jacobian(ops, vars; simplify = simplify, scalarize = Val(false), kwargs...)
     res = similar(_res, Num)
     map!(Num, res, _res)
