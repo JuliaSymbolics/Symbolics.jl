@@ -1376,22 +1376,81 @@ julia> Symbolics.hessian_sparsity(expr, vars)
 """
 function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine::Bool = false)
     @assert !(expr isa AbstractArray)
-    expr = value(expr)
-    u = map(value, vars)
+    _, S = _linearity_pattern(value(expr), map(value, vars); affine, expand_sums = false)
+    return full ? S : tril(S)
+end
+
+_needs_occursin_check(expr) = expr isa SymbolicT && SU.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+
+function _linearity_pattern(expr, u::AbstractVector; affine::Bool, expand_sums::Bool)
+    reduced = false
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
     # whether any of them could throw.
-    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
-        for ui in u
-            ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+    if _needs_occursin_check(expr)
+        if expand_sums
+            expanded = _expand_linear_sums(expr, u)
+            reduced = expanded !== expr
+            expr = expanded
+        end
+        if !reduced
+            for ui in u
+                ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+            end
         end
     end
-    seeds = Dict{SymbolicT, TermCombination}(ui => TermCombination(Set([Dict(i => 1)])) for (i, ui) in enumerate(u) if ui isa SymbolicT)
+    if reduced
+        # Only the presence of a quadratic term matters here. A shared seed
+        # counts total degree, avoiding a growing union for every addend.
+        seed = TermCombination(Set([Dict(1 => 1)]))
+        seeds = Dict{SymbolicT, TermCombination}(ui => seed for ui in u)
+    else
+        seeds = Dict{SymbolicT, TermCombination}(ui => TermCombination(Set([Dict(i => 1)])) for (i, ui) in enumerate(u) if ui isa SymbolicT)
+    end
     lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing
     lp = lp === nothing ? zero(TermCombination) : lp
-    S = _sparse(lp, length(u))
-    return S = full ? S : tril(S)
+    return expr, _sparse(lp, reduced ? 1 : length(u))
+end
+
+function _mapreduce_args(node)
+    return @match node begin
+        BSImpl.ArrayOp(; term = BSImpl.Term(; f, args)) && if f isa SU.Mapreducer end => args
+        _ => nothing
+    end
+end
+
+function _unsupported_reduction(node)
+    shape(node) isa SU.Unknown && return true
+    args = _mapreduce_args(node)
+    args === nothing && return false
+    # Match the lazy sum itself, excluding products, dimensions and init.
+    length(args) == 1 || return true
+    sh = shape(only(args))
+    return !(sh isa SU.ShapeVecT && length(sh) in (1, 2) && isequal(node, sum(only(args))))
+end
+
+function _expand_linear_sums(expr::SymbolicT, u::Vector{SymbolicT})
+    # Scalarizing an operand also evaluates any reductions nested inside it.
+    SU.query(_unsupported_reduction, expr; recurse = !_is_array_element) && return expr
+    vars = Set(u)
+    sums = Set{SymbolicT}()
+    SU.search_variables!(
+        sums, expr; is_atomic = x -> _mapreduce_args(x) !== nothing,
+        recurse = x -> iscall(x) && !_is_array_element(x) && !(x in vars)
+    )
+    replacements = Dict{SymbolicT, SymbolicT}()
+    for node in sums
+        node in vars && continue
+        arr = only(_mapreduce_args(node))
+        terms = SU.scalarize(arr)
+        terms isa VecOrMat{SymbolicT} || return expr
+        replacements[node] = SU.add_worker(VartypeT, terms)
+    end
+    isempty(replacements) && return expr
+    expanded = substitute(expr, replacements)::SymbolicT
+    # A partial expansion can hide a nonlinear factor, e.g. norm(v) * sum(v).
+    return _needs_occursin_check(expanded) ? expr : expanded
 end
 
 """
@@ -1429,7 +1488,7 @@ $(SIGNATURES)
 Check if an expression is affine with respect to a list of variable expressions.
 """
 function isaffine(ex, u)
-    return isempty(hessian_sparsity(ex, u; affine = true).nzval)
+    return _check_linearity(ex, u; allow_constant = true)
 end
 
 """
@@ -1438,7 +1497,28 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
+    return _check_linearity(ex, u; allow_constant = false)
+end
+
+function _check_linearity(ex, u; allow_constant::Bool)
+    @assert !(ex isa AbstractArray)
+    u = unwrap(u)
+    if u isa SymbolicT
+        u = map(Base.Fix1(getindex, u), SU.stable_eachindex(u))
+    end
+    # Both checks must see the same scalar terms, including inside a product.
+    expr = unwrap(ex)
+    if expr isa SymbolicT
+        vars = sizehint!(SymbolicT[], length(u))
+        for v in u
+            ui = value(v)
+            ui isa SymbolicT && push!(vars, ui)
+        end
+        expr, pattern = _linearity_pattern(expr, vars; affine = true, expand_sums = true)
+    else
+        pattern = hessian_sparsity(ex, u; affine = true)
+    end
+    return isempty(pattern.nzval) && (allow_constant || iszero(Num(substitute(expr, Dict(u .=> 0)))))
 end
 
 """
