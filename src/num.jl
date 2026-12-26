@@ -375,24 +375,21 @@ function Base.convert(::Type{Num}, x::BasicSymbolic{VartypeT})
     return Num(x)
 end
 
-function LinearAlgebra.lu(
-        x::Union{Adjoint{<:RCNum}, Transpose{<:RCNum}, Array{<:RCNum}}; check = true, kw...
-    )
-    return sym_lu(x; check = check)
-end
-
 Code.cse(x::Num) = Code.cse(unwrap(x))
 
 ## Documentation
 # This method makes the docstring show all entries in the metadata dict associated with an instance of Num
 function Base.Docs.getdoc(x::Num)
-    x = unwrap(x)
+    raw = unwrap(x)
     strings = [
         "A variable of type Symbolics.Num (Num wraps anything in a type that is a subtype of Real)";
         "# Metadata"
     ]
-    for (key, val) in collect(pairs(x.metadata))
-        push!(strings, string(string(key), ": ", string(val)))
+    md = SymbolicUtils.isconst(raw) ? nothing : raw.metadata
+    if md !== nothing
+        for (key, val) in pairs(md)
+            push!(strings, string(key, ": ", val))
+        end
     end
     return Markdown.parse(join(strings, "\n\n  "))
 end

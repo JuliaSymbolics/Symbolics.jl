@@ -225,7 +225,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
                 push!(Ts, _arr_type_fn(SymbolicT))
                 arr_wrappers = eT == Any ? wrapper_types(Number) : wrapper_types(eT)
                 for W in arr_wrappers
-                    is_wrapper_type(W) || continue
+                    _is_symbolic_arg_type(W) || continue
                     push!(Ts, _arr_type_fn(W))
                 end
             end
@@ -250,10 +250,10 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
             while _inner isa UnionAll
                 _inner = _inner.body
             end
-            return _inner.parameters[1] == T.var && is_wrapper_type(T.var.ub)::Bool ||
-                is_wrapper_type(eltype(T))::Bool
+            return _inner.parameters[1] == T.var && _is_symbolic_arg_type(T.var.ub)::Bool ||
+                _is_symbolic_arg_type(eltype(T))::Bool
         elseif T isa DataType
-            return is_wrapper_type(eltype(T))::Bool
+            return _is_symbolic_arg_type(eltype(T))::Bool
         end
         error("Unreachable")
     end

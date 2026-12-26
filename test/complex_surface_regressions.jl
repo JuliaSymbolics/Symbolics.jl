@@ -5,7 +5,6 @@ using Latexify
 using LinearAlgebra
 using SparseArrays
 
-const SN = CNum
 
 _reg_num_fn(x::Number) = x
 @register_symbolic _reg_num_fn(x::Number)::Complex
@@ -17,7 +16,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @variables x::Real
 
         c = cis(x)
-        @test c isa SN
+        @test c isa CNum
 
         fexpr = 1 + c
         f = build_function(fexpr, x; expression = Val(false))
@@ -33,7 +32,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @variables y::Real
         D = Differential(y)
         phase = exp(im * y)
-        @test phase isa SN
+        @test phase isa CNum
         dex = expand_derivatives(D(conj(phase)))
         @test !Symbolics.is_derivative(dex)
         f = build_function(dex, y; expression = Val(false))
@@ -62,7 +61,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test abs(z) isa Num
         @test abs2(z) isa Num
         @test angle(z) isa Num
-        @test conj(z) isa SN
+        @test conj(z) isa CNum
     end
 
     @testset "explicit Cartesian representation remains interoperable" begin
@@ -76,12 +75,12 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         end
 
         mixed = z + cart
-        @test mixed isa SN
+        @test mixed isa CNum
         fmixed = build_function(mixed, z, a, b; expression = Val(false))
         @test fmixed(0.2 - 0.4im, real(value), imag(value)) ≈ 0.2 - 0.4im + value
 
         promoted = [z, cart]
-        @test eltype(promoted) == SN
+        @test eltype(promoted) == CNum
     end
 
     @testset "real-valued complex magnitudes" begin
@@ -125,7 +124,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
 
     @testset "atomic polynomial projections" begin
         @variables x y
-        @test iszero(simplify(SN(Complex(x, y)) - (x + im * y); expand = true))
+        @test iszero(simplify(CNum(Complex(x, y)) - (x + im * y); expand = true))
         z = (x + im * y) * (y + im)
         @test iszero(simplify(real(z) - (x * y - y); expand = true))
         @test iszero(simplify(imag(z) - (x + y^2); expand = true))
@@ -140,7 +139,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @variables z::Complex w::Complex
 
         dz = Symbolics.derivative(z^2 + im * z, z)
-        @test dz isa SN
+        @test dz isa CNum
         @test iszero(simplify(dz - (2z + im)))
 
         g = Symbolics.gradient(z * w + im * z, [z, w])
@@ -181,15 +180,15 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @testset "complex expressions of real variables" begin
             J = Symbolics.jacobian([im * x], [x])
             Js = Symbolics.sparsejacobian([im * x], [x])
-            @test J isa Matrix{SN}
-            @test Js isa SparseMatrixCSC{SN}
+            @test J isa Matrix{CNum}
+            @test Js isa SparseMatrixCSC{CNum}
             @test all(same.(J, [im;;]))
             @test all(same.(Js, J))
 
             H = Symbolics.hessian(im * x^2, [x])
             Hs = Symbolics.sparsehessian(im * x^2, [x])
-            @test H isa Matrix{SN}
-            @test Hs isa SparseMatrixCSC{SN}
+            @test H isa Matrix{CNum}
+            @test Hs isa SparseMatrixCSC{CNum}
             @test all(same.(H, [2im;;]))
             @test all(same.(Hs, H))
 
@@ -253,7 +252,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test isone(ident[2, 2])
 
         Mex = exp([z zero(z); zero(w) w])
-        @test Mex isa Symbolics.Arr{SN, 2}
+        @test Mex isa Symbolics.Arr{CNum, 2}
     end
 
     @testset "complex symbolic arrays preserve result domains" begin
@@ -424,11 +423,13 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test _reg_cplx_fn(z) isa Num
         @test _reg_cplx_fn(Complex(x, x)) isa Num
 
-        for ex in (sqrt(z), log(z), sin(im * z))
+        for (ex, ref) in (
+                (sqrt(z), sqrt(1.0 + 2.0im)),
+                (log(z), log(1.0 + 2.0im)),
+                (sin(im * z), sin(im * (1.0 + 2.0im))),
+            )
             fn = build_function(ex, z; expression = Val(false), nanmath = true)
-            pt = 1.0 + 2.0im
-            expected = ex === sqrt(z) ? sqrt(pt) : ex === log(z) ? log(pt) : sin(im * pt)
-            @test fn(pt) ≈ expected
+            @test fn(1.0 + 2.0im) ≈ ref
         end
 
         @variables a::Real b::Real c::Real d::Real
@@ -451,7 +452,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test occursin(raw"2 ~ x^{1+2\mathit{i}}", string(latexify(2 * x^(1 + 2im))))
     end
 
-    @testset "Review regressions: Complex{Num} opt-in, tr/logdet, hessian, sym_lu, sparsity, vector calculus, diffeqs, LogExpFunctions" begin
+    @testset "Complex{Num} opt-in, matrix ops, and ecosystem integration" begin
         @variables x::Real y::Real a::Real b::Real z::Complex w::Complex n::Int
         cart = Complex(a, b)
 
@@ -559,5 +560,59 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         ws = Symbolics.inverse_transform_rules(F, s, f, t)
         @test iszero(simplify(Symbolics.wrap(ws(Symbolics.value(1 / (3 - s)))) + exp(3t)))
         @test iszero(simplify(Symbolics.wrap(ws(Symbolics.value(1 / (a - s)))) + exp(a * t)))
+
+        # Docs.getdoc on Const and metadata-less CNum/Num, cis wrapper transparency, inferred norm.
+        @test Base.Docs.getdoc(CNum(1 + 2im)) isa Any
+        @test Base.Docs.getdoc(z + 1) isa Any
+        @test Base.Docs.getdoc(Num(1)) isa Any
+        @test isequal(unwrap(cis(x)), cis(unwrap(x)))
+        @test isequal(unwrap(cis(z)), cis(unwrap(z)))
+        @test @inferred(norm([x, y])) isa Num
+        @test @inferred(norm([z, w])) isa Num
+        @variables v_arr[1:2] zv_arr[1:2]::Complex
+        @test @inferred(norm(v_arr)) isa Num
+        @test @inferred(norm(zv_arr)) isa Num
+
+        # Num real-domain invariants: real-only diadic ops reject CNum/Complex, SpecialFunctions widen.
+        for fop in (max, min, atan, mod, rem, copysign)
+            @test_throws MethodError fop(x, z)
+            @test_throws MethodError fop(z, x)
+            @test_throws MethodError fop(x, 1 + 2im)
+            @test_throws MethodError fop(1 + 2im, x)
+        end
+        @test Symbolics.SpecialFunctions.besselj(1.0im, x) isa CNum
+        @test Symbolics.SpecialFunctions.beta(x, 1.0im) isa CNum
+        @test Symbolics.SpecialFunctions.beta(1.0im, x) isa CNum
+        @test which(Symbolics.SpecialFunctions.invdigamma, Tuple{CNum}).module !== Symbolics
+        @test !hasmethod(Symbolics.SpecialFunctions.expinti, Tuple{CNum})
+        @test !hasmethod(Symbolics.SpecialFunctions.sinint, Tuple{CNum})
+        @test !hasmethod(Symbolics.SpecialFunctions.cosint, Tuple{CNum})
+
+        # Complex{Num} array dispatch in @wrapped/@register_symbolic, wrap idempotence, and Cartesian ops.
+        @test logdet(Mcart) isa CNum
+        @test tr(Mcart) isa Complex{Num}
+        @test opnorm(Mcart) isa Num
+        @test eigmax(Mcart) isa Num
+        @test Symbolics.wrap(cart) === cart
+        @test ifelse(x > 0, cart, y) isa Complex{Num}
+        @test ifelse(x > 0, cart, 1.0) isa Complex{Num}
+        @test cart^Complex(x, y) isa Complex{Num}
+        for fop in (log1p, expm1, sinpi, cospi)
+            ex = fop(cart)
+            @test ex isa Complex{Num}
+            fn = build_function(ex, a, b; expression = Val(false))
+            @test fn(0.3, 0.4) ≈ fop(0.3 + 0.4im)
+        end
+        fn_sinpi = build_function(sinpi(Complex(n, b)), n, b; expression = Val(false))
+        @test fn_sinpi(2, 0.5) ≈ sinpi(Complex(2, 0.5))
+
+        # taylor/series preserve complex domain, DomainSets CNum, eps(CNum), Laplacian(::Complex), 3-arg hypot diffrule.
+        @test_throws ArgumentError taylor(real(z), z, 0, 0:2)
+        @test isequal(taylor(exp(z), z, 0, 0:2), 1 + z + (1 // 2) * z^2)
+        @test Symbolics.series(z, x, 0:2) isa CNum
+        @test (z ∈ Symbolics.DomainSets.ComplexNumbers()) isa Symbolics.VarDomainPairing
+        @test eps(CNum) isa Num
+        @test Laplacian([x, y])(1 + 2im) isa CNum
+        @test Symbolics._derivative_rule_proxy(hypot, (unwrap(z), unwrap(w), unwrap(x)), Val(1)) === nothing
     end
 end

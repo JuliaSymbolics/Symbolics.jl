@@ -4,27 +4,26 @@ using SymbolicUtils
 using SpecialFunctions
 using LinearAlgebra
 
-const SN = CNum
 
 @testset "historical complex issue regressions" begin
     @testset "#118 #1674 #718 #883 #1830 elementary complex functions" begin
         @variables x::Real z::Complex
-        @test z isa SN
+        @test z isa CNum
 
         phase = exp(im * x)
-        @test phase isa SN
+        @test phase isa CNum
         @test SymbolicUtils.operation(Symbolics.unwrap(phase)) === exp
 
         for (f, expected_op) in ((exp, exp), (sin, sin), (cos, cos), (log, log), (sqrt, sqrt))
             ex = f(z)
-            @test ex isa SN
+            @test ex isa CNum
             @test SymbolicUtils.operation(Symbolics.unwrap(ex)) === expected_op
         end
 
         shifted = sqrt(-im + x)
         logged = log(-im + x)
-        @test shifted isa SN
-        @test logged isa SN
+        @test shifted isa CNum
+        @test logged isa CNum
     end
 
     @testset "#232 derivative of exp(im*x)" begin
@@ -55,7 +54,7 @@ const SN = CNum
         @test Symbolics.value(sub2) ≈ -1.3 + 0.34im
         transfer = z^2 + 2z + 1
         got = substitute(transfer, Dict(z => 2pi * f * im))
-        @test got isa SN
+        @test got isa CNum
 
         @variables x::Real
         widened = substitute(x + 1, Dict(x => 1 + 2im); fold = Val(true))
@@ -96,7 +95,7 @@ const SN = CNum
         @test isequal(Symbolics.value(z / z), 1)
         @test isequal(Symbolics.value((z + im) / (z + im)), 1)
         @test_throws MethodError (z + im) // (z + im)
-        @test (1 // 2) * z isa SN
+        @test (1 // 2) * z isa CNum
     end
 
     @testset "#800 printing" begin
@@ -127,7 +126,7 @@ const SN = CNum
     @testset "#884 compact atomic rational expression" begin
         @variables z::Complex
         ex = 1 / (1 - z^10)
-        @test ex isa SN
+        @test ex isa CNum
         @test sprint(show, ex) == "1 / (1 - (z^10))"
     end
 
@@ -135,7 +134,7 @@ const SN = CNum
         @variables x::Real z(x)::Complex
         D = Differential(x)
         ex = x * D(z) + z
-        @test ex isa SN
+        @test ex isa CNum
         eq = D(z) ~ ex
         @test eq isa Equation
     end
@@ -160,7 +159,7 @@ const SN = CNum
     @testset "#1661 heterogeneous numeric symbolic domains" begin
         @variables t::Real x::Number y::Complex z(t)::Real
         v = [t, x, y, z]
-        @test eltype(v) == SN
+        @test eltype(v) == CNum
         @test length(v) == 4
     end
 

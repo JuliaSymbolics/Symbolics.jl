@@ -197,10 +197,14 @@ function Base.ifelse(x::Num, y::Arr, z::Arr)
     size(y) == size(z) || error("Both branches of `ifelse` must have the same shape.")
     return Arr(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 end
-Base.ifelse(x::Num, y::Arr{T, N}, z::Num) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::Num, z::Arr{T, N}) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::Arr{T, N}, z::CNum) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::CNum, z::Arr{T, N}) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::Arr{T, N}, z::Num) where {T, N} =
+    T <: SymbolicScalar ? Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::Num, z::Arr{T, N}) where {T, N} =
+    T <: SymbolicScalar ? Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::Arr{T, N}, z::CNum) where {T, N} =
+    T <: SymbolicScalar ? Arr{CNum, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::CNum, z::Arr{T, N}) where {T, N} =
+    T <: SymbolicScalar ? Arr{CNum, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 
 Base.exp(A::Arr{T, 2}) where {T} = Arr{T, 2}(exp(unwrap(A)))
 Base.:^(A::Arr{<:Any, 2}, x::Num) = wrap(unwrap(A)^unwrap(x))
@@ -213,7 +217,7 @@ Base.adjoint(A::Arr{T, 2}) where {T} = Arr{T, 2}(adjoint(unwrap(A)))
 Base.adjoint(A::Arr{T, 1}) where {T} = Arr{T, 2}(adjoint(unwrap(A)))
 function LinearAlgebra.norm(A::Arr{T}) where {T}
     return if T <: SymbolicScalar
-        wrap(norm(unwrap(A)))
+        Num(norm(unwrap(A)), Val(false))
     elseif is_wrapper_type(T)
         T(norm(unwrap(A)))
     else
@@ -222,7 +226,7 @@ function LinearAlgebra.norm(A::Arr{T}) where {T}
 end
 function LinearAlgebra.norm(A::Arr{T}, p::Num) where {T}
     return if T <: SymbolicScalar
-        wrap(norm(unwrap(A), unwrap(p)))
+        Num(norm(unwrap(A), unwrap(p)), Val(false))
     elseif is_wrapper_type(T)
         T(norm(unwrap(A), unwrap(p)))
     else
@@ -231,7 +235,7 @@ function LinearAlgebra.norm(A::Arr{T}, p::Num) where {T}
 end
 function LinearAlgebra.norm(A::Arr{T}, p::Real) where {T}
     return if T <: SymbolicScalar
-        wrap(norm(unwrap(A), unwrap(p)))
+        Num(norm(unwrap(A), unwrap(p)), Val(false))
     elseif is_wrapper_type(T)
         T(norm(unwrap(A), unwrap(p)))
     else
@@ -244,7 +248,7 @@ end
 # to `sqrt(sum(abs2, v))`. That is a different expression: the `norm` atom is gone,
 # which matters to anything analysing the result rather than evaluating it.
 function LinearAlgebra.norm(v::AbstractVector{<:SymbolicScalar}, p::Real = 2)
-    return wrap(Symbolics.term(norm, map(unwrap, v), p; type = Real))
+    return Num(Symbolics.term(norm, map(unwrap, v), p; type = Real), Val(false))
 end
 
 function SymbolicUtils.scalarize(x::Arr{T, N}, ::Val{toplevel}) where {toplevel, T, N}
@@ -306,7 +310,7 @@ function inplace_builtin(term, outsym)
 end
 
 hasnode(r::Function, y::Arr) = _hasnode(r, y)
-hasnode(r::Union{Num, Arr}, y::Arr) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
+hasnode(r::Union{SymbolicScalar, Arr}, y::Arr) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
 hasnode(r::Arr, y::BasicSymbolic) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
 
 #=

@@ -1,4 +1,8 @@
-_normalize_symtype(T) = (T <: Complex && T isa UnionAll) ? Complex{Base.real(T)} : T
+@inline function _normalize_symtype(@nospecialize(T))
+    T === Complex && return Complex{Real}
+    T isa DataType && return T
+    return (T isa UnionAll && T <: Complex) ? Complex{Base.real(T)} : T
+end
 
 """
     @register_symbolic(expr, define_promotion = true, Ts = [Real])
@@ -134,6 +138,7 @@ symbolic_eltype(x) = eltype(x)
 symbolic_eltype(x::AbstractArray{BasicSymbolic{T}}) where {T} = eltype(symtype(Const{T}(x)))
 symbolic_eltype(::AbstractArray{Num}) = Real
 symbolic_eltype(::AbstractArray{CNum}) = Number
+symbolic_eltype(::AbstractArray{Complex{Num}}) = Complex{Real}
 symbolic_eltype(::AbstractArray{symT}) where {eT, symT <: Arr{eT}} = eT
 
 # An array with the given shape, so that a registered `size` expression evaluated in

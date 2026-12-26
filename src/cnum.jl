@@ -36,13 +36,14 @@ a `Complex{Num}` to atomic form. See [Complex numbers](@ref complex_numbers).
 CNum
 
 CNum(x::CNum) = x
+CNum(x::Num) = CNum(unwrap(x), Val(false))
 CNum(x::DomainSets.Point{<:Number}) = CNum(x.x)::CNum
 (z::CNum)(args...) = CNum(value(z)(map(value, args)...))
 
 function Num(x::CNum)
     raw = unwrap(x)
     if symtype(raw) <: Real
-        return Num(raw)
+        return Num(raw, Val(false))
     elseif SymbolicUtils.isconst(raw)
         v = unwrap_const(raw)
         isreal(v) && return Num(real(v))
@@ -66,6 +67,8 @@ SymbolicUtils.@number_methods(
         +, -, *, ^, /, \, abs, abs2, angle, hypot, cis, cispi, //, isfinite,
         cbrt, atan, max, min, mod, rem, copysign, signbit, ceil, floor, factorial,
         SpecialFunctions.erfinv, SpecialFunctions.erfcinv,
+        SpecialFunctions.invdigamma, SpecialFunctions.expinti,
+        SpecialFunctions.sinint, SpecialFunctions.cosint,
         NaNMath.sin, NaNMath.cos, NaNMath.tan, NaNMath.asin, NaNMath.acos,
         NaNMath.acosh, NaNMath.atanh, NaNMath.log, NaNMath.log2,
         NaNMath.log10, NaNMath.lgamma, NaNMath.log1p, NaNMath.sqrt, NaNMath.pow,
@@ -74,12 +77,17 @@ SymbolicUtils.@number_methods(
 
 Base.:+(x::CNum) = x
 Base.:-(x::CNum) = CNum(-(unwrap(x)), Val(false))
+function Base.:+(x1::CNum, x2::CNum, xs::CNum...)
+    return CNum(+(unwrap(x1), unwrap(x2), map(unwrap, xs)...), Val(false))
+end
+function Base.:*(x1::CNum, x2::CNum, xs::CNum...)
+    return CNum(*(unwrap(x1), unwrap(x2), map(unwrap, xs)...), Val(false))
+end
 for f in (+, -, *, /, \, ^)
     for (T1, T2) in (
             (CNum, CNum), (CNum, Num), (Num, CNum),
             (CNum, Real), (Real, CNum), (CNum, Number), (Number, CNum),
-            (CNum, BasicSymbolic{SymReal}), (BasicSymbolic{SymReal}, CNum),
-            (CNum, BasicSymbolic{TreeReal}), (BasicSymbolic{TreeReal}, CNum),
+            (CNum, SymbolicT), (SymbolicT, CNum),
         )
         @eval function (::$(typeof(f)))(x1::$T1, x2::$T2)
             return CNum($f(unwrap(x1), unwrap(x2)), Val(false))
@@ -105,15 +113,23 @@ end
 Base.hypot(x::CNum, y::CNum) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
 Base.hypot(x::CNum, y::Num) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
 Base.hypot(x::Num, y::CNum) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
-Base.hypot(x::CNum, y::Number) = Num(hypot(unwrap(x), y), Val(false))
-Base.hypot(x::Number, y::CNum) = Num(hypot(x, unwrap(y)), Val(false))
+Base.hypot(x::CNum, y::SymbolicT) = Num(hypot(unwrap(x), y), Val(false))
+Base.hypot(x::SymbolicT, y::CNum) = Num(hypot(x, unwrap(y)), Val(false))
+Base.hypot(x::CNum, y::Number) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
+Base.hypot(x::Number, y::CNum) = Num(hypot(unwrap(x), unwrap(y)), Val(false))
 LinearAlgebra.norm(x::CNum) = abs(x)
 LinearAlgebra.norm(x::CNum, p::Real) = abs(x)
 LinearAlgebra.norm(x::CNum, p::Num) = abs(x)
 
 Base.sincospi(x::CNum) = (sinpi(x), cospi(x))
-Base.numerator(x::CNum) = CNum(unwrap(numerator(unwrap(x))), Val(false))
-Base.denominator(x::CNum) = CNum(unwrap(denominator(unwrap(x))), Val(false))
+function Base.numerator(x::CNum)
+    raw = unwrap(x)
+    return isdiv(raw) ? CNum(raw.num, Val(false)) : x
+end
+function Base.denominator(x::CNum)
+    raw = unwrap(x)
+    return isdiv(raw) ? CNum(raw.den, Val(false)) : COMMON_ONE_CNUM
+end
 # Resolve ambiguities with Base's integer and rational powers.
 Base.:^(x::CNum, p::Integer) = CNum(unwrap(x)^p, Val(false))
 Base.:^(x::CNum, p::Rational) = CNum(unwrap(x)^p, Val(false))
@@ -124,8 +140,8 @@ Base.:^(::Irrational{:ℯ}, x::CNum) = CNum(exp(unwrap(x)), Val(false))
 polygamma(m::Integer, x::CNum) = CNum(polygamma(m, unwrap(x)), Val(false))
 
 # Base builds `cis`/`cispi` from `sincos`, which would split the result into Cartesian parts.
-Base.cis(x::Num) = CNum(exp(im * unwrap(x)), Val(false))
-Base.cis(x::CNum) = CNum(exp(im * unwrap(x)), Val(false))
+Base.cis(x::Num) = CNum(cis(unwrap(x)), Val(false))
+Base.cis(x::CNum) = CNum(cis(unwrap(x)), Val(false))
 Base.cispi(x::Num) = CNum(cispi(unwrap(x)), Val(false))
 Base.cispi(x::CNum) = CNum(cispi(unwrap(x)), Val(false))
 
@@ -133,41 +149,49 @@ Base.iszero(x::CNum) = SymbolicUtils._iszero(unwrap(x))
 Base.isone(x::CNum) = SymbolicUtils._isone(unwrap(x))
 function Base.isreal(x::CNum)
     raw = unwrap(x)
-    symtype(raw) <: Real && return true
+    T = symtype(raw)
+    (T === Real || T <: Real) && return true
     SymbolicUtils.isconst(raw) && return isreal(unwrap_const(raw))
     return false
 end
-Base.isinf(x::CNum) =
-    SymbolicUtils.isconst(unwrap(x)) && isinf(unwrap_const(unwrap(x)))
-Base.isnan(x::CNum) =
-    SymbolicUtils.isconst(unwrap(x)) && isnan(unwrap_const(unwrap(x)))
-Base.isfinite(x::CNum) =
-    !SymbolicUtils.isconst(unwrap(x)) || isfinite(unwrap_const(unwrap(x)))
+function Base.isinf(x::CNum)
+    raw = unwrap(x)
+    return SymbolicUtils.isconst(raw) && isinf(unwrap_const(raw))
+end
+function Base.isnan(x::CNum)
+    raw = unwrap(x)
+    return SymbolicUtils.isconst(raw) && isnan(unwrap_const(raw))
+end
+function Base.isfinite(x::CNum)
+    raw = unwrap(x)
+    return !SymbolicUtils.isconst(raw) || isfinite(unwrap_const(raw))
+end
 function Base.isinteger(x::CNum)
     raw = unwrap(x)
     symtype(raw) <: Integer && return true
     return SymbolicUtils.isconst(raw) && isinteger(unwrap_const(raw))
 end
 
-function Base.isapprox(a::CNum, b::CNum; kw...)
+function _isapprox_cnum(a, b; kw...)
     va, vb = value(a), value(b)
-    if !(va isa BasicSymbolic{VartypeT}) && !(vb isa BasicSymbolic{VartypeT})
+    if !(va isa SymbolicT) && !(vb isa SymbolicT)
         return isapprox(va, vb; kw...)
     end
     err = value(a - b)
-    err isa BasicSymbolic{VartypeT} && return false
+    err isa SymbolicT && return false
     return isapprox(err, 0.0; kw...)
 end
-Base.isapprox(a::CNum, b::Number; kw...) = isapprox(a, CNum(b); kw...)
-Base.isapprox(a::Number, b::CNum; kw...) = isapprox(CNum(a), b; kw...)
+Base.isapprox(a::CNum, b::CNum; kw...) = _isapprox_cnum(a, b; kw...)
+Base.isapprox(a::CNum, b::Number; kw...) = _isapprox_cnum(a, b; kw...)
+Base.isapprox(a::Number, b::CNum; kw...) = _isapprox_cnum(a, b; kw...)
 
-const COMMON_ZERO_CNUM = CNum(COMMON_ZERO)
-const COMMON_ONE_CNUM = CNum(COMMON_ONE)
+const COMMON_ZERO_CNUM = CNum(COMMON_ZERO, Val(false))
+const COMMON_ONE_CNUM = CNum(COMMON_ONE, Val(false))
 Base.zero(::CNum) = COMMON_ZERO_CNUM
 Base.zero(::Type{CNum}) = COMMON_ZERO_CNUM
 Base.one(::CNum) = COMMON_ONE_CNUM
 Base.one(::Type{CNum}) = COMMON_ONE_CNUM
-Base.eps(::Type{CNum}) = COMMON_ZERO_CNUM
+Base.eps(::Type{CNum}) = COMMON_ZERO_NUM
 
 Base.promote_rule(::Type{CNum}, ::Type{CNum}) = CNum
 Base.promote_rule(::Type{T}, ::Type{CNum}) where {T <: Number} = CNum
@@ -187,16 +211,18 @@ end
 
 # Symbolic equality (mirrors `Num` without defining ordering `<`, `<=`, etc.).
 for f in (:(==), :(!=))
-    @eval Base.$f(a::CNum, b::CNum) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val))
+    @eval Base.$f(a::CNum, b::CNum) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val, Val(false)))
     for T in (Number, AbstractFloat, Complex, AbstractIrrational, Num, BasicSymbolic)
         @eval begin
-            Base.$f(a::CNum, b::$T) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val))
-            Base.$f(a::$T, b::CNum) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val))
+            Base.$f(a::CNum, b::$T) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val, Val(false)))
+            Base.$f(a::$T, b::CNum) = (val = $f(value(a), value(b)); val isa Bool ? val : Num(val, Val(false)))
         end
     end
 end
 
 # Match `Num`'s hash/isequal contract so `CNum` keys interoperate with `Dict{BasicSymbolic}`.
+# `CNum` and `Complex{Num}` are distinct under `isequal` to preserve `isequal => hash`
+# because `Base.hash(::Complex{Num})` hashes Cartesian parts rather than `unwrap`.
 Base.hash(x::CNum, h::UInt) = hash(unwrap(x), h)::UInt
 Base.isequal(a::CNum, b::CNum) = isequal(value(a), value(b))::Bool
 Base.isequal(a::CNum, b::Num) = isequal(value(a), value(b))::Bool
@@ -221,19 +247,28 @@ for T in (Real, Complex, BasicSymbolic, Num)
 end
 
 # Scalar conditionals with CNum and Complex{Num} branches.
-Base.ifelse(x::Num, y::CNum, z) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::CNum, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::CNum, z::Num) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::Num, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::CNum, z) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(false))
+Base.ifelse(x::Num, y, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(false))
+Base.ifelse(x::Num, y::CNum, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(false))
+Base.ifelse(x::Num, y::CNum, z::Num) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(false))
+Base.ifelse(x::Num, y::Num, z::CNum) = CNum(ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(false))
 Base.ifelse(x::Num, y::CNum, z::Complex{Num}) = ifelse(x, y, CNum(z))
 Base.ifelse(x::Num, y::Complex{Num}, z::CNum) = ifelse(x, CNum(y), z)
 Base.ifelse(x::Num, y::Complex{Num}, z::Complex{Num}) =
     Complex{Num}(ifelse(x, real(y), real(z)), ifelse(x, imag(y), imag(z)))
+Base.ifelse(x::Num, y::Complex{Num}, z::Num) =
+    Complex{Num}(ifelse(x, real(y), z), ifelse(x, imag(y), COMMON_ZERO_NUM))
+Base.ifelse(x::Num, y::Num, z::Complex{Num}) =
+    Complex{Num}(ifelse(x, y, real(z)), ifelse(x, COMMON_ZERO_NUM, imag(z)))
+Base.ifelse(x::Num, y::Complex{Num}, z::Real) =
+    Complex{Num}(ifelse(x, real(y), z), ifelse(x, imag(y), COMMON_ZERO_NUM))
+Base.ifelse(x::Num, y::Real, z::Complex{Num}) =
+    Complex{Num}(ifelse(x, y, real(z)), ifelse(x, COMMON_ZERO_NUM, imag(z)))
 
 function Base.show(io::IO, x::CNum)
     warn_load_latexify()
-    return show(io, unwrap_const(unwrap(x)))
+    val = unwrap_const(unwrap(x))
+    return show_numwrap[] ? print(io, :(CNum($val))) : show(io, val)
 end
 
 function Base.alignment(io::IO, x::CNum)
@@ -242,20 +277,21 @@ function Base.alignment(io::IO, x::CNum)
 end
 
 function Base.Docs.getdoc(x::CNum)
-    x = unwrap(x)
+    raw = unwrap(x)
     strings = [
         "A variable of type Symbolics.CNum (CNum wraps symbolic expressions with numeric symtype)";
         "# Metadata"
     ]
-    for (key, val) in collect(pairs(x.metadata))
-        push!(strings, string(string(key), ": ", string(val)))
+    md = SymbolicUtils.isconst(raw) ? nothing : raw.metadata
+    if md !== nothing
+        for (key, val) in pairs(md)
+            push!(strings, string(key, ": ", val))
+        end
     end
     return Markdown.parse(join(strings, "\n\n  "))
 end
 
-function SymbolicUtils.simplify(x::CNum; expand = false, kw...)
-    return wrap(SymbolicUtils.simplify(unwrap(x); expand, kw...))
-end
+SymbolicUtils.simplify(x::CNum; kw...) = wrap(SymbolicUtils.simplify(unwrap(x); kw...))
 SymbolicUtils.simplify_fractions(x::CNum; kw...) = wrap(SymbolicUtils.simplify_fractions(unwrap(x); kw...))
 SymbolicUtils.expand(x::CNum) = wrap(SymbolicUtils.expand(unwrap(x)))
 SymbolicUtils.Code.toexpr(x::CNum) = SymbolicUtils.Code.toexpr(unwrap(x))
@@ -279,16 +315,6 @@ end
 
 function (s::SymbolicUtils.Substituter)(x::CNum)
     return wrap(s(unwrap(x)))
-end
-
-# Restricting the storage types avoids ambiguities with LinearAlgebra's strided `lu`.
-function LinearAlgebra.lu(
-        A::Union{
-            Adjoint{<:CNum}, Transpose{<:CNum},
-            Array{<:CNum},
-        }; check = true, kw...
-    )
-    return sym_lu(A; check = check)
 end
 
 Base.exp(A::Matrix{CNum}) = wrap(exp(SConst(A)))

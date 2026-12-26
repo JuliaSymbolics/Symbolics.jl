@@ -337,10 +337,6 @@ julia> laplace(2cos(t)*sin(t), f, t, F, s; trig_reduce=true)
 2 / (4 + s^2)
 ```
 """
-function laplace(expr::CNum, f, t, F, s; kwargs...)
-    return wrap(laplace(unwrap(expr), f, t, F, s; kwargs...))
-end
-
 function laplace(expr, f, t, F, s; rules = nothing, trig_reduce = false)
     expr = expand(expr)
 
@@ -407,6 +403,10 @@ function laplace(expr, f, t, F, s; rules = nothing, trig_reduce = false)
     end
 
     return result
+end
+
+function laplace(expr::CNum, f, t, F, s; kwargs...)
+    return wrap(laplace(unwrap(expr), f, t, F, s; kwargs...))
 end
 
 function laplace(expr::Equation, f, t, F, s; kwargs...)

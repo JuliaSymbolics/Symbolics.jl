@@ -186,7 +186,22 @@ Returns a tuple of two elements:
 polynomial_coeffs(expr, vars) = semipolynomial_form(expr, vars, Inf)
 
 function _wrap_semipoly_coefficients(xs)
-    isempty(xs) && return Num[]
+    isempty(xs) && return similar(xs, Num)
+    if xs isa AbstractArray{SymbolicT}
+        if all(_is_real_symtype, xs)
+            out = similar(xs, Num)
+            for i in eachindex(xs, out)
+                out[i] = Num(xs[i], Val(false))
+            end
+            return out
+        elseif all(x -> symtype(x) <: Number, xs)
+            out = similar(xs, CNum)
+            for i in eachindex(xs, out)
+                out[i] = CNum(xs[i], Val(false))
+            end
+            return out
+        end
+    end
     ys = wrap.(xs)
     T = mapreduce(typeof, promote_type, ys)
     return T.(ys)

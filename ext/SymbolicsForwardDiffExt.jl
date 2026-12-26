@@ -410,6 +410,10 @@ const COMB_MESSAGE = "a partial derivative of diraccomb(t, T) needs a symbolic a
 # promotion #
 #-----------#
 
+# `cis`/`cispi` on `Num` return atomic `CNum`, whereas ForwardDiff expects `Complex{Dual}`.
+Base.cis(x::Dual{T, Num}) where {T} = Complex(cos(x), sin(x))
+Base.cispi(x::Dual{T, Num}) where {T} = Complex(cospi(x), sinpi(x))
+
 # needed to avoid ambiguities
 Base.promote_rule(::Type{Dual{T, V, N}}, ::Type{Num}) where {T, V, N} = Dual{T, promote_type(V, Num), N}
 

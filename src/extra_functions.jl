@@ -102,9 +102,29 @@ for f in (
         SpecialFunctions.besseli, SpecialFunctions.besselj,
         SpecialFunctions.besselk, SpecialFunctions.bessely,
     )
+    @eval (f::$(typeof(f)))(a::Num, b::AbstractFloat) = invoke(f, Tuple{Num, Real}, a, b)
+end
+# Complex-capable diadic SpecialFunctions widen `(Num, Complex)` / `(Complex, Num)` to `CNum`
+# instead of falling into `Num`'s `(Num, Number)` `@number_methods` wrapper.
+for f in (
+        SpecialFunctions.besseli, SpecialFunctions.besselj,
+        SpecialFunctions.besselk, SpecialFunctions.bessely,
+        SpecialFunctions.hankelh1, SpecialFunctions.hankelh2,
+        SpecialFunctions.polygamma, SpecialFunctions.beta,
+        SpecialFunctions.logbeta, SpecialFunctions.expint,
+    )
     @eval begin
-        (f::$(typeof(f)))(a::Num, b::AbstractFloat) = invoke(f, Tuple{Num, Real}, a, b)
-        (f::$(typeof(f)))(a::Num, b::Complex) = wrap(f(unwrap(a), b))
+        (f::$(typeof(f)))(a::Num, b::Complex) = CNum(f(unwrap(a), unwrap(b)), Val(false))
+        (f::$(typeof(f)))(a::Complex, b::Num) = CNum(f(unwrap(a), unwrap(b)), Val(false))
+    end
+end
+# Real-only diadic ops must not silently accept `CNum` or `Complex` via `Num`'s `(Num, Number)` fallback.
+for f in (max, min, atan, mod, rem, copysign, NaNMath.pow, NaNMath.atanh)
+    for T in (CNum, Complex)
+        @eval begin
+            (::$(typeof(f)))(a::Num, b::$T) = throw(MethodError($f, (a, b)))
+            (::$(typeof(f)))(a::$T, b::Num) = throw(MethodError($f, (a, b)))
+        end
     end
 end
 for T in (Signed, Rational, Float32, Float64)
