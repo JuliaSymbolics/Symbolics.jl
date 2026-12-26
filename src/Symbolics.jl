@@ -249,7 +249,6 @@ include("symstruct.jl")
 include("recordliteral.jl")
 include("symzero.jl")
 
-import Libdl
 include("build_function.jl")
 include("codegen_fn.jl")
 export build_function
