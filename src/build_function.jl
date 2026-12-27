@@ -786,7 +786,7 @@ function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(),
         lhsname = :du, rhsnames = [Symbol("MTK$i") for i in 1:length(args)],
-        cardano = false
+        cardano = nothing
     )
     O = value(O)
     O isa BasicSymbolic || return O
@@ -802,13 +802,20 @@ function numbered_expr(
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
-            if cardano && op === ssqrt
+            if cardano !== nothing && op === ssqrt
                 radicand = only(arguments(O))
                 matched = _match_common_pow_sum(radicand)
                 if matched !== nothing
+                    ne(x) = numbered_expr(x, varnumbercache, args...; offset, lhsname, rhsnames, varordering)
+                    is_input(x) = (issym(operation(x)) || operation(x) === getindex) && haskey(varnumbercache, x)
+                    unsafe(x) = iscall(x) && !(operation(x) in (+, -, *, /, ^)) && !is_input(x)
+                    # The fallback repeats arithmetic only. Lower an ineligible radicand once.
+                    if SymbolicUtils.query(unsafe, radicand; recurse = !is_input)
+                        return Expr(:call, :ssqrt, ne(radicand))
+                    end
                     n1, d1, n2, c1, c2, scale = matched
-                    ne(x) = numbered_expr(x, varnumbercache, args...; offset, lhsname, rhsnames, varordering, cardano)
-                    return :(sqrt(symbolics_cardano_disc($(ne(n1)), $(ne(d1)), $(ne(n2)), $c1, $c2, $scale, $(ne(radicand)))))
+                    cardano.used[] = true
+                    return :(sqrt($(cardano.name)($(ne(n1)), $(ne(d1)), $(ne(n2)), $c1, $c2, $scale, $(ne(radicand)))))
                 end
             end
             Expr(
@@ -857,11 +864,9 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 
 # Combine the cube and square before division to preserve cancellation without
 # expanding the coefficient expressions.
-const c_cardano_disc_source = """
-#ifndef SYMBOLICS_CARDANO_DISC
-#define SYMBOLICS_CARDANO_DISC
+c_cardano_disc_source(name) = """
 #include <float.h>
-static double symbolics_cardano_disc(double n1, double d1, double n2, double c1, double c2, double scale, double fallback) {
+static double $name(double n1, double d1, double n2, double c1, double c2, double scale, double fallback) {
   double c1n1 = c1 * n1;
   double c1n1_sq = c1n1 * n1;
   double c2n2 = c2 * n2;
@@ -884,7 +889,6 @@ static double symbolics_cardano_disc(double n1, double d1, double n2, double c1,
   }
   return fallback;
 }
-#endif
 """
 
 function _cardano_power(term, coeff)
@@ -1129,6 +1133,14 @@ function _build_function(
     end
 
 
+    helper_index = 0
+    helper_name = Symbol("symbolics_cardano_disc_", helper_index, "_", fname)
+    argument_names = Symbol.(rhsnames)
+    while helper_name == Symbol(lhsname) || helper_name in argument_names
+        helper_index += 1
+        helper_name = Symbol("symbolics_cardano_disc_", helper_index, "_", fname)
+    end
+    cardano = (; name = helper_name, used = Ref(false))
     varnumbercache = buildvarnumbercache(args...)
     equations = Vector{String}()
     for col in 1:size(ex, 2)
@@ -1139,14 +1151,14 @@ function _build_function(
                 lhsname = lhsname,
                 rhsnames = rhsnames,
                 offset = -1,
-                cardano = true
+                cardano
             ) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
     argstrs = join(vcat("double* $(lhsname)", [typeof(args[i]) <: AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]), ", ")
-    helpers = any(contains("symbolics_cardano_disc("), equations) ? c_cardano_disc_source : ""
+    helpers = cardano.used[] ? c_cardano_disc_source(cardano.name) : ""
 
     ccode = """
     #include <math.h>

@@ -1,4 +1,5 @@
 using Symbolics, Test
+using Nemo: Nemo
 using ReferenceTests
 
 # The ordering of operands within commutative `+` and `*` in the generated code
@@ -265,7 +266,7 @@ end
     @test occursin("symbolics_cardano_disc", general_code)
     @test occursin("symbolics_cardano_disc", depressed_code)
 
-    # Compile all three functions in one translation unit to verify helper guard.
+    # Compile all three functions in one translation unit to check helper names.
     driver = """
     #include <stdio.h>
     #include <math.h>
@@ -346,6 +347,99 @@ end
     with_compiled_c(dep_sub_code, dep_sub_driver) do executable
         r = parse(Float64, readchomp(`$executable`))
         @test isfinite(r) && isapprox(r, -2.0; rtol = sqrt(eps(Float64)))
+    end
+end
+
+@testset "CTarget nested Cardano radicals" begin
+    @variables x
+    radical(x) = Num(Symbolics.ssqrt(1 + (1 // 27) * x^3))
+    nested(depth) = foldl((r, _) -> radical(r), 1:depth; init = x)
+    shallow = build_function(nested(4), x; target = Symbolics.CTarget())
+    deep = build_function(nested(10), x; target = Symbolics.CTarget())
+    @test ncodeunits(deep) <= 3 * ncodeunits(shallow)
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r;
+        diffeqf(&r, 0.5);
+        printf("%.17g\\n", r);
+        return 0;
+    }
+    """
+    with_compiled_c(shallow, driver) do executable
+        expected = foldl((r, _) -> sqrt(1 + r^3 / 27), 1:4; init = 0.5)
+        @test parse(Float64, readchomp(`$executable`)) ≈ expected
+    end
+end
+
+cardano_test_coefficient(y) = y
+@register_symbolic cardano_test_coefficient(y)
+
+@testset "CTarget Cardano callbacks" begin
+    @variables z a x y
+    root = first(symbolic_solve(z^3 + a * z + x, z))
+    code = build_function(
+        [substitute(root, Dict(a => cardano_test_coefficient(y)))], x, y;
+        target = Symbolics.CTarget()
+    )
+    callback = """
+    static int calls;
+    static double step;
+    static double cardano_test_coefficient(double y) {
+        return y + step * calls++;
+    }
+    """
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r;
+        diffeqf(&r, 2.0, 1.0);
+        printf("%.17g %d\\n", r, calls);
+        calls = 0;
+        step = 0.25;
+        diffeqf(&r, 2.0, 1.0);
+        printf("%.17g %d\\n", r, calls);
+        return 0;
+    }
+    """
+    with_compiled_c(callback, code, driver) do executable
+        pure, pure_calls, stateful, stateful_calls = parse.(Float64, split(readchomp(`$executable`)))
+        @test pure ≈ -1.0
+        @test pure_calls == 2
+        branch(a, sign) = cbrt(-1 + sign * sqrt(1 + a^3 / 27))
+        expected = (
+            branch(1.0, 1) + branch(1.25, -1),
+            branch(1.25, 1) + branch(1.0, -1),
+        )
+        @test any(r -> stateful ≈ r, expected)
+        @test stateful_calls == 2
+    end
+end
+
+@testset "CTarget Cardano helper names" begin
+    @variables x
+    radical = Num(Symbolics.ssqrt(1 + (1 // 27) * x^3))
+    named = build_function(
+        radical, x; target = Symbolics.CTarget(), fname = :symbolics_cardano_disc
+    )
+    default = build_function(
+        radical, x; target = Symbolics.CTarget(),
+        lhsname = :symbolics_cardano_disc_0_diffeqf, rhsnames = [:symbolics_cardano_disc_1_diffeqf]
+    )
+    driver = """
+    #include <stdio.h>
+    int main(void) {
+        double r1, r2;
+        symbolics_cardano_disc(&r1, 3.0);
+        diffeqf(&r2, 3.0);
+        printf("%.17g %.17g\\n", r1, r2);
+        return 0;
+    }
+    """
+    with_compiled_c(named, default, driver) do executable
+        r1, r2 = parse.(Float64, split(readchomp(`$executable`)))
+        @test r1 ≈ sqrt(2)
+        @test r2 ≈ sqrt(2)
     end
 end
 
