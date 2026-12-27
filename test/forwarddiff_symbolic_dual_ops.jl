@@ -34,7 +34,13 @@ for f in SymbolicUtils.monadic
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
-    @test isequal(SymbolicUtils.evaluate(fd), SymbolicUtils.evaluate(sym))
+    if f in (cis, cispi)
+        at_point = Dict(x => 0.125)
+        @test Symbolics.value(substitute(fd, at_point; fold = Val(true))) ≈
+            Symbolics.value(substitute(sym, at_point; fold = Val(true)))
+    else
+        @test isequal(SymbolicUtils.evaluate(fd), SymbolicUtils.evaluate(sym))
+    end
 end
 
 # These are evaluated numerically. For some reason isequal evaluates to false for the symbolic expressions.
@@ -200,15 +206,7 @@ end
 end
 
 @testset "complex-valued and phase monadic ops" begin
-    @variables x
-    cx = cis(x)
-    cpx = cispi(x)
-    @test cx isa Complex{Num}
-    @test cpx isa Complex{Num}
-    @test isequal(real(cx), cos(x))
-    @test isequal(imag(cx), sin(x))
-    @test isequal(real(cpx), cospi(x))
-    @test isequal(imag(cpx), sinpi(x))
+    @variables x y
     @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
 
     xu = Symbolics.unwrap(x)
@@ -218,13 +216,25 @@ end
     @test isequal((@derivative_rule cispi(x) 1), cispi_rule)
 
     for (f, rule, scale) in ((cis, cis_rule, 1), (cispi, cispi_rule, π))
+        wrapped_phase = f(x)
+        @test wrapped_phase isa Complex{Num}
+        staged = substitute(wrapped_phase, Dict(x => x + im * y))
+        for point in (0.125, 0.125 + 0.25im, 0.125 + 50im)
+            evaluated = Symbolics.value(substitute(wrapped_phase, Dict(x => point); fold = Val(true)))
+            @test evaluated ≈ f(point)
+            values = Dict(x => real(point), y => imag(point))
+            @test Symbolics.value(substitute(staged, values; fold = Val(true))) ≈ f(point)
+        end
+
         phase = term(f, xu; type = Complex{Real}, shape = shape(xu))
         slope = expand_derivatives(Differential(xu)(phase))
+        wrapped_slope = expand_derivatives(Differential(x)(wrapped_phase))
         @test isequal(slope, rule)
         for point in (0.0f0, BigFloat(0), BigFloat(1) / 8)
             evaluated = Symbolics.value(substitute(slope, Dict(xu => point); fold = Val(true)))
             @test evaluated isa Complex{typeof(point)}
             @test evaluated ≈ im * oftype(point, scale) * f(point)
+            @test Symbolics.value(substitute(wrapped_slope, Dict(x => point); fold = Val(true))) ≈ evaluated
         end
     end
 

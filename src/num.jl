@@ -49,14 +49,22 @@ end
 # causing `Num(::Any)` to infer as `::Any`
 Num(x::DomainSets.Point{<:Number}) = Num(x.x)::Num
 
-# `cis` and `cispi` return complex values for real arguments, so skip them here
-# and let `Base` return `Complex{Num}` instead of wrapping `Complex{Real}` in `Num`.
+# `cis` and `cispi` use an explicitly complex wrapper below.
 SymbolicUtils.@number_methods(
     Num,
     Num(f(unwrap(a)), Val(false)),
     Num(f(unwrap(a), unwrap(b)), Val(false)),
     [conj, real, transpose, +, -, *, ^, //, /, \, isfinite, cis, cispi]
 )
+
+# Keep the phase operation intact so complex inputs use Base's stable evaluation.
+function _phase_term(f, x::BasicSymbolic{VartypeT})
+    SymbolicUtils.isconst(x) && return Const{VartypeT}(f(unwrap_const(x)))
+    return term(f, x; type = Complex{Real}, shape = shape(x))
+end
+
+Base.cis(x::Num) = Complex{Num}(_phase_term(cis, unwrap(x)))
+Base.cispi(x::Num) = Complex{Num}(_phase_term(cispi, unwrap(x)))
 
 Base.:+(x::Num) = x
 function Base.:+(x1::Num, xs::Real...)
