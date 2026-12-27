@@ -16,8 +16,11 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
             roots = []
             new_var = gensym()
             new_var = (@variables $new_var)[1]
+            local_assumptions = Any[]
             if Base.get_extension(Symbolics, :SymbolicsNemoExt) !== nothing
-                lhs_roots = solve_univar(lhs - new_var, var)
+                lhs_roots = task_local_storage(SOLVE_ASSUMPTIONS_KEY, local_assumptions) do
+                    solve_univar(lhs - new_var, var)
+                end
             else
                 a, b, islin = linear_expansion(lhs - new_var, var)
                 if islin
@@ -44,6 +47,20 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
                         push!(roots, substitute(lhs_roots[i], Dict(new_var => rhs[j]), fold = Val(false)))
                     end
                 end
+            end
+
+            resolved_assumptions = Any[]
+            for j in eachindex(rhs)
+                for condition in local_assumptions
+                    resolved = SymbolicUtils.unwrap_const(substitute(condition, Dict(new_var => rhs[j]), fold = Val(true)))
+                    isequal(resolved, true) && continue
+                    if !any(c -> isequal(c, resolved), resolved_assumptions)
+                        push!(resolved_assumptions, resolved)
+                    end
+                end
+            end
+            for condition in resolved_assumptions
+                record_assumption(condition)
             end
             return roots, conditions
         end
@@ -142,7 +159,8 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
                 )
                 record_assumption(
                     SymbolicUtils.term(isinteger, unwrap(new_var); type = Bool),
-                    string(new_var) * " ϵ" * " Ζ")
+                    string(new_var) * " ϵ" * " Ζ"
+                )
             else
                 rhs = map(sol -> invop(sol), rhs)
             end

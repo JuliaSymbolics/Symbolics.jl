@@ -825,7 +825,7 @@ end
 end
 
 @testset "symbolic_solve can return its assumptions" begin
-    @variables x A1 A4
+    @variables x A1 A4 b
     key = Symbolics.SOLVE_ASSUMPTIONS_KEY
     collecting() = haskey(task_local_storage(), key)
     # Truth value of a symbolic condition at a point.
@@ -848,8 +848,13 @@ end
         @test length(assumptions) == 1
         c = only(assumptions)
         @test !(c isa Bool)
-        @test holds(c, Dict(A1 => 2, A4 => 3)) === true
+        point = Dict(A1 => 2, A4 => 3)
+        @test holds(c, point) === true
         @test holds(c, Dict(A1 => 2, A4 => 0)) === false
+        for root in sols
+            root_at_point = eval(Symbolics.toexpr(substitute(root, point; fold = Val(true))))
+            @test abs(4root_at_point^4 + 9) < 1.0e-8
+        end
     end
 
     @testset "an input without assumptions gives an empty list" begin
@@ -869,6 +874,37 @@ end
         declared = Set(only(SymbolicUtils.arguments(c)) for c in assumptions)
         @test isequal(extra, declared)
         @test length(declared) == length(assumptions)
+    end
+
+    @testset "composed solves resolve assumptions to their branch" begin
+        numeric_sols, numeric_assumptions = symbolic_solve(
+            log(x^4 + x) ~ 0, x; return_assumptions = true
+        )
+        @test length(numeric_sols) == 4
+        @test isempty(numeric_assumptions)
+
+        _, parametric_assumptions = symbolic_solve(
+            log(x^4 + x) ~ b, x; return_assumptions = true
+        )
+        input_vars = Set([value(x), value(b)])
+        @test !isempty(parametric_assumptions)
+        @test all(
+            c -> all(v -> v in input_vars, Symbolics.get_variables(c)),
+            parametric_assumptions
+        )
+
+        periodic_sols, periodic_assumptions = symbolic_solve(
+            cos(x^4 + x) ~ 1 // 2, x; return_assumptions = true
+        )
+        solution_vars = Set(
+            v for sol in periodic_sols for v in Symbolics.get_variables(sol)
+        )
+        allowed_vars = union(solution_vars, Set([value(x)]))
+        @test !isempty(periodic_assumptions)
+        @test all(
+            c -> all(v -> v in allowed_vars, Symbolics.get_variables(c)),
+            periodic_assumptions
+        )
     end
 
     @testset "consecutive calls do not accumulate" begin
@@ -905,6 +941,14 @@ end
             fetch(Threads.@spawn haskey(task_local_storage(), key))
         end
         @test seen === false
+    end
+
+    @testset "caller task-local entries do not collide" begin
+        task_local_storage(:symbolic_solve_assumptions, :application_state) do
+            roots = @test_logs (:info, r"Ζ") match_mode = :any symbolic_solve(cos(x) ~ 1 // 2, x)
+            @test !isempty(roots)
+            @test task_local_storage(:symbolic_solve_assumptions) === :application_state
+        end
     end
 end
 

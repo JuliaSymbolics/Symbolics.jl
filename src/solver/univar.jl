@@ -81,22 +81,30 @@ function get_roots_deg4(expression, x)
     eq_m = 8m^3 + 8(p) * m^2 + (2(p^2) - 8r)m - q^2
 
     roots_m = solve_univar(eq_m, m)
-    m = 0
 
     # Yassin: this thing is a problem for parametric
+    constant_m = nothing
+    parametric_m = nothing
     for root in roots_m
-        vars = get_variables(root)
-        if isempty(vars) && !SymbolicUtils._iszero(eval(toexpr(root)))
-            m = unwrap(copy(wrap(root)))
-            break
+        SymbolicUtils._iszero(root) && continue
+        if isempty(get_variables(root))
+            if !SymbolicUtils._iszero(eval(toexpr(root)))
+                constant_m = unwrap(copy(wrap(root)))
+                break
+            end
+        elseif parametric_m === nothing
+            parametric_m = root
         end
     end
-    if SymbolicUtils._iszero(m)
-        record_assumption(roots_m[1] != 0)
-        m = roots_m[1]
-    end
 
-    arr = get_yroots(m, p, q)
+    if constant_m !== nothing
+        arr = get_yroots(constant_m, p, q)
+    elseif parametric_m !== nothing
+        record_assumption(parametric_m != 0)
+        arr = get_yroots(parametric_m, p, q)
+    else
+        arr = get_yroots_biquadratic(p, r)
+    end
     for i in eachindex(arr)
         arr[i] -= unwrap(exact_div(b, 4a))
     end
@@ -114,6 +122,13 @@ function get_yroots(m, p, q)
     root1, root2 = get_deg2_with_coeffs(a, b1, c1)
     root3, root4 = get_deg2_with_coeffs(a, b2, c2)
     return [root1, root2, root3, root4]
+end
+
+function get_yroots_biquadratic(p, r)
+    z1, z2 = get_deg2_with_coeffs(1, p, r)
+    root1 = term(ssqrt, z1)
+    root2 = term(ssqrt, z2)
+    return [root1, -root1, root2, -root2]
 end
 
 function get_roots(expression, x)

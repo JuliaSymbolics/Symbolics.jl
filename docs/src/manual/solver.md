@@ -88,9 +88,10 @@ roots, assumptions = Symbolics.symbolic_solve(cos(x) ~ 1//2, x; return_assumptio
 assumptions
 ```
 
-Each condition is a symbolic boolean expression and is listed once; the vector
-is empty when no assumption was needed. Only the assumptions made by the task
-that calls `symbolic_solve` are collected.
+Each condition is a symbolic boolean expression and is listed once. An empty
+vector means that no condition was recorded, not that the solutions are
+unconditional. Only the assumptions made by the task that calls
+`symbolic_solve` are collected.
 
 ### SymPy Integration
 
