@@ -1512,6 +1512,17 @@ end
     @test sub.edges isa Symbolics.DataStructures.OrderedSet
 end
 
+@testset "Single reachable derivative path" begin
+    @variables x y
+    dg = Symbolics.DerivativeGraph(unwrap.([sin(x), y]), unwrap.([x, y]))
+    Symbolics.factor_subgraphs!(dg)
+    cache = Dict{Tuple{Int, Symbolics.Edge{Int32}}, Symbolics.SymbolicT}()
+
+    @test isequal(@inferred(Symbolics.evaluate_path(dg, 1, 1, cache)), unwrap(cos(x)))
+    @test (@allocated Symbolics.evaluate_path(dg, 1, 1, cache)) == 0
+    @test isequal(Symbolics.evaluate_path(dg, 1, 2, cache), Symbolics.COMMON_ZERO)
+end
+
 @testset "dstar_sparsejacobian" begin
     @variables x y z w t u[1:3]
 
