@@ -480,7 +480,9 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                 if !b_dirty
                     return a, t, true
                 end
-                b = SymbolicUtils.Add{VartypeT}(coeff, b_newdict; type, shape)
+                b_type = _is_real_symtype(type) ? type :
+                    foldl((T, (kk, vv)) -> promote_type(T, promote_type(symtype(kk), typeof(vv))), b_newdict; init = typeof(coeff))
+                b = SymbolicUtils.Add{VartypeT}(coeff, b_newdict; type = b_type, shape)
                 if !isempty(b_extras)
                     push!(b_extras, b)
                     b = SymbolicUtils.add_worker(VartypeT, b_extras)
@@ -520,7 +522,9 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                 end
                 if a === COMMON_ZERO
                     dirty || return (COMMON_ZERO, t, true)
-                    b = SymbolicUtils.Mul{VartypeT}(coeff, newdict; type, shape)
+                    b_type = _is_real_symtype(type) ? type :
+                        foldl((T, (kk, vv)) -> promote_type(T, SymbolicUtils.promote_symtype(^, symtype(kk), typeof(vv))), newdict; init = typeof(coeff))
+                    b = SymbolicUtils.Mul{VartypeT}(coeff, newdict; type = b_type, shape)
                     if !isempty(extras)
                         push!(extras, b)
                         b = SymbolicUtils.mul_worker(VartypeT, extras)
@@ -531,7 +535,9 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                     newdict = copy(dict)
                 end
                 delete!(newdict, k)
-                tmp = SymbolicUtils.Mul{VartypeT}(coeff, newdict; type, shape)
+                tmp_type = _is_real_symtype(type) ? type :
+                    foldl((T, (kk, vv)) -> promote_type(T, SymbolicUtils.promote_symtype(^, symtype(kk), typeof(vv))), newdict; init = typeof(coeff))
+                tmp = SymbolicUtils.Mul{VartypeT}(coeff, newdict; type = tmp_type, shape)
                 if !isempty(extras)
                     push!(extras, tmp)
                     tmp = SymbolicUtils.mul_worker(VartypeT, extras)
@@ -590,6 +596,10 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                     return (a1 + im * a2, b1 + im * b2, true)
                 end
                 return _linear_expansion_recurse(lex, args[1])
+            elseif (f === conj || f === real || f === imag) && _is_real_symtype(x)
+                a, b, islin = _linear_expansion_recurse(lex, args[1])
+                islin || return (COMMON_ZERO, COMMON_ZERO, false)
+                return (f(a), f(b), true)
             elseif f === LinearAlgebra.dot
                 a, b = args
                 sh = SymbolicUtils.shape(a)
@@ -637,8 +647,10 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
             end
             a, b, islin = _linear_expansion_recurse(lex, num)
             islin || return (COMMON_ZERO, COMMON_ZERO, false)
-            a = SymbolicUtils.Div{VartypeT}(a, den, false; type, shape)
-            b = SymbolicUtils.Div{VartypeT}(b, den, false; type, shape)
+            a_type = _is_real_symtype(type) ? type : SymbolicUtils.promote_symtype(/, symtype(a), symtype(den))
+            b_type = _is_real_symtype(type) ? type : SymbolicUtils.promote_symtype(/, symtype(b), symtype(den))
+            a = SymbolicUtils.Div{VartypeT}(a, den, false; type = a_type, shape)
+            b = SymbolicUtils.Div{VartypeT}(b, den, false; type = b_type, shape)
             return a, b, true
         end
         BSImpl.ArrayOp(; output_idx) => begin

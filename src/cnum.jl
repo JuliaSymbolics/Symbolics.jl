@@ -304,9 +304,6 @@ end
 SymbolicIndexingInterface.symbolic_type(::Type{CNum}) = ScalarSymbolic()
 SymbolicIndexingInterface.hasname(x::CNum) = hasname(unwrap(x))
 SymbolicIndexingInterface.getname(x::CNum) = getname(unwrap(x))
-function SymbolicIndexingInterface.symbolic_evaluate(x::CNum, d::Dict; kw...)
-    return SymbolicIndexingInterface.symbolic_evaluate(unwrap(x), d; kw...)
-end
 
 function (s::SymbolicUtils.Substituter)(x::CNum)
     return wrap(s(unwrap(x)))

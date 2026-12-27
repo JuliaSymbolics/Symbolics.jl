@@ -169,6 +169,10 @@ function get_differential_vars(e, varlist = nothing; sort::Bool = false)
 end
 
 get_differential_vars!(vars, e::SymbolicScalar, varlist = nothing) = get_differential_vars!(vars, value(e), varlist)
+function get_differential_vars!(vars, e::Complex{Num}, varlist = nothing)
+    get_differential_vars!(vars, real(e), varlist)
+    return get_differential_vars!(vars, imag(e), varlist)
+end
 get_differential_vars!(vars, e, varlist = nothing) = vars
 
 get_differential_vars!(vars, e::Number, varlist = nothing) = vars
@@ -285,6 +289,7 @@ function diff2term(O::SymbolicT)
 end
 diff2term(O::Num) = Num(diff2term(unwrap(O)))
 diff2term(O::CNum) = CNum(diff2term(unwrap(O)))
+diff2term(O::Complex{Num}) = Complex(diff2term(real(O)), diff2term(imag(O)))
 diff2term(O::Arr{T, N}) where {T, N} = Arr{T, N}(diff2term(unwrap(O)))
 
 const DIFF2TERM_SEPARATOR = 'ˍ'

@@ -52,11 +52,11 @@ D = Differential(t)
 hasnode(Symbolics.is_derivative, X + D(X) + D(X^2)) # returns `true`.
 ```
 """
-function hasnode(r::Function, y::Union{SymbolicScalar, BasicSymbolic})
+function hasnode(r::Function, y::Union{SymbolicScalar, Complex{Num}, BasicSymbolic})
     return _hasnode(r, y)
 end
-hasnode(r::SymbolicScalar, y::Union{SymbolicScalar, BasicSymbolic}) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
-hasnode(r::BasicSymbolic, y::Union{SymbolicScalar, BasicSymbolic}) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
+hasnode(r::SymbolicScalar, y::Union{SymbolicScalar, Complex{Num}, BasicSymbolic}) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
+hasnode(r::BasicSymbolic, y::Union{SymbolicScalar, Complex{Num}, BasicSymbolic}) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
 hasnode(r::Union{SymbolicScalar, BasicSymbolic, Function}, y::Number) = false
 
 function _hasnode(r, y)

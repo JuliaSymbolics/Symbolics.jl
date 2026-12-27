@@ -428,18 +428,30 @@ Base.promote_rule(::Type{Dual{T, V, N}}, ::Type{CNum}) where {T, V, N} =
     Complex{Dual{T, promote_type(V, Num), N}}
 Base.promote_rule(::Type{CNum}, ::Type{Dual{T, V, N}}) where {T, V, N} =
     Complex{Dual{T, promote_type(V, Num), N}}
+Base.promote_rule(::Type{Complex{Dual{T, V, N}}}, ::Type{CNum}) where {T, V, N} =
+    Complex{Dual{T, promote_type(V, Num), N}}
+Base.promote_rule(::Type{CNum}, ::Type{Complex{Dual{T, V, N}}}) where {T, V, N} =
+    Complex{Dual{T, promote_type(V, Num), N}}
 Base.convert(::Type{Complex{Dual{T, V, N}}}, x::CNum) where {T, V, N} =
     convert(Complex{Dual{T, V, N}}, Complex(x))
 
-for f in (:+, :-, :*, :/, :\, :^, :hypot)
+for f in (:+, :-, :*, :^, :hypot, :(==), :(!=), :isequal)
     @eval begin
         Base.$f(a::CNum, b::Dual) = Base.$f(Complex(a), b)
         Base.$f(a::Dual, b::CNum) = Base.$f(a, Complex(b))
+        Base.$f(a::CNum, b::Complex{<:Dual}) = Base.$f(Complex(a), b)
+        Base.$f(a::Complex{<:Dual}, b::CNum) = Base.$f(a, Complex(b))
     end
 end
-Base.:(==)(a::CNum, b::Dual) = Complex(a) == b
-Base.:(==)(a::Dual, b::CNum) = a == Complex(b)
-Base.isequal(a::CNum, b::Dual) = isequal(Complex(a), b)
-Base.isequal(a::Dual, b::CNum) = isequal(a, Complex(b))
+# Invert the divisor before multiplying so Base's Complex division does not call
+# `abs(::Dual{..., Num})` (which branches on symbolic `Num < 0`).
+Base.:/(a::CNum, b::Dual) = Complex(a) * inv(b)
+Base.:/(a::Dual, b::CNum) = a * Complex(inv(b))
+Base.:/(a::CNum, b::Complex{<:Dual}) = Complex(a) * inv(b)
+Base.:/(a::Complex{<:Dual}, b::CNum) = a * Complex(inv(b))
+Base.:\(a::CNum, b::Dual) = b / a
+Base.:\(a::Dual, b::CNum) = b / a
+Base.:\(a::CNum, b::Complex{<:Dual}) = b / a
+Base.:\(a::Complex{<:Dual}, b::CNum) = b / a
 
 end

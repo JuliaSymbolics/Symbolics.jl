@@ -644,5 +644,47 @@ _reg_cplx_fn(x::Complex) = abs2(x)
             @test op(x > 0, 1 + 2im, cart) isa Complex{Num}
         end
         @test Symbolics._array_eltype(Array) === Any
+
+        # Deep audit regressions: sparsity on complex arrays, nested FnType ::Complex,
+        # Base.in on CNum, LinearExpander symtype & conj/real/imag, sign(g(t)) w.r.t. real t,
+        # Complex{Num} boundary helpers.
+        f_c!(out, inp) = (out[1] = real(inp[1]) + im * imag(inp[2]); out[2] = abs2(inp[1]))
+        S_jac = Symbolics.jacobian_sparsity(f_c!, zeros(ComplexF64, 2), zeros(ComplexF64, 2))
+        @test Matrix(S_jac) == Bool[true true; true false]
+        S_hess = Symbolics.hessian_sparsity(v -> real(v[1])^2 + imag(v[2])^2, zeros(ComplexF64, 2))
+        @test Matrix(S_hess) == Bool[true false; false true]
+
+        @variables t_dep u_arr(t_dep)[1:3]::Complex f_vec(..)::Vector{Complex}
+        @test SymbolicUtils.symtype(unwrap(u_arr)) == Array{Complex{Real}, 1}
+        @test SymbolicUtils.symtype(unwrap(f_vec)).parameters[2] == Vector{Complex{Real}}
+
+        @test (z ∈ [w, 1 + im]) isa SymbolicUtils.BasicSymbolic
+        @test (z ∈ zv_arr) isa SymbolicUtils.BasicSymbolic
+
+        a_zx, b_zx, islin_zx = Symbolics.linear_expansion(z * x + y, z)
+        @test islin_zx && Symbolics.wrap(a_zx) isa Num && isequal(Symbolics.wrap(a_zx), x)
+        @test Symbolics.wrap(b_zx) isa Num && isequal(Symbolics.wrap(b_zx), y)
+        a_re, b_re, islin_re = Symbolics.linear_expansion(real((1 + 2im) * x + z), x)
+        @test islin_re && isone(a_re) && isequal(b_re, real(z))
+        a_im, b_im, islin_im = Symbolics.linear_expansion(imag((1 + 2im) * x + z), x)
+        @test islin_im && isequal(a_im, 2) && isequal(b_im, imag(z))
+        a_cj, b_cj, islin_cj = Symbolics.linear_expansion(conj((1 + 2im) * x + z), x)
+        @test islin_cj && isequal(a_cj, 1 - 2im) && isequal(b_cj, conj(z))
+
+        dsign = Symbolics.derivative(sign(x + im * (2x + 1)), x)
+        fsign = build_function(dsign, x; expression = Val(false))
+        t0, h = 0.43, 1.0e-7
+        @test fsign(t0) ≈ (sign((t0 + h) + im * (2 * (t0 + h) + 1)) - sign((t0 - h) + im * (2 * (t0 - h) + 1))) / (2h) atol = 1.0e-6
+
+        @test Symbolics.hasnode(a, cart)
+        @test Symbolics.hasnode(b, cart)
+        @test Symbolics.hasnode(isequal(unwrap(a)), cart)
+        Dx = Differential(x)
+        dcart = Complex(Dx(a), Dx(b))
+        @test length(Symbolics.get_differential_vars(dcart)) == 2
+        @test Symbolics.diff2term(dcart) isa Complex{Num}
+        @test Dn(cart) isa Complex{Num}
+        @test Symbolics.rename(Complex(z), :z_renamed) isa Complex{Num}
+        @test Symbolics.SymbolicIndexingInterface.symbolic_evaluate(cart, Dict(a => 1.0, b => 2.0)) == 1.0 + 2.0im
     end
 end

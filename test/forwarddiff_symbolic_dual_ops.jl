@@ -212,4 +212,20 @@ end
     @test Symbolics.value(substitute(d4, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ inv(1.5 - 0.7im)
     @test ForwardDiff.derivative(t -> promote(t, z)[1], 1.0) == 1
     @test isequal(ForwardDiff.derivative(t -> isequal(z, t) ? 0 : t, 0), 1)
+
+    # Complex{<:Dual} mixed with CNum must not trap Dual inside CNum and drop derivatives to 0.
+    d_exp = ForwardDiff.derivative(t -> exp(im * t) + z, 1.0)
+    @test Symbolics.value(substitute(d_exp, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ im * exp(1.0im)
+    d_cis = ForwardDiff.derivative(t -> cis(t) * z, 1.0)
+    @test Symbolics.value(substitute(d_cis, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ im * cis(1.0) * (1.5 - 0.7im)
+    d_sub = ForwardDiff.derivative(t -> z - exp(im * t), 1.0)
+    @test Symbolics.value(substitute(d_sub, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ -im * exp(1.0im)
+    d_div = ForwardDiff.derivative(t -> cis(t) / z, 1.0)
+    @test Symbolics.value(substitute(d_div, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ im * cis(1.0) / (1.5 - 0.7im)
+    d_div2 = ForwardDiff.derivative(t -> z / cis(t), 1.0)
+    @test Symbolics.value(substitute(d_div2, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ -im * (1.5 - 0.7im) / cis(1.0)
+    d_muladd = ForwardDiff.derivative(t -> muladd(z, t, exp(im * t)), 1.0)
+    @test Symbolics.value(substitute(d_muladd, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ (1.5 - 0.7im) + im * exp(1.0im)
+    @test ForwardDiff.derivative(t -> promote(exp(im * t), z)[1], 1.0) ≈ im * exp(1.0im)
+    @test isequal(ForwardDiff.derivative(t -> (z != t) ? t : 0, 1.0), 1)
 end

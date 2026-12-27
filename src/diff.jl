@@ -109,6 +109,7 @@ function (Dn::NormalDerivative)(x::BasicSymbolic{VartypeT})
 end
 (Dn::NormalDerivative)(x::Num) = Num(Dn(unwrap(x)))
 (Dn::NormalDerivative)(x::CNum) = CNum(Dn(unwrap(x)))
+(Dn::NormalDerivative)(x::Complex{Num}) = Complex(Dn(real(x)), Dn(imag(x)))
 (Dn::NormalDerivative)(x::Arr{T, N}) where {T, N} = Arr{T, N}(Dn(unwrap(x)))
 SymbolicUtils.isbinop(::NormalDerivative) = false
 
@@ -783,6 +784,12 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 idx = something(findfirst(p -> occursin_info(D.x, p), args), 1)
                 return _no_derivative_fallback(D, arg, idx, throw_no_derivative)
             elseif f === sign && !_is_real_symtype(args[1])
+                if _is_real_symtype(D.x)
+                    p = args[1]
+                    dp = executediff(D, p; simplify, throw_no_derivative)
+                    ap = abs(p)
+                    return dp / (2 * ap) - (p^2 * conj(dp)) / (2 * ap^3)
+                end
                 return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
             elseif f === ifelse || f === ifelse_eager || f === ifelse_branching
                 inner_args = arguments(arg)
@@ -1380,9 +1387,11 @@ function jacobian_sparsity(
         f!, output::AbstractArray, input::AbstractArray,
         args...; kwargs...
     )
-    exprs = similar(output, Num)
-    fill!(exprs, false)
-    vars = ArrayInterface.restructure(input, map(variable, eachindex(input)))
+    outT = eltype(output) <: Complex ? CNum : Num
+    exprs = similar(output, outT)
+    fill!(exprs, zero(outT))
+    inT = eltype(input) <: Complex ? Complex{Real} : Real
+    vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     f!(exprs, vars, args...; kwargs...)
     return jacobian_sparsity(exprs, vars)
 end
@@ -1509,7 +1518,8 @@ julia> Symbolics.hessian_sparsity(f, input)
 ```
 """
 function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool = true, kwargs...)
-    vars = ArrayInterface.restructure(input, map(variable, eachindex(input)))
+    inT = eltype(input) <: Complex ? Complex{Real} : Real
+    vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     expr = f(vars, args...; kwargs...)
     return hessian_sparsity(expr, vars, full = full)
 end

@@ -79,6 +79,19 @@ function Base.in(x::Num, y::AbstractRange{T}) where {T >: Num}
     return SymbolicUtils.term(in, unwrap(x), y)
 end
 Base.in(x::Num, y::_StaticArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::Arr) = in(unwrap(x), unwrap(y))
+Base.in(x::CNum, y::BasicSymbolic{VartypeT}) = in(unwrap(x), y)
+Base.in(x::CNum, y::AbstractArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::Array) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::Base.ReshapedArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::SparseArrays.AbstractSparseArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::AbstractRange{CNum}) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::AbstractRange{<:Real}) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::AbstractRange{<:Integer}) = SymbolicUtils.term(in, unwrap(x), y)
+function Base.in(x::CNum, y::AbstractRange{T}) where {T >: CNum}
+    return SymbolicUtils.term(in, unwrap(x), y)
+end
+Base.in(x::CNum, y::_StaticArray) = SymbolicUtils.term(in, unwrap(x), y)
 for (T1, T2) in Iterators.product(Iterators.repeated([AbstractArray, Arr, BasicSymbolic{VartypeT}], 2)...)
     if T1 != Arr && T2 != Arr
         continue
