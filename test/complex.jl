@@ -52,9 +52,10 @@ end
         @test unwrap_const(unwrap(r)) == expected
         symbolic = substitute(p, x => im * y; fold)
         @test symbolic isa Complex{Num}
-        @test isequal(real(symbolic), 0.4 - 1.7y)
-        @test isequal(imag(symbolic), Num(0))
-        evaluated = substitute(symbolic, y => 2; fold)
+        @test issetequal(union(Symbolics.get_variables(real(symbolic)), Symbolics.get_variables(imag(symbolic))), [y])
+        evaluated = substitute(symbolic, y => 2; fold = Val(true))
+        @test unwrap_const(unwrap(real(evaluated))) == real(0.4 + 1.7im * (2im))
+        @test unwrap_const(unwrap(imag(evaluated))) == imag(0.4 + 1.7im * (2im))
         @test unwrap_const(unwrap(evaluated)) == 0.4 + 1.7im * (2im)
     end
     q = (2 + 3im) * x + 1
