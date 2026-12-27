@@ -278,8 +278,9 @@ end
 end
 @register_derivative one(x) 1 COMMON_ZERO
 @register_derivative angle(x) 1 (symtype(x) <: Real ? COMMON_ZERO : nothing)
-@register_derivative cis(x) 1 im * cis(x)
-@register_derivative cispi(x) 1 (im * π) * cispi(x)
+@register_derivative cis(x) 1 -sin(x) + im * cos(x)
+# Keep π outside the sum so evaluation uses the argument's precision.
+@register_derivative cispi(x) 1 term(*, π, -sinpi(x) + im * cospi(x))
 
 """
 $(SIGNATURES)

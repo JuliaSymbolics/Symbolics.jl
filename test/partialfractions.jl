@@ -30,9 +30,13 @@ else
 end
 
 @testset "Factor hash and Set deduplication" begin
-    f1 = Symbolics.Factor(Symbolics.unwrap(x^2 + 2), nothing, 1, x)
-    f2 = Symbolics.Factor(Symbolics.unwrap(x^2 + 1 + 1), nothing, 1, x)
+    @variables y
+    expr = Symbolics.unwrap(x + y)
+    f1 = Symbolics.Factor(expr, -Symbolics.unwrap(y), 1, x)
+    f2 = Symbolics.Factor(expr, -Symbolics.unwrap(x), 1, y)
+    @test f1 !== f2
     @test isequal(f1, f2)
-    @test hash(f1) == hash(f2)
+    @test (@inferred hash(f1, UInt(0))) == hash(f2, UInt(0))
     @test length(Set([f1, f2])) == 1
+    @test Dict(f1 => 1)[f2] == 1
 end

@@ -1,8 +1,8 @@
 # used to represent linear or irreducible quadratic factors
-struct Factor
-    expr
+struct Factor{E, M}
+    expr::E
     root
-    multiplicity
+    multiplicity::M
     x
 end
 

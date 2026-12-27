@@ -23,9 +23,9 @@ end
 
 for f in SymbolicUtils.monadic
     # The polygamma and trigamma functions seem to be missing rules in ForwardDiff.
-    # The abs rule (also used by 1-arg hypot) uses conditionals and cannot be used with Symbolics.Num.
+    # The abs rule uses conditionals and cannot be used with Symbolics.Num.
     # acsc, asech, NanMath.log2 and NaNMath.log10 are tested separately
-    if f ∈ (abs, hypot, SF.polygamma, SF.trigamma, acsc, acsch, asech, NaNMath.log2, NaNMath.log10, sign, signbit, factorial, expinti, sinint)
+    if f ∈ (abs, SF.polygamma, SF.trigamma, acsc, acsch, asech, NaNMath.log2, NaNMath.log10, sign, signbit, factorial, expinti, sinint)
         continue
     end
 
@@ -211,13 +211,38 @@ end
     @test isequal(imag(cpx), sinpi(x))
     @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
 
+    xu = Symbolics.unwrap(x)
+    cis_rule = @derivative_rule cis(xu) 1
+    cispi_rule = @derivative_rule cispi(xu) 1
+    @test isequal((@derivative_rule cis(x) 1), cis_rule)
+    @test isequal((@derivative_rule cispi(x) 1), cispi_rule)
+
+    for (f, rule, scale) in ((cis, cis_rule, 1), (cispi, cispi_rule, π))
+        phase = term(f, xu; type = Complex{Real}, shape = shape(xu))
+        slope = expand_derivatives(Differential(xu)(phase))
+        @test isequal(slope, rule)
+        for point in (0.0f0, BigFloat(0), BigFloat(1) / 8)
+            evaluated = Symbolics.value(substitute(slope, Dict(xu => point); fold = Val(true)))
+            @test evaluated isa Complex{typeof(point)}
+            @test evaluated ≈ im * oftype(point, scale) * f(point)
+        end
+    end
+
     if pkgversion(Symbolics.SymbolicUtils) >= v"4.59"
         z_sym = SymbolicUtils.Sym{Symbolics.VartypeT}(:z_angle; type = Complex{Real})
         d_angle = Differential(z_sym)(angle(z_sym))
         @test isequal(expand_derivatives(d_angle), d_angle)
 
-        xu = Symbolics.unwrap(x)
-        @test isequal(expand_derivatives(Differential(xu)(cis(xu))), im * cis(xu))
-        @test isequal(expand_derivatives(Differential(xu)(cispi(xu))), (im * π) * cispi(xu))
+        @test isequal(expand_derivatives(Differential(xu)(cis(xu))), cis_rule)
+        @test isequal(expand_derivatives(Differential(xu)(cispi(xu))), cispi_rule)
+    end
+end
+
+@testset "Unary hypot on symbolic reals" begin
+    @variables x
+    slope = expand_derivatives(Differential(x)(hypot(x)))
+    @test isequal(ForwardDiff.derivative(hypot, x), slope)
+    for (point, expected) in ((-3.0, -1), (3.0, 1))
+        @test isequal(Symbolics.value(substitute(slope, Dict(x => point); fold = Val(true))), expected)
     end
 end
