@@ -15,6 +15,10 @@ function Base.isequal(a::Factor, b::Factor)
     return isequal(a.expr, b.expr) && a.multiplicity == b.multiplicity
 end
 
+function Base.hash(a::Factor, h::UInt)
+    return hash(a.multiplicity, hash(a.expr, hash(:Factor, h)))
+end
+
 # https://math.mit.edu/~hrm/18.031/pf-coverup.pdf
 """
     partial_frac_decomposition(expr, x)

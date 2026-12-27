@@ -49,11 +49,13 @@ end
 # causing `Num(::Any)` to infer as `::Any`
 Num(x::DomainSets.Point{<:Number}) = Num(x.x)::Num
 
+# `cis` and `cispi` return complex values for real arguments, so skip them here
+# and let `Base` return `Complex{Num}` instead of wrapping `Complex{Real}` in `Num`.
 SymbolicUtils.@number_methods(
     Num,
     Num(f(unwrap(a)), Val(false)),
     Num(f(unwrap(a), unwrap(b)), Val(false)),
-    [conj, real, transpose, +, -, *, ^, //, /, \, isfinite]
+    [conj, real, transpose, +, -, *, ^, //, /, \, isfinite, cis, cispi]
 )
 
 Base.:+(x::Num) = x

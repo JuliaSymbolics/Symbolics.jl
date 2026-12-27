@@ -23,4 +23,16 @@ import Symbolics: partial_frac_decomposition
 # check valid expressions
 @test partial_frac_decomposition(sin(x), x) === nothing
 @test partial_frac_decomposition(x^2 / (x - 1), x) === nothing
-@test partial_frac_decomposition(1 / (x^2 + 2), x, warns = false) === nothing # irrational roots, should eventually be fixed
+if pkgversion(Symbolics.SymbolicUtils) >= v"4.59"
+    @test isequal(partial_frac_decomposition(1 / (x^2 + 2), x, warns = false), 1 / (x^2 + 2))
+else
+    @test partial_frac_decomposition(1 / (x^2 + 2), x, warns = false) === nothing # irrational roots, should eventually be fixed
+end
+
+@testset "Factor hash and Set deduplication" begin
+    f1 = Symbolics.Factor(Symbolics.unwrap(x^2 + 2), nothing, 1, x)
+    f2 = Symbolics.Factor(Symbolics.unwrap(x^2 + 1 + 1), nothing, 1, x)
+    @test isequal(f1, f2)
+    @test hash(f1) == hash(f2)
+    @test length(Set([f1, f2])) == 1
+end

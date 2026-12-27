@@ -23,9 +23,9 @@ end
 
 for f in SymbolicUtils.monadic
     # The polygamma and trigamma functions seem to be missing rules in ForwardDiff.
-    # The abs rule uses conditionals and cannot be used with Symbolics.Num.
+    # The abs rule (also used by 1-arg hypot) uses conditionals and cannot be used with Symbolics.Num.
     # acsc, asech, NanMath.log2 and NaNMath.log10 are tested separately
-    if f ∈ (abs, SF.polygamma, SF.trigamma, acsc, acsch, asech, NaNMath.log2, NaNMath.log10, sign, signbit, factorial, expinti, sinint)
+    if f ∈ (abs, hypot, SF.polygamma, SF.trigamma, acsc, acsch, asech, NaNMath.log2, NaNMath.log10, sign, signbit, factorial, expinti, sinint)
         continue
     end
 
@@ -197,4 +197,27 @@ end
     @variables y
     @test iszero(ForwardDiff.derivative(floor, y))
     @test iszero(ForwardDiff.derivative(ceil, y))
+end
+
+@testset "complex-valued and phase monadic ops" begin
+    @variables x
+    cx = cis(x)
+    cpx = cispi(x)
+    @test cx isa Complex{Num}
+    @test cpx isa Complex{Num}
+    @test isequal(real(cx), cos(x))
+    @test isequal(imag(cx), sin(x))
+    @test isequal(real(cpx), cospi(x))
+    @test isequal(imag(cpx), sinpi(x))
+    @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
+
+    if pkgversion(Symbolics.SymbolicUtils) >= v"4.59"
+        z_sym = SymbolicUtils.Sym{Symbolics.VartypeT}(:z_angle; type = Complex{Real})
+        d_angle = Differential(z_sym)(angle(z_sym))
+        @test isequal(expand_derivatives(d_angle), d_angle)
+
+        xu = Symbolics.unwrap(x)
+        @test isequal(expand_derivatives(Differential(xu)(cis(xu))), im * cis(xu))
+        @test isequal(expand_derivatives(Differential(xu)(cispi(xu))), (im * π) * cispi(xu))
+    end
 end

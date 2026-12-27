@@ -277,6 +277,9 @@ end
     end
 end
 @register_derivative one(x) 1 COMMON_ZERO
+@register_derivative angle(x) 1 (symtype(x) <: Real ? COMMON_ZERO : nothing)
+@register_derivative cis(x) 1 im * cis(x)
+@register_derivative cispi(x) 1 (im * π) * cispi(x)
 
 """
 $(SIGNATURES)
