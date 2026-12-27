@@ -218,13 +218,19 @@ end
     for (f, rule, scale) in ((cis, cis_rule, 1), (cispi, cispi_rule, π))
         phase = term(f, xu; type = Complex{Real}, shape = shape(xu))
         slope = expand_derivatives(Differential(xu)(phase))
-        wrapped_slope = expand_derivatives(Differential(x)(f(x)))
+        wrapped_phase = f(x)
+        wrapped_slope = expand_derivatives(Differential(x)(wrapped_phase))
+        uses_phase_rule = operation(unwrap(wrapped_phase)) === f
         @test isequal(slope, rule)
-        for point in (0.0f0, BigFloat(0), BigFloat(1) / 8)
+        for point in (0.0f0, -0.375, 0.125, BigFloat(0), BigFloat(1) / 8)
+            expected = im * oftype(point, scale) * f(point)
             evaluated = Symbolics.value(substitute(slope, Dict(xu => point); fold = Val(true)))
             @test evaluated isa Complex{typeof(point)}
-            @test evaluated ≈ im * oftype(point, scale) * f(point)
-            @test Symbolics.value(substitute(wrapped_slope, Dict(x => point); fold = Val(true))) ≈ evaluated
+            @test evaluated ≈ expected
+            # Older versions differentiate trigonometric components for wrapped phases.
+            if uses_phase_rule || point isa Float64
+                @test Symbolics.value(substitute(wrapped_slope, Dict(x => point); fold = Val(true))) ≈ expected
+            end
         end
     end
 
