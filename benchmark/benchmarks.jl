@@ -198,6 +198,51 @@ if isdefined(Symbolics, :_dstar_active_guard) && isdefined(Symbolics, :_DStarBra
     end
 end
 
+if isdefined(Symbolics, :dstar_jacobian)
+    let
+        n = 384
+        @variables ss_w[1:n]
+        xs = collect(ss_w)
+        ss_p = +(xs...)
+        ss_roots = unwrap.([cos(sin(ss_p) + i) for i in 1:n])
+        ss_vars = unwrap.(xs)
+        SUITE_DJ["shared_sum_384/dstar"] = @benchmarkable Symbolics.dstar_jacobian($ss_roots, $ss_vars)
+    end
+end
+
+if isdefined(Symbolics, :dstar_sparsejacobian)
+    let
+        # 2D Brusselator PDE (8×8 grid, 128 state vars, sparse stencil)
+        @variables br_u[1:8, 1:8] br_v[1:8, 1:8]
+        uc, vc = collect(br_u), collect(br_v)
+        br_vars = unwrap.(vcat(vec(uc), vec(vc)))
+        alpha = 0.02 * 64.0
+        du = Vector{Num}(undef, 64)
+        dv = Vector{Num}(undef, 64)
+        for j in 1:8, i in 1:8
+            k = i + (j - 1) * 8
+            lap_u = uc[mod1(i + 1, 8), j] + uc[mod1(i - 1, 8), j] + uc[i, mod1(j + 1, 8)] + uc[i, mod1(j - 1, 8)] - 4uc[i, j]
+            lap_v = vc[mod1(i + 1, 8), j] + vc[mod1(i - 1, 8), j] + vc[i, mod1(j + 1, 8)] + vc[i, mod1(j - 1, 8)] - 4vc[i, j]
+            u2v = uc[i, j]^2 * vc[i, j]
+            du[k] = 3.4 + u2v - 2.0 * uc[i, j] + alpha * lap_u
+            dv[k] = uc[i, j] - u2v + alpha * lap_v
+        end
+        br_eqs = unwrap.(vcat(du, dv))
+        SUITE_DJ["brusselator_2d_8/dstar_sparse"] = @benchmarkable Symbolics.dstar_sparsejacobian($br_eqs, $br_vars)
+        SUITE_DJ["brusselator_2d_8/sparsejacobian"] = @benchmarkable Symbolics.sparsejacobian($br_eqs, $br_vars)
+
+        # 1D finite-volume PDE with shared nonlinear interface fluxes (64 cells)
+        @variables fv_u[1:64]
+        fv_vars = collect(fv_u)
+        flux(uL, uR) = exp(0.5 * (uL + uR)) * (uR - uL) + 0.25 * (uL^2 + uR^2)
+        F = [flux(fv_vars[i], fv_vars[mod1(i + 1, 64)]) for i in 1:64]
+        fv_eqs = unwrap.([-64.0 * (F[i] - F[mod1(i - 1, 64)]) for i in 1:64])
+        fv_vars_u = unwrap.(fv_vars)
+        SUITE_DJ["fv1d_64/dstar_sparse"] = @benchmarkable Symbolics.dstar_sparsejacobian($fv_eqs, $fv_vars_u)
+        SUITE_DJ["fv1d_64/sparsejacobian"] = @benchmarkable Symbolics.sparsejacobian($fv_eqs, $fv_vars_u)
+    end
+end
+
 # ── linear_expansion ──────────────────────────────────────────────────────────
 
 @variables r           # scalar unknown

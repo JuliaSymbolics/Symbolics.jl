@@ -2,6 +2,200 @@ abstract type AbstractFactorableSubgraph end
 abstract type DominatorSubgraph <: AbstractFactorableSubgraph end
 abstract type PostDominatorSubgraph <: AbstractFactorableSubgraph end
 
+# Sorted, deduplicated sparse set of root/variable indices. On sparse PDEs,
+# each edge reaches O(1) roots and variables, so this keeps edge masks O(|E|)
+# instead of O(|E| * (|R| + |V|)) for dense BitVectors.
+struct _ReachMask
+    idxs::Vector{Int32}
+end
+
+_ReachMask() = _ReachMask(Int32[])
+_ReachMask(i::Integer) = _ReachMask(Int32[Int32(i)])
+
+Base.isempty(m::_ReachMask) = isempty(m.idxs)
+Base.length(m::_ReachMask) = length(m.idxs)
+Base.copy(m::_ReachMask) = _ReachMask(copy(m.idxs))
+Base.:(==)(a::_ReachMask, b::_ReachMask) = a.idxs == b.idxs
+Base.hash(m::_ReachMask, h::UInt) = hash(m.idxs, h)
+Base.eltype(::Type{_ReachMask}) = Int32
+Base.iterate(m::_ReachMask) = iterate(m.idxs)
+Base.iterate(m::_ReachMask, st) = iterate(m.idxs, st)
+
+@inline function _mask_has(m::_ReachMask, idx::Integer)::Bool
+    v = m.idxs
+    n = length(v)
+    n == 0 && return false
+    x = Int32(idx)
+    @inbounds lo = v[1]
+    @inbounds hi = v[n]
+    (x < lo || x > hi) && return false
+    Int(hi) - Int(lo) == n - 1 && return true
+    if n <= 12
+        @inbounds for i in 1:n
+            vi = v[i]
+            vi == x && return true
+            vi > x && return false
+        end
+        return false
+    end
+    pos = searchsortedfirst(v, x)
+    return pos <= n && @inbounds(v[pos]) == x
+end
+
+@inline function _mask_push!(m::_ReachMask, idx::Integer)::Bool
+    v = m.idxs
+    x = Int32(idx)
+    if isempty(v) || @inbounds(v[end]) < x
+        push!(v, x)
+        return true
+    end
+    pos = searchsortedfirst(v, x)
+    if pos <= length(v) && @inbounds(v[pos]) == x
+        return false
+    end
+    insert!(v, pos, x)
+    return true
+end
+
+# `a ⊆ b` for sorted index masks, zero allocations.
+@inline function _mask_subset(a::_ReachMask, b::_ReachMask)::Bool
+    va = a.idxs
+    vb = b.idxs
+    na, nb = length(va), length(vb)
+    na > nb && return false
+    na == 0 && return true
+    ib = 1
+    @inbounds for ia in 1:na
+        xa = va[ia]
+        while ib <= nb && vb[ib] < xa
+            ib += 1
+        end
+        (ib <= nb && vb[ib] == xa) || return false
+        ib += 1
+    end
+    return true
+end
+
+@inline function _masks_overlap(a::_ReachMask, b::_ReachMask)::Bool
+    va = a.idxs
+    vb = b.idxs
+    na, nb = length(va), length(vb)
+    (na == 0 || nb == 0) && return false
+    ia = 1
+    ib = 1
+    @inbounds while ia <= na && ib <= nb
+        xa = va[ia]
+        xb = vb[ib]
+        if xa == xb
+            return true
+        elseif xa < xb
+            ia += 1
+        else
+            ib += 1
+        end
+    end
+    return false
+end
+
+function _mask_diff(a::_ReachMask, b::_ReachMask)::_ReachMask
+    va = a.idxs
+    vb = b.idxs
+    na, nb = length(va), length(vb)
+    (na == 0 || nb == 0) && return copy(a)
+    out = Int32[]
+    ib = 1
+    @inbounds for ia in 1:na
+        x = va[ia]
+        while ib <= nb && vb[ib] < x
+            ib += 1
+        end
+        (ib <= nb && vb[ib] == x) || push!(out, x)
+    end
+    return _ReachMask(out)
+end
+
+function _mask_intersect!(
+        dst::_ReachMask, keep::_ReachMask, dirty::Union{Nothing, BitVector} = nothing
+    )::Bool
+    vd = dst.idxs
+    vk = keep.idxs
+    nd, nk = length(vd), length(vk)
+    nd == 0 && return false
+    if nk == 0
+        if dirty !== nothing
+            @inbounds for x in vd
+                dirty[x] = true
+            end
+        end
+        empty!(vd)
+        return true
+    end
+    w = 0
+    ik = 1
+    changed = false
+    @inbounds for r in 1:nd
+        x = vd[r]
+        while ik <= nk && vk[ik] < x
+            ik += 1
+        end
+        if ik <= nk && vk[ik] == x
+            w += 1
+            vd[w] = x
+            ik += 1
+        else
+            dirty !== nothing && (dirty[x] = true)
+            changed = true
+        end
+    end
+    changed && resize!(vd, w)
+    return changed
+end
+
+# Keep `x ∈ dst` iff `x ∈ bypass || x ∉ sub_mask`; mark dropped indices in `dirty`.
+function _mask_keep_bypass_or_outside!(
+        dst::_ReachMask, bypass::_ReachMask, sub_mask::_ReachMask, dirty::BitVector
+    )::Bool
+    d = dst.idxs
+    b = bypass.idxs
+    s = sub_mask.idxs
+    nd, nb, ns = length(d), length(b), length(s)
+    (nd == 0 || ns == 0) && return false
+    w = 0
+    ib = 1
+    is_ = 1
+    changed = false
+    @inbounds for r in 1:nd
+        x = d[r]
+        while is_ <= ns && s[is_] < x
+            is_ += 1
+        end
+        if !(is_ <= ns && s[is_] == x)
+            w += 1
+            d[w] = x
+        else
+            while ib <= nb && b[ib] < x
+                ib += 1
+            end
+            if ib <= nb && b[ib] == x
+                w += 1
+                d[w] = x
+            else
+                dirty[x] = true
+                changed = true
+            end
+        end
+    end
+    changed && resize!(d, w)
+    return changed
+end
+
+@inline function _mark_dirty!(dirty::BitVector, mask::_ReachMask)
+    @inbounds for x in mask.idxs
+        dirty[x] = true
+    end
+    return nothing
+end
+
 # `mutable` so edges have object identity: two edges between the same vertices
 # represent different path sets (e.g. a factored subgraph edge alongside a
 # preexisting edge) and must be distinguishable, like FastDifferentiation's `PathEdge`
@@ -9,8 +203,8 @@ mutable struct Edge{T <: Integer}
     edge_value::SymbolicT
     top_vertex::T
     bott_vertex::T
-    reachable_vars::BitVector
-    reachable_roots::BitVector
+    reachable_vars::_ReachMask
+    reachable_roots::_ReachMask
 end
 
 edge_value(edge::Edge) = edge.edge_value
@@ -28,9 +222,16 @@ const _ActiveGuardResult = Union{Nothing, Tuple{_DStarSelect, SymbolicT}}
 # scratch buffers reused across graph traversals (subgraph reachability walks,
 # factor-base bypass checks, shared-path detection, subgraph edge collection,
 # guard analysis/folding, and bottom-up path products) to avoid allocating per
-# call. Buffers are grown lazily to `length(dg.symbols)`.
-struct DGScratch{T <: Integer}
-    seen::Vector{BitVector} # two reachability seen-sets (forward and backward walks are live simultaneously)
+# call. Generation-stamped seen buffers reset in O(1) time.
+mutable struct DGScratch{T <: Integer}
+    seen_gen_1::Vector{Int}
+    seen_gen_2::Vector{Int}
+    gen1::Int
+    gen2::Int
+    dom_buf::Vector{T}
+    reach_buf::Vector{T}
+    fwd_nodes::Vector{T}
+    mask_buf::Vector{Int32}
     stack::Vector{T} # DFS stack
     pairs::Set{Tuple{Int, Int}} # has_shared_path pair set
     counts::Dict{T, T} # populate_subgraph_edges! in-degree counts
@@ -43,7 +244,7 @@ struct DGScratch{T <: Integer}
 end
 
 DGScratch{T}() where {T} = DGScratch{T}(
-    BitVector[BitVector(), BitVector(), BitVector()], T[],
+    Int[], Int[], 0, 0, T[], T[], T[], Int32[], T[],
     Set{Tuple{Int, Int}}(), Dict{T, T}(), Dict{T, Vector{SymbolicT}}(),
     IdDict{SymbolicT, _GuardStripResult}(),
     IdDict{SymbolicT, SymbolicT}(),
@@ -52,11 +253,36 @@ DGScratch{T}() where {T} = DGScratch{T}(
     IdDict{SymbolicT, Bool}()
 )
 
-# grow `buf` to at least `n` bits and reset it to all false
-function _seen_buf!(buf::BitVector, n::Integer)
-    length(buf) < n && resize!(buf, n)
-    fill!(buf, false)
-    return buf
+function _next_gen1!(s::DGScratch, n::Integer)::Tuple{Vector{Int}, Int}
+    buf = s.seen_gen_1
+    old = length(buf)
+    if old < n
+        resize!(buf, n)
+        @inbounds fill!(view(buf, (old + 1):n), 0)
+    end
+    g = s.gen1 + 1
+    if g == typemax(Int)
+        fill!(buf, 0)
+        g = 1
+    end
+    s.gen1 = g
+    return buf, g
+end
+
+function _next_gen2!(s::DGScratch, n::Integer)::Tuple{Vector{Int}, Int}
+    buf = s.seen_gen_2
+    old = length(buf)
+    if old < n
+        resize!(buf, n)
+        @inbounds fill!(view(buf, (old + 1):n), 0)
+    end
+    g = s.gen2 + 1
+    if g == typemax(Int)
+        fill!(buf, 0)
+        g = 1
+    end
+    s.gen2 = g
+    return buf, g
 end
 
 """
@@ -168,10 +394,7 @@ function propagate_var_reachability(dg::DerivativeGraph{T}, node::T) where {T}
 
     # shrink parent reachabilities
     for edge in _parent_edges
-        old_reachability = copy(edge.reachable_vars)
-        edge.reachable_vars .&= new_reachability
-        if edge.reachable_vars != old_reachability
-            dg.dirty_vars .|= old_reachability .& .~edge.reachable_vars
+        if _mask_intersect!(edge.reachable_vars, new_reachability, dg.dirty_vars)
             propagate_var_reachability(dg, top_vertex(edge))
         end
     end
@@ -187,10 +410,7 @@ function propagate_root_reachability(dg::DerivativeGraph{T}, node::T) where {T}
 
     # shrink child reachabilities
     for edge in _child_edges
-        old_reachability = copy(edge.reachable_roots)
-        edge.reachable_roots .&= new_reachability
-        if edge.reachable_roots != old_reachability
-            dg.dirty_roots .|= old_reachability .& .~edge.reachable_roots
+        if _mask_intersect!(edge.reachable_roots, new_reachability, dg.dirty_roots)
             propagate_root_reachability(dg, bott_vertex(edge))
         end
     end
@@ -203,8 +423,8 @@ function rem_edge!(dg::DerivativeGraph{T}, edge::Edge{T}) where {T}
     @assert hasedge(dg, edge) "edge is not in the graph"
 
     # removing this edge can only affect doms/pdoms for its roots+vars, so mark them as dirty for recomputation
-    dg.dirty_roots .|= edge.reachable_roots
-    dg.dirty_vars .|= edge.reachable_vars
+    _mark_dirty!(dg.dirty_roots, edge.reachable_roots)
+    _mark_dirty!(dg.dirty_vars, edge.reachable_vars)
 
     top_vert, bott_vert = vertices(edge)
     top_child_edges = child_edges(dg, top_vert)
@@ -224,37 +444,57 @@ function add_edge!(dg::DerivativeGraph{T}, edge::Edge{T}) where {T}
     push!(dg.parent_edges[bott_vertex], edge)
 
     # adding an edge can only affect doms/pdoms for its roots+vars, so mark them as dirty for recomputation
-    dg.dirty_roots .|= edge.reachable_roots
-    dg.dirty_vars .|= edge.reachable_vars
+    _mark_dirty!(dg.dirty_roots, edge.reachable_roots)
+    _mark_dirty!(dg.dirty_vars, edge.reachable_vars)
 
     return nothing
 end
 
-function reachable_roots(dg::DerivativeGraph{T}, node::T) where {T}
+function reachable_roots(dg::DerivativeGraph{T}, node::T)::_ReachMask where {T}
     edges = dg.parent_edges[node]
-    roots_mask = falses(length(dg.roots))
-    for edge in edges
-        roots_mask .|= reachable_roots(edge)
-    end
-
     root_idxs = get(dg.postorder_to_root_idxs, node, nothing)
-    root_idxs !== nothing && (roots_mask[root_idxs] .= true)
-
-    return roots_mask
+    if isempty(edges)
+        root_idxs === nothing && return _ReachMask()
+        length(root_idxs) == 1 && return _ReachMask(first(root_idxs))
+        buf = Int32[Int32(r) for r in root_idxs]
+        sort!(buf)
+        return _ReachMask(buf)
+    end
+    if length(edges) == 1 && root_idxs === nothing
+        return copy(edges[1].reachable_roots)
+    end
+    buf = empty!(dg.scratch.mask_buf)
+    for edge in edges
+        append!(buf, edge.reachable_roots.idxs)
+    end
+    if root_idxs !== nothing
+        for r in root_idxs
+            push!(buf, Int32(r))
+        end
+    end
+    sort!(buf)
+    unique!(buf)
+    return _ReachMask(copy(buf))
 end
 
-function reachable_vars(dg::DerivativeGraph{T}, node::T) where {T}
+function reachable_vars(dg::DerivativeGraph{T}, node::T)::_ReachMask where {T}
     edges = dg.child_edges[node]
-    vars_mask = falses(length(dg.vars))
+    var_idx = get(dg.postorder_to_var_idx, node, nothing)
+    if isempty(edges)
+        var_idx === nothing && return _ReachMask()
+        return _ReachMask(var_idx)
+    end
+    if length(edges) == 1 && var_idx === nothing
+        return copy(edges[1].reachable_vars)
+    end
+    buf = empty!(dg.scratch.mask_buf)
     for edge in edges
-        vars_mask .|= reachable_vars(edge)
+        append!(buf, edge.reachable_vars.idxs)
     end
-
-    if haskey(dg.postorder_to_var_idx, node)
-        vars_mask[dg.postorder_to_var_idx[node]] = 1
-    end
-
-    return vars_mask
+    var_idx !== nothing && push!(buf, Int32(var_idx))
+    sort!(buf)
+    unique!(buf)
+    return _ReachMask(copy(buf))
 end
 
 # a literal integer index, as opposed to a symbolic index or a range
@@ -496,8 +736,7 @@ function _populate_var_alias!(
     ) where {T}
     post_idx = _new_node!(dg, expr)
     _register_var!(dg, expr, post_idx)
-    roots = falses(length(dg.roots))
-    roots[root_idx] = 1
+    roots = _ReachMask(root_idx)
     edge = Edge{T}(COMMON_ONE, post_idx, expanded_post, reachable_vars(dg, expanded_post), roots)
     push!(dg.child_edges[post_idx], edge)
     push!(dg.parent_edges[expanded_post], edge)
@@ -550,11 +789,9 @@ function _populate_differential!(dg::DerivativeGraph{T}, expr::SymbolicT, root_i
 
     for child_post in child_posts
         mask = reachable_vars(dg, child_post)
-        any(mask) || continue
+        isempty(mask) && continue
         partial = executediff(Differential(dg.symbols[child_post]), expr)
-        roots = falses(length(dg.roots))
-        roots[root_idx] = 1
-        edge = Edge{T}(partial, post_idx, child_post, mask, roots)
+        edge = Edge{T}(partial, post_idx, child_post, mask, _ReachMask(root_idx))
         push!(dg.child_edges[post_idx], edge)
         push!(dg.parent_edges[child_post], edge)
     end
@@ -606,11 +843,7 @@ function _populate_operator_leaf!(
         isnothing(var_post) && continue
         partial = executediff(Differential(var), expr)
         _iszero(partial) && continue
-        vars = falses(length(dg.vars))
-        vars[var_idx] = 1
-        roots = falses(length(dg.roots))
-        roots[root_idx] = 1
-        edge = Edge{T}(partial, post_idx, var_post, vars, roots)
+        edge = Edge{T}(partial, post_idx, var_post, _ReachMask(var_idx), _ReachMask(root_idx))
         push!(dg.child_edges[post_idx], edge)
         push!(dg.parent_edges[var_post], edge)
     end
@@ -659,13 +892,13 @@ function _populate_node!(
     # add new edges; partial derivatives of identical arguments are summed into a
     # single edge (the total derivative w.r.t. that argument)
     partial_ders = Dict{T, SymbolicT}()
-    reachable_masks = Dict{T, BitVector}()
+    reachable_masks = Dict{T, _ReachMask}()
     # a called function's partial already covers repeated arguments
     seen_args = Set{SymbolicT}()
     for (arg_idx, arg_post_idx) in enumerate(arg_idx_to_post_idx)
         arg_post_idx == T(-1) && continue
         arg_reachable_vars = get!(() -> reachable_vars(dg, arg_post_idx), reachable_masks, arg_post_idx)
-        if any(arg_reachable_vars)
+        if !isempty(arg_reachable_vars)
             if called_fn
                 args[arg_idx] in seen_args && continue
                 push!(seen_args, args[arg_idx])
@@ -682,9 +915,7 @@ function _populate_node!(
         # figure out reachable vars from child edges
         arg_reachable_vars = reachable_masks[arg_post_idx]
         # new edge, so only reachable by the given root
-        arg_reachable_roots = falses(length(dg.roots))
-        arg_reachable_roots[root_idx] = 1
-        new_edge = Edge{T}(partial_der, post_idx, arg_post_idx, arg_reachable_vars, arg_reachable_roots)
+        new_edge = Edge{T}(partial_der, post_idx, arg_post_idx, arg_reachable_vars, _ReachMask(root_idx))
         push!(dg.child_edges[post_idx], new_edge)
         push!(dg.parent_edges[arg_post_idx], new_edge)
     end
@@ -694,8 +925,7 @@ end
 
 function populate_root_reachabilities!(dg::DerivativeGraph{T}, node::T, root_idx::Integer) where {T}
     for child_edge in dg.child_edges[node]
-        if !child_edge.reachable_roots[root_idx]
-            child_edge.reachable_roots[root_idx] = 1
+        if _mask_push!(child_edge.reachable_roots, root_idx)
             populate_root_reachabilities!(dg, child_edge.bott_vertex, root_idx)
         end
     end
@@ -727,47 +957,53 @@ function populate_dergraph_var!(dg::DerivativeGraph{T}, var::SymbolicT, root_idx
 end
 
 # Follows the algorithm described in this paper: https://www.cs.tufts.edu/comp/150FP/archive/keith-cooper/dom14.pdf
-function get_dominators(dg::DerivativeGraph{T}, root::Integer) where {T}
-    doms = Vector{Union{Nothing, T}}(undef, length(dg))
-    fill!(doms, nothing)
-    for ri in values(root_postorders(dg))
-        doms[ri] = ri
-    end
-    # roots whose expressions aren't calls have no postorder entry
-    haskey(dg.root_idx_to_postorder, root) || return doms
+# Returns only `(dominated, dominating)` pairs where `dominated` has 2+ parents
+# carrying `root`. Only reachable vertices are scheduled. Each pass scans their
+# incident edges and checks the corresponding reachability masks.
+function get_dominators(dg::DerivativeGraph{T}, root::Integer)::Vector{Tuple{T, T}} where {T}
+    pairs_out = Tuple{T, T}[]
+    root_node = get(dg.root_idx_to_postorder, root, zero(T))
+    root_node == zero(T) && return pairs_out
 
-    # nodes reachable from `root`, computed once up front rather than via
-    # is_root_reachable inside the fixpoint loop
-    reach = _seen_buf!(dg.scratch.seen[3], length(dg.symbols))
+    n = length(dg.symbols)
+    seen, gen = _next_gen1!(dg.scratch, n)
+    reachable = empty!(dg.scratch.reach_buf)
     stack = empty!(dg.scratch.stack)
-    root_node = dg.root_idx_to_postorder[root]
-    reach[root_node] = true
+    seen[root_node] = gen
     push!(stack, root_node)
+    push!(reachable, root_node)
     while !isempty(stack)
         node = pop!(stack)
         for e in child_edges(dg, node)
-            reachable_roots(e)[root] || continue
-            b = bott_vertex(e)
-            reach[b] && continue
-            reach[b] = true
+            _mask_has(e.reachable_roots, root) || continue
+            b = e.bott_vertex
+            seen[b] == gen && continue
+            seen[b] = gen
             push!(stack, b)
+            push!(reachable, b)
         end
     end
 
-    # moves two nodes up the graph until they meet
-    function get_common_parent(a::T, b::T)::Union{Nothing, T}
-        # move a and b up the graph through their immediate dominators until they meet
-        (isnothing(doms[a]) || isnothing(doms[b])) && return nothing
-        while a != b
-            !(a < b && a != doms[a]) && !(b < a && b != doms[b]) && return nothing
-            while !isnothing(a) && a < b && a != doms[a]
+    sort!(reachable; rev = true)
+    doms = dg.scratch.dom_buf
+    length(doms) < n && resize!(doms, n)
+    @inbounds for node in reachable
+        doms[node] = zero(T)
+    end
+    @inbounds doms[root_node] = root_node
+
+    function get_common_parent(a::T, b::T)::T
+        @inbounds (doms[a] == zero(T) || doms[b] == zero(T)) && return zero(T)
+        @inbounds while a != b
+            !(a < b && a != doms[a]) && !(b < a && b != doms[b]) && return zero(T)
+            while a < b && a != doms[a]
                 a = doms[a]
+                a == zero(T) && return zero(T)
             end
-            isnothing(a) && return nothing
-            while !isnothing(b) && b < a && b != doms[b]
+            while b < a && b != doms[b]
                 b = doms[b]
+                b == zero(T) && return zero(T)
             end
-            isnothing(b) && return nothing
         end
         return a
     end
@@ -775,81 +1011,96 @@ function get_dominators(dg::DerivativeGraph{T}, root::Integer) where {T}
     changed = true
     while changed
         changed = false
-        for node in reverse(eachindex(dg))
-            # skip over nodes not reachable from root
-            if !reach[node]
-                doms[node] = nothing
-                continue
-            end
-
-            # intersect over parents reachable from root, without allocating
-            new_idom::Union{Nothing, T} = nothing
+        for node in reachable
+            node == root_node && continue
+            new_idom = zero(T)
             first_parent = true
             for e in parent_edges(dg, node)
-                reachable_roots(e)[root] || continue
+                _mask_has(e.reachable_roots, root) || continue
                 parent = top_vertex(e)
+                seen[parent] == gen || continue
                 if first_parent
                     new_idom = parent
                     first_parent = false
                 else
                     new_idom = get_common_parent(parent, new_idom)
-                    isnothing(new_idom) && break
+                    new_idom == zero(T) && break
                 end
             end
-
             if first_parent
-                doms[node] = node
+                @inbounds doms[node] = node
                 continue
             end
-
-            if doms[node] != new_idom
-                doms[node] = new_idom
+            if @inbounds(doms[node]) != new_idom
+                @inbounds doms[node] = new_idom
                 changed = true
             end
         end
     end
 
-
-    return doms
-end
-
-function get_postdominators(dg::DerivativeGraph{T}, var::Integer) where {T}
-    pdoms = fill!(Vector{Union{Nothing, T}}(undef, length(dg)), nothing)
-    for vi in values(dg.var_idx_to_postorder)
-        pdoms[vi] = vi
+    for node in reachable
+        dom = @inbounds doms[node]
+        (dom == zero(T) || dom == node) && continue
+        n_par = 0
+        for e in parent_edges(dg, node)
+            if _mask_has(e.reachable_roots, root)
+                n_par += 1
+                n_par > 1 && break
+            end
+        end
+        n_par > 1 && push!(pairs_out, (node, dom))
     end
 
-    # nodes that can reach `var`, computed once up front rather than via
-    # is_var_reachable inside the fixpoint loop
-    reach = _seen_buf!(dg.scratch.seen[3], length(dg.symbols))
+    return pairs_out
+end
+
+# Returns only `(postdominated, postdominating)` pairs where `postdominated` has
+# 2+ children reaching `var`. Only reachable vertices are scheduled. Each pass
+# scans their incident edges and checks the corresponding reachability masks.
+function get_postdominators(dg::DerivativeGraph{T}, var::Integer)::Vector{Tuple{T, T}} where {T}
+    pairs_out = Tuple{T, T}[]
+    var_node = get(dg.var_idx_to_postorder, var, zero(T))
+    var_node == zero(T) && return pairs_out
+
+    n = length(dg.symbols)
+    seen, gen = _next_gen1!(dg.scratch, n)
+    reachable = empty!(dg.scratch.reach_buf)
     stack = empty!(dg.scratch.stack)
-    var_node = dg.var_idx_to_postorder[var]
-    reach[var_node] = true
+    seen[var_node] = gen
     push!(stack, var_node)
+    push!(reachable, var_node)
     while !isempty(stack)
         node = pop!(stack)
         for e in parent_edges(dg, node)
-            reachable_vars(e)[var] || continue
-            t = top_vertex(e)
-            reach[t] && continue
-            reach[t] = true
+            _mask_has(e.reachable_vars, var) || continue
+            t = e.top_vertex
+            seen[t] == gen && continue
+            seen[t] = gen
             push!(stack, t)
+            push!(reachable, t)
         end
     end
 
-    function get_common_child(a::T, b::T)::Union{Nothing, T}
-        # move a and b up the graph through their immediate dominators until they meet
-        (isnothing(pdoms[a]) || isnothing(pdoms[b])) && return nothing
-        while a != b
-            !(a > b && a != pdoms[a]) && !(b > a && b != pdoms[b]) && return nothing
-            while !isnothing(a) && a > b && a != pdoms[a]
+    sort!(reachable)
+    pdoms = dg.scratch.dom_buf
+    length(pdoms) < n && resize!(pdoms, n)
+    @inbounds for node in reachable
+        pdoms[node] = zero(T)
+    end
+    @inbounds pdoms[var_node] = var_node
+
+    function get_common_child(a::T, b::T)::T
+        @inbounds (pdoms[a] == zero(T) || pdoms[b] == zero(T)) && return zero(T)
+        @inbounds while a != b
+            !(a > b && a != pdoms[a]) && !(b > a && b != pdoms[b]) && return zero(T)
+            while a > b && a != pdoms[a]
                 a = pdoms[a]
+                a == zero(T) && return zero(T)
             end
-            isnothing(a) && return nothing
-            while !isnothing(b) && b > a && b != pdoms[b]
+            while b > a && b != pdoms[b]
                 b = pdoms[b]
+                b == zero(T) && return zero(T)
             end
-            isnothing(b) && return nothing
         end
         return a
     end
@@ -857,41 +1108,47 @@ function get_postdominators(dg::DerivativeGraph{T}, var::Integer) where {T}
     changed = true
     while changed
         changed = false
-        for node in eachindex(dg)
-            if !reach[node]
-                pdoms[node] = nothing
-                continue
-            end
-
-            # intersect over children that can reach var, without allocating
-            new_pidom::Union{Nothing, T} = nothing
+        for node in reachable
+            node == var_node && continue
+            new_pidom = zero(T)
             first_child = true
             for e in child_edges(dg, node)
-                reachable_vars(e)[var] || continue
+                _mask_has(e.reachable_vars, var) || continue
                 child = bott_vertex(e)
+                seen[child] == gen || continue
                 if first_child
                     new_pidom = child
                     first_child = false
                 else
                     new_pidom = get_common_child(child, new_pidom)
-                    isnothing(new_pidom) && break
+                    new_pidom == zero(T) && break
                 end
             end
-
             if first_child
-                pdoms[node] = node
+                @inbounds pdoms[node] = node
                 continue
             end
-
-            if pdoms[node] != new_pidom
-                pdoms[node] = new_pidom
+            if @inbounds(pdoms[node]) != new_pidom
+                @inbounds pdoms[node] = new_pidom
                 changed = true
             end
         end
     end
 
+    for node in reachable
+        pdom = @inbounds pdoms[node]
+        (pdom == zero(T) || pdom == node) && continue
+        n_ch = 0
+        for e in child_edges(dg, node)
+            if _mask_has(e.reachable_vars, var)
+                n_ch += 1
+                n_ch > 1 && break
+            end
+        end
+        n_ch > 1 && push!(pairs_out, (node, pdom))
+    end
 
-    return pdoms
+    return pairs_out
 end
 
 # represents a subgraph of a DerivativeGraph, defined by either a dominator or postdominator node. can be factored into a single edge
@@ -899,19 +1156,19 @@ mutable struct FactorableSubgraph{T <: Integer, S <: AbstractFactorableSubgraph}
     subgraph_value::SymbolicT
     top_vertex::T
     bott_vertex::T
-    reachable_vars::BitVector
-    reachable_roots::BitVector
-    dominance_mask::BitVector
+    reachable_vars::_ReachMask
+    reachable_roots::_ReachMask
+    dominance_mask::_ReachMask
     edges::DataStructures.OrderedSet{Edge{T}}
     dg::DerivativeGraph{T}
     times_used::Int
 
-    function FactorableSubgraph{T, DominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::BitVector, reachable_roots::BitVector, dominance_mask::BitVector, dg::DerivativeGraph{T}) where {T <: Integer}
-        return new{T, DominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, DataStructures.OrderedSet{Edge{T}}(), dg, sum(dominance_mask) * sum(reachable_vars))
+    function FactorableSubgraph{T, DominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::_ReachMask, reachable_roots::_ReachMask, dominance_mask::_ReachMask, dg::DerivativeGraph{T}) where {T <: Integer}
+        return new{T, DominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, DataStructures.OrderedSet{Edge{T}}(), dg, length(dominance_mask) * length(reachable_vars))
     end
 
-    function FactorableSubgraph{T, PostDominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::BitVector, reachable_roots::BitVector, dominance_mask::BitVector, dg::DerivativeGraph{T}) where {T <: Integer}
-        return new{T, PostDominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, DataStructures.OrderedSet{Edge{T}}(), dg, sum(dominance_mask) * sum(reachable_roots))
+    function FactorableSubgraph{T, PostDominatorSubgraph}(top_vertex::T, bott_vertex::T, reachable_vars::_ReachMask, reachable_roots::_ReachMask, dominance_mask::_ReachMask, dg::DerivativeGraph{T}) where {T <: Integer}
+        return new{T, PostDominatorSubgraph}(COMMON_ZERO, top_vertex, bott_vertex, reachable_vars, reachable_roots, dominance_mask, DataStructures.OrderedSet{Edge{T}}(), dg, length(dominance_mask) * length(reachable_roots))
     end
 end
 
@@ -969,9 +1226,9 @@ sub_edge_reachable_vars(sub::FactorableSubgraph{T, PostDominatorSubgraph}) where
 # nondominance reachability; the original edge is then narrowed to the
 # in-subgraph dominance part and the outside nondominance part. This is the
 # analogue of FastDifferentiation's `add_non_dom_edges!`/`reset_edge_masks!`.
-outside_edge(sub::FactorableSubgraph{T, DominatorSubgraph}, edge::Edge{T}, dom_extra::BitVector) where {T} =
+outside_edge(sub::FactorableSubgraph{T, DominatorSubgraph}, edge::Edge{T}, dom_extra::_ReachMask) where {T} =
     Edge{T}(edge.edge_value, edge.top_vertex, edge.bott_vertex, copy(edge.reachable_vars), dom_extra)
-outside_edge(sub::FactorableSubgraph{T, PostDominatorSubgraph}, edge::Edge{T}, dom_extra::BitVector) where {T} =
+outside_edge(sub::FactorableSubgraph{T, PostDominatorSubgraph}, edge::Edge{T}, dom_extra::_ReachMask) where {T} =
     Edge{T}(edge.edge_value, edge.top_vertex, edge.bott_vertex, dom_extra, copy(edge.reachable_roots))
 
 subgraph_edges(sub::FactorableSubgraph) = sub.edges
@@ -982,21 +1239,25 @@ function _subgraph_reachable(
         dg::DerivativeGraph{T}, sub::FactorableSubgraph, start::T,
         forward::Bool, follow::F = test_edge
     ) where {T, F}
-    seen = _seen_buf!(dg.scratch.seen[forward ? 1 : 2], length(dg.symbols))
-    seen[start] = true
+    n = length(dg.symbols)
+    seen, gen = forward ? _next_gen1!(dg.scratch, n) : _next_gen2!(dg.scratch, n)
+    nodes = forward ? empty!(dg.scratch.fwd_nodes) : nothing
+    seen[start] = gen
     stack = empty!(dg.scratch.stack)
     push!(stack, start)
+    nodes !== nothing && push!(nodes, start)
     while !isempty(stack)
         node = pop!(stack)
         for e in (forward ? forward_edges(dg, sub, node) : backward_edges(dg, sub, node))
             follow(sub, e) || continue
             next = forward ? forward_vertex(sub, e) : backward_vertex(sub, e)
-            seen[next] && continue
-            seen[next] = true
+            seen[next] == gen && continue
+            seen[next] = gen
             push!(stack, next)
+            nodes !== nothing && push!(nodes, next)
         end
     end
-    return seen
+    return seen, gen, nodes
 end
 
 # accumulate `sum` into `node`'s path-product terms and propagate their total
@@ -1023,11 +1284,11 @@ end
 # via a vertex-sum DP (correct whether or not in-subgraph paths rejoin)
 function populate_subgraph_edges!(dg::DerivativeGraph{T}, sub::FactorableSubgraph) where {T}
     empty!(sub.edges)
-    fwd_ok = _subgraph_reachable(dg, sub, backward_vertex(sub), true)
-    bwd_ok = _subgraph_reachable(dg, sub, forward_vertex(sub), false)
-    for node in T.(findall(fwd_ok))
+    _, _, fwd_nodes = _subgraph_reachable(dg, sub, backward_vertex(sub), true)
+    bwd_seen, bwd_gen, _ = _subgraph_reachable(dg, sub, forward_vertex(sub), false)
+    for node in fwd_nodes
         for e in forward_edges(dg, sub, node)
-            test_edge(sub, e) && bwd_ok[forward_vertex(sub, e)] && push!(sub.edges, e)
+            test_edge(sub, e) && bwd_seen[forward_vertex(sub, e)] == bwd_gen && push!(sub.edges, e)
         end
     end
 
@@ -1049,8 +1310,8 @@ subgraph_count(sub::FactorableSubgraph) = sub.times_used
 
 """
     get_factorable_subgraphs(dg::DerivativeGraph{T};
-        dom_cache=Dict{Int, Vector{Union{Nothing,T}}}(),
-        pdom_cache=Dict{Int, Vector{Union{Nothing,T}}}()) where {T} -> BinaryHeap
+        dom_cache=Dict{Int, Vector{Tuple{T, T}}}(),
+        pdom_cache=Dict{Int, Vector{Tuple{T, T}}}()) where {T} -> BinaryHeap
 
 Generates a heap of factorable subgraphs ordered with `FactorOrder` (smallest + most used are factored first).
 
@@ -1061,60 +1322,46 @@ cached
 """
 function get_factorable_subgraphs(
         dg::DerivativeGraph{T};
-        dom_cache::Dict{Int, Vector{Union{Nothing, T}}} = Dict{Int, Vector{Union{Nothing, T}}}(),
-        pdom_cache::Dict{Int, Vector{Union{Nothing, T}}} = Dict{Int, Vector{Union{Nothing, T}}}()
+        dom_cache::Dict{Int, Vector{Tuple{T, T}}} = Dict{Int, Vector{Tuple{T, T}}}(),
+        pdom_cache::Dict{Int, Vector{Tuple{T, T}}} = Dict{Int, Vector{Tuple{T, T}}}()
     ) where {T}
     subs = DataStructures.BinaryHeap{Union{FactorableSubgraph{T, DominatorSubgraph}, FactorableSubgraph{T, PostDominatorSubgraph}}, FactorOrder}()
-    dom_pairs = Dict{Tuple{T, T}, BitVector}() # maps (dominated, dominating) pairs to the bitmask of all roots that reach the pair
-    for root in keys(dg.root_idx_to_postorder)
+    dom_pairs = Dict{Tuple{T, T}, _ReachMask}() # maps (dominated, dominating) pairs to sorted roots reaching the pair
+    for root in 1:length(dg.roots)
+        haskey(dg.root_idx_to_postorder, root) || continue
         # only recompute doms if root is dirty
         (dg.dirty_roots[root] || !haskey(dom_cache, root)) && (dom_cache[root] = get_dominators(dg, root))
 
-        doms = dom_cache[root]
-        for (dominated, dominating) in pairs(doms)
-            # check dominated node is a factor base (2+ parents)
-            isnothing(dominating) && continue
-            count(e -> reachable_roots(e)[root], parent_edges(dg, T(dominated))) > 1 || continue
-
-            dom_pair = (dominated, dominating)
-            if !haskey(dom_pairs, dom_pair)
-                dom_pairs[dom_pair] = falses(length(dg.roots))
-            end
-            dom_pairs[dom_pair][root] = 1
+        for dom_pair in dom_cache[root]
+            mask = get!(_ReachMask, dom_pairs, dom_pair)
+            push!(mask.idxs, Int32(root))
         end
     end
 
     # create subgraphs for each pair
     for ((dominated, dominating), root_mask) in dom_pairs
-        reachable_vars_mask = reachable_vars(dg, T(dominated))
+        reachable_vars_mask = reachable_vars(dg, dominated)
         reachable_roots_mask = reachable_roots(dg, dominating)
-        push!(subs, FactorableSubgraph{T, DominatorSubgraph}(dominating, T(dominated), reachable_vars_mask, reachable_roots_mask, root_mask, dg))
+        push!(subs, FactorableSubgraph{T, DominatorSubgraph}(dominating, dominated, reachable_vars_mask, reachable_roots_mask, root_mask, dg))
     end
 
     # repeat the same process, but for postdominators and variables
     pdom_pairs = empty!(dom_pairs)
-    for var in keys(dg.var_idx_to_postorder)
+    for var in 1:length(dg.vars)
+        haskey(dg.var_idx_to_postorder, var) || continue
         # only recompute pdoms if var is dirty
         (dg.dirty_vars[var] || !haskey(pdom_cache, var)) && (pdom_cache[var] = get_postdominators(dg, var))
 
-        pdoms = pdom_cache[var]
-        for (postdominated, postdominating) in pairs(pdoms)
-            # check postdominated node is a factor base (2+ children)
-            isnothing(postdominating) && continue
-            count(e -> reachable_vars(e)[var], child_edges(dg, T(postdominated))) > 1 || continue
-
-            pdom_pair = (postdominated, postdominating)
-            if !haskey(pdom_pairs, pdom_pair)
-                pdom_pairs[pdom_pair] = falses(length(dg.vars))
-            end
-            pdom_pairs[pdom_pair][var] = 1
+        for pdom_pair in pdom_cache[var]
+            mask = get!(_ReachMask, pdom_pairs, pdom_pair)
+            push!(mask.idxs, Int32(var))
         end
     end
 
     for ((postdominated, postdominating), var_mask) in pdom_pairs
         reachable_vars_mask = reachable_vars(dg, postdominating)
-        reachable_roots_mask = reachable_roots(dg, T(postdominated))
-        push!(subs, FactorableSubgraph{T, PostDominatorSubgraph}(T(postdominated), postdominating, reachable_vars_mask, reachable_roots_mask, var_mask, dg))
+        reachable_roots_mask = reachable_roots(dg, postdominated)
+        push!(subs, FactorableSubgraph{T, PostDominatorSubgraph}(postdominated, postdominating, reachable_vars_mask, reachable_roots_mask, var_mask, dg))
     end
 
     # dom_cache/pdom_cache are now up to date with all roots/vars that were dirty coming in
@@ -1129,51 +1376,52 @@ end
 # endpoint without passing through the dominated node (the paper's `b pdom e.1`
 # test); for a postdominator subgraph, the roots reachable from the edge's upper
 # endpoint without passing through the postdominated node (`b dom e.2`)
-function bypass_mask(dg::DerivativeGraph{T}, sub::FactorableSubgraph{T, DominatorSubgraph}, edge::Edge{T}) where {T}
-    reach = falses(length(dg.vars))
-    seen = _seen_buf!(dg.scratch.seen[1], length(dg.symbols))
+function bypass_mask(dg::DerivativeGraph{T}, sub::FactorableSubgraph{T, DominatorSubgraph}, edge::Edge{T})::_ReachMask where {T}
+    seen, gen = _next_gen1!(dg.scratch, length(dg.symbols))
     stack = empty!(dg.scratch.stack)
+    buf = empty!(dg.scratch.mask_buf)
     push!(stack, edge.bott_vertex)
     while !isempty(stack)
         node = pop!(stack)
-        (node == sub.bott_vertex || seen[node]) && continue
-        seen[node] = true
+        (node == sub.bott_vertex || seen[node] == gen) && continue
+        seen[node] = gen
         var_idx = get(dg.postorder_to_var_idx, node, nothing)
-        var_idx !== nothing && (reach[var_idx] = true)
+        var_idx !== nothing && push!(buf, Int32(var_idx))
         for child_edge in child_edges(dg, node)
             push!(stack, child_edge.bott_vertex)
         end
     end
-    return reach
+    isempty(buf) && return _ReachMask()
+    length(buf) == 1 && return _ReachMask(buf[1])
+    sort!(buf)
+    unique!(buf)
+    return _ReachMask(copy(buf))
 end
 
-function bypass_mask(dg::DerivativeGraph{T}, sub::FactorableSubgraph{T, PostDominatorSubgraph}, edge::Edge{T}) where {T}
-    reach = falses(length(dg.roots))
-    seen = _seen_buf!(dg.scratch.seen[1], length(dg.symbols))
+function bypass_mask(dg::DerivativeGraph{T}, sub::FactorableSubgraph{T, PostDominatorSubgraph}, edge::Edge{T})::_ReachMask where {T}
+    seen, gen = _next_gen1!(dg.scratch, length(dg.symbols))
     stack = empty!(dg.scratch.stack)
+    buf = empty!(dg.scratch.mask_buf)
     push!(stack, edge.top_vertex)
     while !isempty(stack)
         node = pop!(stack)
-        (node == sub.top_vertex || seen[node]) && continue
-        seen[node] = true
+        (node == sub.top_vertex || seen[node] == gen) && continue
+        seen[node] = gen
         root_idxs = get(dg.postorder_to_root_idxs, node, nothing)
-        root_idxs !== nothing && (reach[root_idxs] .= true)
+        if root_idxs !== nothing
+            for r in root_idxs
+                push!(buf, Int32(r))
+            end
+        end
         for parent_edge in parent_edges(dg, node)
             push!(stack, parent_edge.top_vertex)
         end
     end
-    return reach
-end
-
-# `a ⊆ b` for equal-length BitVectors, without allocating (broadcast `.<=`
-# materializes a temporary BitVector and `test_edge` is called in inner loops)
-@inline function _mask_subset(a::BitVector, b::BitVector)
-    i = findfirst(a)
-    while i !== nothing
-        b[i] || return false
-        i = findnext(a, i + 1)
-    end
-    return true
+    isempty(buf) && return _ReachMask()
+    length(buf) == 1 && return _ReachMask(buf[1])
+    sort!(buf)
+    unique!(buf)
+    return _ReachMask(copy(buf))
 end
 
 # an edge is on a valid path within `sub` iff its reachability covers all of the
@@ -1213,23 +1461,19 @@ end
 # not distinct paths, and must not be treated as a factorable branch.
 function has_shared_path(sub::FactorableSubgraph, edges::Vector{Edge{T}}) where {T}
     seen = empty!(sub.dg.scratch.pairs)
+    sub_dom = sub.dominance_mask
     sub_nondom = nondominance_mask(sub)
     for e in edges
         dom_mask = dominance_mask(sub, e)
         nondom_mask = nondominance_mask(sub, e)
-        d = findfirst(dom_mask)
-        while d !== nothing
-            if sub.dominance_mask[d]
-                n = findfirst(nondom_mask)
-                while n !== nothing
-                    if sub_nondom[n]
-                        (d, n) in seen && return true
-                        push!(seen, (d, n))
-                    end
-                    n = findnext(nondom_mask, n + 1)
-                end
+        for d in dom_mask
+            _mask_has(sub_dom, d) || continue
+            for n in nondom_mask
+                _mask_has(sub_nondom, n) || continue
+                pair = (Int(d), Int(n))
+                pair in seen && return true
+                push!(seen, pair)
             end
-            d = findnext(dom_mask, d + 1)
         end
     end
     return false
@@ -1244,15 +1488,6 @@ function subgraph_exists(dg::DerivativeGraph, sub::FactorableSubgraph)
     return count(e -> isa_connected_path(dg, sub, e), fwd) >= 2 && is_complete_subgraph(dg, sub)
 end
 
-function _masks_overlap(a::BitVector, b::BitVector)
-    i = findfirst(a)
-    while i !== nothing
-        b[i] && return true
-        i = findnext(a, i + 1)
-    end
-    return false
-end
-
 # whether `edge` carries any (dominance, nondominance) pair of `sub`
 _serves_pair(sub::FactorableSubgraph, edge::Edge) =
     _masks_overlap(dominance_mask(sub, edge), sub.dominance_mask) &&
@@ -1265,12 +1500,11 @@ function is_complete_subgraph(dg::DerivativeGraph, sub::FactorableSubgraph)
     # edges go from higher to lower postorder numbers, bounding the walks
     lo, hi = minmax(backward_vertex(sub), forward_vertex(sub))
     between(sub, e) = lo <= e.bott_vertex && e.top_vertex <= hi && _serves_pair(sub, e)
-    from_base = _subgraph_reachable(dg, sub, backward_vertex(sub), true, between)
-    to_factor = _subgraph_reachable(dg, sub, forward_vertex(sub), false, between)
-    for node in lo:hi
-        from_base[node] || continue
+    _, _, fwd_nodes = _subgraph_reachable(dg, sub, backward_vertex(sub), true, between)
+    bwd_seen, bwd_gen, _ = _subgraph_reachable(dg, sub, forward_vertex(sub), false, between)
+    for node in fwd_nodes
         for e in forward_edges(dg, sub, node)
-            between(sub, e) && to_factor[forward_vertex(sub, e)] &&
+            between(sub, e) && bwd_seen[forward_vertex(sub, e)] == bwd_gen &&
                 !test_edge(sub, e) && return false
         end
     end
@@ -1284,28 +1518,26 @@ function factor_subgraph!(dg::DerivativeGraph{T}, sub::FactorableSubgraph) where
 
     populate_subgraph_edges!(dg, sub)
     sub_edges = subgraph_edges(sub)
+    dom_dirty = sub isa FactorableSubgraph{T, DominatorSubgraph} ? dg.dirty_roots : dg.dirty_vars
+    nondom_dirty = sub isa FactorableSubgraph{T, DominatorSubgraph} ? dg.dirty_vars : dg.dirty_roots
 
     for edge in sub_edges
-        # for comparison to determine dirty roots+vars
-        old_roots = copy(edge.reachable_roots)
-        old_vars = copy(edge.reachable_vars)
-
         # dominance-direction reachability outside the subgraph is split off onto a
         # parallel edge (cf. FastDifferentiation's `add_non_dom_edges!`)
-        dom_extra = dominance_mask(sub, edge) .& .~sub.dominance_mask
-        any(dom_extra) && add_edge!(dg, outside_edge(sub, edge, dom_extra))
+        dom_extra = _mask_diff(dominance_mask(sub, edge), sub.dominance_mask)
+        isempty(dom_extra) || add_edge!(dg, outside_edge(sub, edge, dom_extra))
 
         # the original edge keeps its in-subgraph dominance reachability and only
         # the nondominance reachability of paths that bypass the factor base or
         # leave the subgraph entirely (cf. FastDifferentiation's `reset_edge_masks!`)
-        dominance_mask(sub, edge) .&= sub.dominance_mask
-        nondominance_mask(sub, edge) .&= bypass_mask(dg, sub, edge) .| .~nondominance_mask(sub)
+        _mask_intersect!(dominance_mask(sub, edge), sub.dominance_mask, dom_dirty)
+        _mask_keep_bypass_or_outside!(
+            nondominance_mask(sub, edge), bypass_mask(dg, sub, edge),
+            nondominance_mask(sub), nondom_dirty
+        )
 
         # once either mask is empty the edge is completely absorbed by the subgraph edge
-        (!any(edge.reachable_roots) || !any(edge.reachable_vars)) && rem_edge!(dg, edge)
-
-        dg.dirty_roots .|= old_roots .!= edge.reachable_roots
-        dg.dirty_vars .|= old_vars .!= edge.reachable_vars
+        (isempty(edge.reachable_roots) || isempty(edge.reachable_vars)) && rem_edge!(dg, edge)
     end
 
     # add new subgraph edge, using the dominance_mask for roots/vars as applicable
@@ -1348,11 +1580,11 @@ end
 # recomputed after a full drain that made progress, to pick up candidates created or
 # resurrected by earlier factorings.
 function factor_subgraphs!(dg::DerivativeGraph{T}) where {T}
-    dom_cache = Dict{Int, Vector{Union{Nothing, T}}}()
-    pdom_cache = Dict{Int, Vector{Union{Nothing, T}}}()
+    dom_cache = Dict{Int, Vector{Tuple{T, T}}}()
+    pdom_cache = Dict{Int, Vector{Tuple{T, T}}}()
     subs = get_factorable_subgraphs(dg; dom_cache, pdom_cache)
-    rejected = Set{Tuple{T, T, DataType, BitVector}}()
-    factored = Set{Tuple{T, T, DataType, BitVector}}()
+    rejected = Set{Tuple{T, T, DataType, _ReachMask}}()
+    factored = Set{Tuple{T, T, DataType, _ReachMask}}()
 
     while !isempty(subs)
         made_progress = false
@@ -1378,8 +1610,16 @@ function factor_subgraphs!(dg::DerivativeGraph{T}) where {T}
     return
 end
 
+@inline function _edge_reaches(e::Edge, root::Integer, var::Integer)::Bool
+    if length(e.reachable_vars) <= length(e.reachable_roots)
+        return _mask_has(e.reachable_vars, var) && _mask_has(e.reachable_roots, root)
+    else
+        return _mask_has(e.reachable_roots, root) && _mask_has(e.reachable_vars, var)
+    end
+end
+
 # evaluate the derivative of root w.r.t. var using a fully factored DerivativeGraph
-function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Vector{Dict{Tuple{Int, Edge{T}}, SymbolicT}}) where {T}
+function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cache::Dict{Tuple{Int, Edge{T}}, SymbolicT}) where {T}
     haskey(dg.root_idx_to_postorder, root) || return COMMON_ZERO
     haskey(dg.var_idx_to_postorder, var) || return COMMON_ZERO
     root_postorder = dg.root_idx_to_postorder[root]
@@ -1391,26 +1631,26 @@ function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cach
     # sum-of-products representation; parallel edges are distinct summands)
     terms = SymbolicT[]
     for e in dg.child_edges[root_postorder]
-        (reachable_roots(e)[root] && reachable_vars(e)[var]) || continue
+        _edge_reaches(e, root, var) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
     return _dstar_path_sum(terms, dg.scratch)
 end
 
-function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Vector{Dict{Tuple{Int, Edge{T}}, SymbolicT}}) where {T}
+function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Dict{Tuple{Int, Edge{T}}, SymbolicT}) where {T}
     edge.bott_vertex == dg.var_idx_to_postorder[var] && return edge.edge_value # reached var
     # Factoring can retain downstream edges for only a subset of the current edge's roots.
     key = (Int(root), edge)
-    haskey(cache[var], key) && return cache[var][key]
+    haskey(cache, key) && return cache[key]
 
     terms = SymbolicT[]
     for e in dg.child_edges[edge.bott_vertex]
-        (reachable_roots(e)[root] && reachable_vars(e)[var]) || continue
+        _edge_reaches(e, root, var) || continue
         push!(terms, evaluate_path(dg, e, root, var, cache))
     end
     downstream = _dstar_path_sum(terms, dg.scratch)
     result = _dstar_path_product(edge.edge_value, downstream, dg.scratch; fold_safe = true)
-    cache[var][key] = result
+    cache[key] = result
 
     return result
 end
@@ -2010,23 +2250,7 @@ function _resolve_dstar_primals(
     end
 end
 
-"""
-$(SIGNATURES)
-
-Computes the Jacobian of `roots` w.r.t. `vars` using the D* automatic differentiation algorithm using the `DerivativeGraph` data structure.
-
-(see [this paper](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/main-65.pdf) for more details on the algorithm)
-
-Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressions with heavy shared subexpressions. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
-
-# Arguments
-
-- `roots::AbstractVector`: Vector of expressions to differentiate or array-type symbolic expression (e.g. function registered with `@register_array_symbolic`)
-- `vars::AbstractVector`: Vector of variables to differentiate w.r.t. or single array-type variable (e.g. `@variables x[1:4]`)
-- `simplify::Bool=false`: Whether to simplify the resulting expressions using
-    [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
-"""
-function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
+function _dstar_build_graph(roots::AbstractVector, vars::AbstractVector{SymbolicT})
     roots isa Arr && (roots = scalarize(unwrap(roots)))
     # numeric literals become constants, which differentiate to zero rows
     roots isa AbstractVector{SymbolicT} || (roots = SymbolicT[SConst(unwrap(r)) for r in roots])
@@ -2063,30 +2287,65 @@ function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; 
 
     dg = DerivativeGraph(unique_roots, unique_vars)
     factor_subgraphs!(dg)
-
-    result = Matrix{SymbolicT}(undef, length(unique_roots), length(unique_vars))
-    idx_type = keytype(dg.child_edges)
-    cache = [Dict{Tuple{Int, Edge{idx_type}}, SymbolicT}() for _ in eachindex(unique_vars)]
-
     has_ifelse = any(dg.symbols) do s
         iscall(s) || return false
         o = operation(s)
         o === ifelse || o === ifelse_eager || o === ifelse_branching
     end
+    return dg, unique_roots, unique_vars, root_map, var_map, has_ifelse, length(roots), length(vars)
+end
 
+function _dstar_foreach_entry(
+        f::F, dg::DerivativeGraph{T}, unique_vars::AbstractVector{SymbolicT},
+        has_ifelse::Bool, simplify::Bool
+    ) where {F, T}
+    cache = Dict{Tuple{Int, Edge{T}}, SymbolicT}()
     resolved_primals = IdDict{SymbolicT, SymbolicT}()
     for (var, target) in enumerate(unique_vars)
+        var_post = get(dg.var_idx_to_postorder, var, zero(T))
+        var_post == zero(T) && continue
+        roots_for_var = reachable_roots(dg, var_post)
+        isempty(roots_for_var) && continue
+        empty!(cache)
         resolved = iscall(target) ? IdDict{SymbolicT, SymbolicT}() : resolved_primals
-        for root in eachindex(unique_roots)
+        for root_i32 in roots_for_var
+            root = Int(root_i32)
             r = evaluate_path(dg, root, var, cache)
             r = has_ifelse ? _fold_ifelse_guards(r, dg.scratch.fold_cache, dg.scratch.strip_cache) : r
             if _has_deriv_dag(r, dg.scratch.has_deriv_cache)
                 r = _resolve_dstar_primals(r, target, dg.resolved_differentials, resolved, dg.scratch.has_deriv_cache)
             end
-            result[root, var] = r
+            simplify && (r = SymbolicUtils.simplify(r))
+            f(root, var, r)
         end
     end
-    simplify && (result = SymbolicUtils.simplify.(result))
+    return nothing
+end
+
+"""
+$(SIGNATURES)
+
+Computes the Jacobian of `roots` w.r.t. `vars` using the D* automatic differentiation algorithm using the `DerivativeGraph` data structure.
+
+(see [this paper](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/main-65.pdf) for more details on the algorithm)
+
+Mostly the same usage as [`jacobian`](@ref), but can be faster on large expressions with heavy shared subexpressions. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
+
+# Arguments
+
+- `roots::AbstractVector`: Vector of expressions to differentiate or array-type symbolic expression (e.g. function registered with `@register_array_symbolic`)
+- `vars::AbstractVector`: Vector of variables to differentiate w.r.t. or single array-type variable (e.g. `@variables x[1:4]`)
+- `simplify::Bool=false`: Whether to simplify the resulting expressions using
+    [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
+"""
+function dstar_jacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
+    dg, unique_roots, unique_vars, root_map, var_map, has_ifelse, _, _ = _dstar_build_graph(roots, vars)
+
+    result = fill(COMMON_ZERO, length(unique_roots), length(unique_vars))
+    _dstar_foreach_entry(dg, unique_vars, has_ifelse, simplify) do root, var, r
+        result[root, var] = r
+        return nothing
+    end
 
     return result[root_map, var_map]
 end
@@ -2097,6 +2356,54 @@ function dstar_jacobian(roots, vars; simplify::Bool = false)
     res = similar(_res, Num)
     map!(Num, res, _res)
     return res
+end
+
+"""
+$(SIGNATURES)
+
+Computes the sparse Jacobian of `roots` w.r.t. `vars` using the D* automatic differentiation algorithm and returns a `SparseMatrixCSC`.
+
+Only `(root, var)` entries reachable in the `DerivativeGraph` are evaluated, and exact-zero entries (including entries that simplify to zero when `simplify = true`) are omitted from the stored nonzeros. Complex expressions are not supported. `Integral` terms are supported through [`expand_derivatives`](@ref) semantics (Leibniz rule for bounds and integrand).
+
+# Arguments
+
+- `roots::AbstractVector`: Vector of expressions to differentiate or array-type symbolic expression
+- `vars::AbstractVector`: Vector of variables to differentiate w.r.t. or single array-type variable
+- `simplify::Bool=false`: Whether to simplify each nonzero entry using
+    [`SymbolicUtils.simplify`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.simplify).
+"""
+function dstar_sparsejacobian(roots::AbstractVector, vars::AbstractVector{SymbolicT}; simplify::Bool = false)
+    dg, unique_roots, unique_vars, root_map, var_map, has_ifelse, nroots, nvars = _dstar_build_graph(roots, vars)
+
+    uniq_to_orig_roots = [Int[] for _ in eachindex(unique_roots)]
+    for (orig, uniq) in enumerate(root_map)
+        push!(uniq_to_orig_roots[uniq], orig)
+    end
+    uniq_to_orig_vars = [Int[] for _ in eachindex(unique_vars)]
+    for (orig, uniq) in enumerate(var_map)
+        push!(uniq_to_orig_vars[uniq], orig)
+    end
+
+    I = Int[]
+    J = Int[]
+    V = SymbolicT[]
+    _dstar_foreach_entry(dg, unique_vars, has_ifelse, simplify) do root, var, r
+        _iszero_derivative(r) && return nothing
+        for ov in uniq_to_orig_vars[var], or in uniq_to_orig_roots[root]
+            push!(I, or)
+            push!(J, ov)
+            push!(V, r)
+        end
+        return nothing
+    end
+
+    return SparseArrays.sparse(I, J, V, nroots, nvars)
+end
+
+function dstar_sparsejacobian(roots, vars; simplify::Bool = false)
+    roots, vars = _normalize_jacobian_args(roots, vars)
+    _res = dstar_sparsejacobian(roots, vars; simplify)
+    return SparseMatrixCSC(_res.m, _res.n, _res.colptr, _res.rowval, Num.(_res.nzval))
 end
 
 """
