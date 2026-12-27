@@ -172,6 +172,13 @@ function SymbolicUtils.Code.cse_inside_expr(sym, ::typeof(getindex))
     return !hasmetadata(x, VariableSource) || SymbolicUtils.is_called_function_symbolic(x)
 end
 
+function _can_use_fast_cse(conv, states)
+    conv === toexpr || return false
+    return !any(states.rewrites) do (k, v)
+        k isa BasicSymbolic && !(v isa Union{BasicSymbolic{VartypeT}, Expr, Symbol})
+    end
+end
+
 function _build_function(
         target::JuliaTarget, op, args...;
         conv = toexpr,
@@ -200,9 +207,15 @@ function _build_function(
         fun = wrap_code(fun)
     end
     if cse
-        fun = Code.cse(fun)
+        if _can_use_fast_cse(conv, states)
+            expr = Code.fast_toexpr(fun, IRStructure{VartypeT}(), copy(states.rewrites))
+        else
+            fun = Code.cse(fun)
+            expr = conv(fun, states)
+        end
+    else
+        expr = conv(fun, states)
     end
-    expr = conv(fun, states)
     if !checkbounds
         @assert Meta.isexpr(expr, :function)
         expr.args[2] = :(
@@ -247,23 +260,41 @@ function _build_function(
         oop_expr = get_unimplemented_expr(dargs)
     end
 
-    outsym = DEFAULT_OUTSYM
+    use_fast_cse = cse && _can_use_fast_cse(conv, states) && !haskey(states.rewrites, :arrayop_output)
+    outsym = use_fast_cse ? IIP_OUTSYM : DEFAULT_OUTSYM
     if iip_config[2]
-        body = inplace_expr(op, outsym)
+        if use_fast_cse && SU.is_array_shape(SU.shape(op))
+            op_const = SConst(op)
+            body = if Code.supports_with_allocator(op_const)
+                Code.with_allocator(IIP_ALLOCATOR, op_const)
+            else
+                SU.Term{VartypeT}(
+                    copyto!, SArgsT((IIP_OUTSYM, op_const));
+                    type = SU.symtype(op), shape = SU.shape(op)
+                )
+            end
+        else
+            body = inplace_expr(op, outsym)
+        end
         iip_expr = wrap_code[2](Func(vcat(outsym, dargs), [], body))
     else
         iip_expr = get_unimplemented_expr([outsym; dargs])
     end
 
-    if cse
-        oop_expr = Code.cse(oop_expr)
-        iip_expr = Code.cse(iip_expr)
+    if use_fast_cse
+        oop_expr = Code.fast_toexpr(oop_expr, IRStructure{VartypeT}(), copy(states.rewrites))
+        iip_expr = Code.fast_toexpr(iip_expr, IRStructure{VartypeT}(), copy(states.rewrites))
+    else
+        if cse
+            oop_expr = Code.cse(oop_expr)
+            iip_expr = Code.cse(iip_expr)
+        end
+        oop_expr = conv(oop_expr, states)
+        if SymbolicUtils.isarrayop(op) && !haskey(states.rewrites, :arrayop_output)
+            states.rewrites[:arrayop_output] = outsym
+        end
+        iip_expr = conv(iip_expr, states)
     end
-    oop_expr = conv(oop_expr, states)
-    if SymbolicUtils.isarrayop(op) && !haskey(states.rewrites, :arrayop_output)
-        states.rewrites[:arrayop_output] = outsym
-    end
-    iip_expr = conv(iip_expr, states)
 
     if !checkbounds
         @assert Meta.isexpr(oop_expr, :function)
@@ -473,7 +504,9 @@ function _build_function(
         iip_expr = get_unimplemented_expr([DEFAULT_OUTSYM; dargs])
     end
 
-    if cse
+    # `fast_toexpr` does not yet implement `SpawnFetch` (used by non-serial `parallel` forms).
+    use_fast_cse = cse && _can_use_fast_cse(conv, states) && isnothing(optimize) && (parallel === nothing || parallel isa SerialForm)
+    if cse && !use_fast_cse
         oop_expr = Code.cse(oop_expr)
         iip_expr = Code.cse(iip_expr)
     end
@@ -483,8 +516,13 @@ function _build_function(
         oop_expr = apply_optimization_rules(oop_expr, states, optimize)
     end
 
-    oop_expr = conv(oop_expr, states)
-    iip_expr = conv(iip_expr, states)
+    if use_fast_cse
+        oop_expr = Code.fast_toexpr(oop_expr, IRStructure{VartypeT}(), copy(states.rewrites))
+        iip_expr = Code.fast_toexpr(iip_expr, IRStructure{VartypeT}(), copy(states.rewrites))
+    else
+        oop_expr = conv(oop_expr, states)
+        iip_expr = conv(iip_expr, states)
+    end
 
     if !checkbounds
         @assert Meta.isexpr(oop_expr, :function)

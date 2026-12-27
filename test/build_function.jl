@@ -644,3 +644,102 @@ _allocs(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f(arg
     ta = build_function((x, [(x, y), (y, x)]), x, y; expression = Val(false))
     @test ta(1.0, 2.0) == (1.0, [(1.0, 2.0), (2.0, 1.0)])
 end
+
+@testset "build_function with cse = true via fast_toexpr" begin
+    @variables x y v[1:3]
+    u = [2.0, 3.0]
+    vv = [1.0, 2.0, 3.0]
+
+    # Scalar
+    fs = build_function(x^2 + sin(x^2), x; cse = true, expression = Val{false})
+    @test fs(2.0) === 4.0 + sin(4.0)
+
+    # Arr (@arrayop / broadcast) and non-arrayop Arr
+    aop = v .+ x
+    fa_oop, fa_iip = build_function(aop, v, x; cse = true, expression = Val{false})
+    @test fa_oop(vv, 4.0) == [5.0, 6.0, 7.0]
+    out_a = zeros(3)
+    fa_iip(out_a, vv, 4.0)
+    @test out_a == [5.0, 6.0, 7.0]
+
+    # Non-arrayop Arr (uses copyto! fallback in IIP path)
+    @variables M[1:2, 1:2]
+    m_val = [1.0 2.0; 3.0 4.0]
+    m_expr = M^2
+    fm_oop, fm_iip = build_function(m_expr, M; cse = true, expression = Val{false})
+    @test fm_oop(m_val) == m_val^2
+    out_m = zeros(2, 2)
+    fm_iip(out_m, m_val)
+    @test out_m == m_val^2
+
+    # Dense AbstractArray with wrap_code, postprocess_fbody, and iip_config
+    dense_ex = [x^2 + sin(y), x^2 + cos(y)]
+    wrap_oop(fn) = Func(fn.args, fn.kwargs, Let([Symbolics.Assignment(y, y + 1)], fn.body, false))
+    wrap_iip(fn) = Func(fn.args, fn.kwargs, Let([Symbolics.Assignment(y, y + 1)], fn.body, false))
+    fw_oop, fw_disabled_iip = build_function(
+        dense_ex, x, y;
+        cse = true, wrap_code = (wrap_oop, wrap_iip),
+        iip_config = (true, false), expression = Val{false}
+    )
+    @test fw_oop(2.0, 3.0) ≈ [4.0 + sin(4.0), 4.0 + cos(4.0)]
+    @test_throws ArgumentError fw_disabled_iip(zeros(2), 2.0, 3.0)
+    fw_disabled_oop, fw_iip = build_function(
+        dense_ex, x, y;
+        cse = true, wrap_code = (wrap_oop, wrap_iip),
+        iip_config = (false, true), expression = Val{false}
+    )
+    @test_throws ArgumentError fw_disabled_oop(2.0, 3.0)
+    out_w = zeros(2)
+    fw_iip(out_w, 2.0, 3.0)
+    @test out_w ≈ [4.0 + sin(4.0), 4.0 + cos(4.0)]
+
+    pp_oop, pp_iip = build_function(
+        dense_ex, x, y;
+        cse = true, postprocess_fbody = body -> Let([Symbolics.Assignment(x, x + 1)], body, false),
+        expression = Val{false}
+    )
+    @test pp_oop(2.0, 3.0) ≈ [9.0 + sin(3.0), 9.0 + cos(3.0)]
+    out_pp = zeros(2)
+    pp_iip(out_pp, 2.0, 3.0)
+    @test out_pp ≈ [9.0 + sin(3.0), 9.0 + cos(3.0)]
+
+    # SparseMatrixCSC (OOP and IIP)
+    S = sparse([1, 2], [1, 2], [x + y, (x + y)^2], 2, 2)
+    fsp_oop, fsp_iip = build_function(S, x, y; cse = true, expression = Val{false})
+    @test fsp_oop(2.0, 3.0) == sparse([1, 2], [1, 2], [5.0, 25.0], 2, 2)
+    out_sp = similar(S, Float64)
+    fsp_iip(out_sp, 2.0, 3.0)
+    @test out_sp == sparse([1, 2], [1, 2], [5.0, 25.0], 2, 2)
+
+    # Tuple and NamedTuple
+    ft = build_function((x^2, y^2, x^2 + y^2), x, y; cse = true, expression = Val{false})
+    @test ft(2.0, 3.0) === (4.0, 9.0, 13.0)
+    fnt = build_function((a = x^2, b = x^2 + y), x, y; cse = true, expression = Val{false})
+    @test fnt(2.0, 3.0) === (a = 4.0, b = 7.0)
+
+    # states.rewrites is honored and not mutated with argument rewrites
+    @variables k
+    st = Symbolics.LazyState()
+    st.rewrites[value(k)] = value(y)
+    fst = build_function(x + k, x, y; cse = true, states = st, expression = Val{false})
+    @test fst(2.0, 10.0) === 12.0
+    @test !haskey(st.rewrites, value(x)) && !haskey(st.rewrites, value(y))
+    @test isequal(st.rewrites[value(k)], value(y))
+
+    # Non-symbolic/Expr/Symbol rewrite value keeps Code.cse + toexpr fallback
+    st_num = Symbolics.LazyState()
+    st_num.rewrites[value(k)] = 10.0
+    fst_num = build_function(x + k, x; cse = true, states = st_num, expression = Val{false})
+    @test fst_num(2.0) === 12.0
+
+    # Custom conv !== toexpr keeps Code.cse fallback
+    called = Ref(false)
+    custom_conv = (ex, st) -> begin
+        called[] = true
+        @test ex isa Func && ex.body isa Let
+        return SymbolicUtils.Code.toexpr(ex, st)
+    end
+    fc = build_function(sin(x) + sin(x)^2, x; cse = true, conv = custom_conv, expression = Val{true})
+    @test called[]
+    @test Base.invokelatest(eval(fc), 1.0) ≈ sin(1.0) + sin(1.0)^2
+end
