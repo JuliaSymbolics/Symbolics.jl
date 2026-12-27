@@ -416,6 +416,9 @@ cardano_test_coefficient(y) = y
     end
 end
 
+symbolics_cardano_0(x) = 2x
+@register_symbolic symbolics_cardano_0(x)
+
 @testset "CTarget Cardano helper names" begin
     @variables x
     radical = Num(Symbolics.ssqrt(1 + (1 // 27) * x^3))
@@ -430,24 +433,34 @@ end
     collision = build_function(
         3x, x; target = Symbolics.CTarget(), fname = :symbolics_cardano_disc_0_foo
     )
+    callback_collision = build_function(
+        radical + symbolics_cardano_0(x), x; target = Symbolics.CTarget(), fname = :callback_collision
+    )
+    callback = """
+    static double symbolics_cardano_0(double x) {
+        return 2.0 * x;
+    }
+    """
     driver = """
     #include <stdio.h>
     int main(void) {
-        double r1, r2, r3, r4;
+        double r1, r2, r3, r4, r5;
         symbolics_cardano_disc(&r1, 3.0);
         diffeqf(&r2, 3.0);
         foo(&r3, 3.0);
         symbolics_cardano_disc_0_foo(&r4, 3.0);
-        printf("%.17g %.17g %.17g %.17g\\n", r1, r2, r3, r4);
+        callback_collision(&r5, 3.0);
+        printf("%.17g %.17g %.17g %.17g %.17g\\n", r1, r2, r3, r4, r5);
         return 0;
     }
     """
-    with_compiled_c(named, default, combined, collision, driver) do executable
-        r1, r2, r3, r4 = parse.(Float64, split(readchomp(`$executable`)))
+    with_compiled_c(callback, named, default, combined, collision, callback_collision, driver) do executable
+        r1, r2, r3, r4, r5 = parse.(Float64, split(readchomp(`$executable`)))
         @test r1 ≈ sqrt(2)
         @test r2 ≈ sqrt(2)
         @test r3 ≈ sqrt(2)
         @test r4 ≈ 9
+        @test r5 ≈ sqrt(2) + 6
     end
 end
 

@@ -782,16 +782,38 @@ function buildvarnumbercache(args...)
     return Dict(varnumsdict)
 end
 
-mutable struct CTargetCardanoContext
+mutable struct CTargetCardanoContext{E}
     used::Bool
+    scanned::Bool
     index::Int
     forbidden::Set{Symbol}
     statements::Vector{String}
+    expressions::E
 end
 
-function CTargetCardanoContext(fname, lhsname, rhsnames)
+function CTargetCardanoContext(fname, lhsname, rhsnames, expressions)
     forbidden = Set{Symbol}((Symbol(fname), Symbol(lhsname), Symbol.(rhsnames)...))
-    return CTargetCardanoContext(false, 0, forbidden, String[])
+    return CTargetCardanoContext(false, false, 0, forbidden, String[], expressions)
+end
+
+function _reserve_ctarget_cardano_names!(cardano)
+    cardano.scanned && return
+    prefix = "symbolics_cardano_"
+    function collect_name(x)
+        x = value(x)
+        name = if iscall(x)
+            Symbol(operation(x))
+        elseif issym(x)
+            tosymbol(x, escape = false)
+        end
+        name isa Symbol && startswith(String(name), prefix) && push!(cardano.forbidden, name)
+        return false
+    end
+    for x in cardano.expressions
+        SymbolicUtils.query(collect_name, value(x))
+    end
+    cardano.scanned = true
+    return nothing
 end
 
 function numbered_expr(
@@ -903,6 +925,7 @@ end
 
 function _emit_c_cardano_disc!(cardano, n1expr, d1expr, n2expr, c1, c2, scale, fallbackexpr)
     cardano.used = true
+    _reserve_ctarget_cardano_names!(cardano)
     var = _cardano_temporary!(cardano)
     cstring(expr) = string(coperators(expr))
     n1 = cstring(n1expr)
@@ -1186,7 +1209,7 @@ function _build_function(
         )
     end
 
-    cardano = CTargetCardanoContext(fname, lhsname, rhsnames)
+    cardano = CTargetCardanoContext(fname, lhsname, rhsnames, ex)
     varnumbercache = buildvarnumbercache(args...)
     equations = Vector{String}()
     for col in 1:size(ex, 2)
