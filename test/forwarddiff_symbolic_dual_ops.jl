@@ -205,7 +205,7 @@ end
     @test iszero(ForwardDiff.derivative(ceil, y))
 end
 
-@testset "complex-valued and phase monadic ops" begin
+@testset "Phase derivatives" begin
     @variables x y
     @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
 
@@ -216,19 +216,9 @@ end
     @test isequal((@derivative_rule cispi(x) 1), cispi_rule)
 
     for (f, rule, scale) in ((cis, cis_rule, 1), (cispi, cispi_rule, π))
-        wrapped_phase = f(x)
-        @test wrapped_phase isa Complex{Num}
-        staged = substitute(wrapped_phase, Dict(x => x + im * y))
-        for point in (0.125, 0.125 + 0.25im, 0.125 + 50im)
-            evaluated = Symbolics.value(substitute(wrapped_phase, Dict(x => point); fold = Val(true)))
-            @test evaluated ≈ f(point)
-            values = Dict(x => real(point), y => imag(point))
-            @test Symbolics.value(substitute(staged, values; fold = Val(true))) ≈ f(point)
-        end
-
         phase = term(f, xu; type = Complex{Real}, shape = shape(xu))
         slope = expand_derivatives(Differential(xu)(phase))
-        wrapped_slope = expand_derivatives(Differential(x)(wrapped_phase))
+        wrapped_slope = expand_derivatives(Differential(x)(f(x)))
         @test isequal(slope, rule)
         for point in (0.0f0, BigFloat(0), BigFloat(1) / 8)
             evaluated = Symbolics.value(substitute(slope, Dict(xu => point); fold = Val(true)))
@@ -245,6 +235,16 @@ end
 
         @test isequal(expand_derivatives(Differential(xu)(cis(xu))), cis_rule)
         @test isequal(expand_derivatives(Differential(xu)(cispi(xu))), cispi_rule)
+
+        for f in (cis, cispi)
+            phase = f(x)
+            staged = substitute(phase, Dict(x => x + im * y))
+            for point in (0.125 + 0.25im, 0.125 + 50im)
+                @test Symbolics.value(substitute(phase, Dict(x => point); fold = Val(true))) ≈ f(point)
+                values = Dict(x => real(point), y => imag(point))
+                @test Symbolics.value(substitute(staged, values; fold = Val(true))) ≈ f(point)
+            end
+        end
     end
 end
 

@@ -773,8 +773,6 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 inner = executediff(D, inner_function; simplify, throw_no_derivative)
                 push!(summed_args, f(inner))
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
-            elseif (f === real || f === imag) && symtype(D.x) <: Real
-                return f(executediff(D, args[1]; simplify, throw_no_derivative))
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
                 prod_args = (exp, (base^Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
