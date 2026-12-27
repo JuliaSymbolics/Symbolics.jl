@@ -25,10 +25,25 @@ Symbolics.option_to_metadata_type(::Val{:test_meta}) = TestMetaT
     # A typed dense destination would also densify sparse inputs.
     S = sparse([1], [2], [3.0], 5, 5)
     @test issparse(collect(Arr(S)))
-    @test issparse(collect(Arr(S[1:0, :])))
+    empty_sparse = collect(Arr(S[1:0, :]))
+    @test issparse(empty_sparse)
+    @test eltype(empty_sparse) === Num
     @variables a[1:2] b[1:2]
     @test collect(a .=> b) isa Vector{<:Pair}
     @test collect(a .~ b) isa Vector{Equation}
+end
+
+@testset "Collecting type-changing broadcasts" begin
+    @variables X[1:0, 1:10] Y[1:2, 1:10]
+    for (f, T) in ((string, String), (Symbol, Symbol), (typeof, DataType))
+        empty_result = collect(f.(X))
+        @test empty_result isa Matrix{T}
+        @test size(empty_result) == size(X)
+
+        result = collect(f.(Y))
+        @test result isa Matrix{T}
+        @test result == f.(unwrap.(collect(Y)))
+    end
 end
 
 @testset "arrays" begin
