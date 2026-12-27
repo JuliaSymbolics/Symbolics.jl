@@ -786,7 +786,7 @@ function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(),
         lhsname = :du, rhsnames = [Symbol("MTK$i") for i in 1:length(args)],
-        rewrite_ssqrt = nothing
+        cardano = false
     )
     O = value(O)
     O isa BasicSymbolic || return O
@@ -802,20 +802,20 @@ function numbered_expr(
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
-            if op === ssqrt && rewrite_ssqrt !== nothing
-                rewritten = rewrite_ssqrt(
-                    O, varnumbercache, args...; offset = offset, lhsname = lhsname,
-                    rhsnames = rhsnames, varordering = varordering, states = states,
-                    rewrite_ssqrt = rewrite_ssqrt
-                )
-                rewritten !== nothing && return rewritten
+            if cardano && op === ssqrt
+                radicand = only(arguments(O))
+                matched = _match_common_pow_sum(radicand)
+                if matched !== nothing
+                    n1, d1, n2, c1, c2, scale = matched
+                    ne(x) = numbered_expr(x, varnumbercache, args...; offset, lhsname, rhsnames, varordering, cardano)
+                    return :(sqrt(symbolics_cardano_disc($(ne(n1)), $(ne(d1)), $(ne(n2)), $c1, $c2, $scale, $(ne(radicand)))))
+                end
             end
             Expr(
                 :call, Symbol(op), (
                     numbered_expr(
                         x, varnumbercache, args...; offset = offset, lhsname = lhsname,
-                        rhsnames = rhsnames, varordering = varordering, states = states,
-                        rewrite_ssqrt = rewrite_ssqrt
+                        rhsnames = rhsnames, varordering = varordering, cardano = cardano
                     ) for x in sorted_arguments(O)
                 )...
             )
@@ -855,24 +855,19 @@ numbered_expr(c::Num, args...; kwargs...) = error("Num found")
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
 
-# Cardano's formula produces discriminants of the form `(n1/d1)^3 + (n2/d2)^2`
-# (or `(1//27)*a^3 + (1//4)*b^2` for depressed cubics). Dividing by non-power-of-2
-# constants like 9, 27, or 54 before cubing and squaring can round a zero
-# discriminant slightly negative, turning C's `sqrt` into `NaN`. Putting the two
-# terms over a common denominator in C avoids that rounding while keeping
-# factored and translated coefficient expressions unexpanded. Fall back to the
-# generated radicand if the rescaled result is negative or outside the safe range.
+# Combine the cube and square before division to preserve cancellation without
+# expanding the coefficient expressions.
 const c_cardano_disc_source = """
 #ifndef SYMBOLICS_CARDANO_DISC
 #define SYMBOLICS_CARDANO_DISC
 #include <float.h>
-static double symbolics_cardano_disc(double n1, double d1, double n2, double c1, double c2, double fallback) {
+static double symbolics_cardano_disc(double n1, double d1, double n2, double c1, double c2, double scale, double fallback) {
   double c1n1 = c1 * n1;
   double c1n1_sq = c1n1 * n1;
   double c2n2 = c2 * n2;
   double p1 = c1n1_sq * n1;
   double p2 = c2n2 * n2;
-  double den = c1 * d1 * d1 * d1;
+  double den = scale * d1 * d1 * d1;
   if ((n1 == 0.0 || fabs(p1) >= 1e-300) && (n2 == 0.0 || fabs(p2) >= 1e-300) &&
       isfinite(p1) && isfinite(p2) && isfinite(den) && fabs(den) >= 1e-300) {
     double sum = p1 + p2;
@@ -892,125 +887,63 @@ static double symbolics_cardano_disc(double n1, double d1, double n2, double c1,
 #endif
 """
 
-function _exact_int_root(n::Integer, k::Int)
-    0 <= n <= (Int64(1) << 52) || return nothing
-    if k == 2
-        r = isqrt(n)
-        return r * r == n ? r : nothing
-    elseif k == 3
-        r = round(typeof(n), cbrt(Float64(n)))
-        return r >= 0 && r^3 == n ? r : nothing
-    end
-    return nothing
-end
-
-# Extract `(num, den)` such that `coeff * t == (num / den)^k` for `k in (2, 3)`.
-function _extract_pow_frac(t, coeff, k::Int)
-    t = value(t)
-    c = value(coeff)
-    c isa Union{Integer, Rational} && c > 0 || return nothing
-    cn = _exact_int_root(numerator(c), k)
-    cd = _exact_int_root(denominator(c), k)
-    (cn === nothing || cd === nothing) && return nothing
-    t isa BasicSymbolic || return nothing
-    return @match t begin
+function _cardano_power(term, coeff)
+    coeff = value(coeff)
+    coeff isa Union{Integer, Rational} && coeff > 0 || return nothing
+    return @match term begin
         BSImpl.Term(; f, args) => begin
             f === (^) && length(args) == 2 || return nothing
-            exp = value(args[2])
-            (exp isa Integer && exp == k) || return nothing
-            base = value(args[1])
-            n, d = if base isa BasicSymbolic
-                @match base begin
-                    BSImpl.Div(; num, den) => (num, den)
-                    _ => (base, 1)
-                end
-            else
-                (base, 1)
+            base, exponent = args
+            k = value(exponent)
+            k isa Integer && k in (2, 3) || return nothing
+            n, d = @match base begin
+                BSImpl.Div(; num, den) => (num, den)
+                _ => (base, 1)
             end
-            (cn == 1 ? n : cn * n, cd == 1 ? d : cd * d)
+            (k, n, d, Rational{BigInt}(coeff))
         end
         _ => nothing
     end
 end
 
-function _pair_pow_fracs(t1, c1, t2, c2)
-    p1 = _extract_pow_frac(t1, c1, 3)
-    p2 = _extract_pow_frac(t2, c2, 2)
-    if p1 !== nothing && p2 !== nothing
-        return (p1, p2)
-    end
-    p1 = _extract_pow_frac(t2, c2, 3)
-    p2 = _extract_pow_frac(t1, c1, 2)
-    if p1 !== nothing && p2 !== nothing
-        return (p1, p2)
-    end
-    return nothing
-end
-
-function _common_pow_sum_coeffs(d1, d2)
-    d1v, d2v = value(d1), value(d2)
-    ratio = if d1v isa Union{Integer, Rational} && d2v isa Union{Integer, Rational}
-        (iszero(d1v) || iszero(d2v)) && return nothing
-        Rational{BigInt}(d1v)^3 / Rational{BigInt}(d2v)^2
-    else
-        r = value(unwrap(d1v)^3 / unwrap(d2v)^2)
-        r isa Union{Integer, Rational} || return nothing
-        r
-    end
-    ratio > 0 || return nothing
-    c1 = denominator(ratio)
-    c2 = numerator(ratio)
-    max_exact = BigInt(1) << 52
-    (c1 <= max_exact && c2 <= max_exact) || return nothing
-    return (Float64(c1), Float64(c2))
-end
-
-# Match `(n1/d1)^3 + (n2/d2)^2` with a positive rational ratio `d1^3 / d2^2`,
-# excluding the trivial `d1 == d2 == 1` case so already-simplified factored
-# terms like `1 + (p - q)^3` stay untouched.
-function _match_common_pow_sum(O)
-    O = value(O)
-    O isa BasicSymbolic || return nothing
-    return @match O begin
+function _match_common_pow_sum(radicand)
+    return @match radicand begin
         BSImpl.AddMul(; coeff, dict, variant) => begin
             variant === SymbolicUtils.AddMulVariant.ADD || return nothing
-            c0 = value(coeff)
-            len = length(dict)
-            pair = if iszero(c0) && len == 2
-                (t1, c1), state = iterate(dict)
-                (t2, c2), _ = iterate(dict, state)
-                _pair_pow_fracs(t1, c1, t2, c2)
-            elseif c0 isa Union{Integer, Rational} && c0 > 0 && len == 1
-                t1, c1 = first(dict)
-                rn = _exact_int_root(numerator(c0), 2)
-                rd = _exact_int_root(denominator(c0), 2)
-                (rn === nothing || rd === nothing) && return nothing
-                f1 = _extract_pow_frac(t1, c1, 3)
-                f1 === nothing && return nothing
-                (f1, (rn, rd))
+            constant = value(coeff)
+            if iszero(constant) && length(dict) == 2
+                first_term, next = iterate(dict)
+                second_term, _ = iterate(dict, next)
+                p = _cardano_power(first_term...)
+                q = _cardano_power(second_term...)
+                (p === nothing || q === nothing || p[1] == q[1]) && return nothing
+                cube, square = p[1] == 3 ? (p, q) : (q, p)
+            elseif constant isa Union{Integer, Rational} && constant > 0 && length(dict) == 1
+                cube = _cardano_power(first(dict)...)
+                (cube === nothing || cube[1] != 3) && return nothing
+                square = (2, 1, 1, Rational{BigInt}(constant))
             else
-                nothing
+                return nothing
             end
-            pair === nothing && return nothing
-            (n1, d1), (n2, d2) = pair
-            isequal(value(d1), 1) && isequal(value(d2), 1) && return nothing
-            cs = _common_pow_sum_coeffs(d1, d2)
-            cs === nothing && return nothing
-            (n1, d1, n2, cs[1], cs[2])
+            _, n1, d1, w1 = cube
+            _, n2, d2, w2 = square
+            d1v, d2v = value(d1), value(d2)
+            isequal(d1v, 1) && isequal(d2v, 1) && isone(w1) && isone(w2) && return nothing
+            ratio = if d1v isa Union{Integer, Rational} && d2v isa Union{Integer, Rational}
+                (iszero(d1v) || iszero(d2v)) && return nothing
+                Rational{BigInt}(d1v)^3 / Rational{BigInt}(d2v)^2
+            else
+                value(unwrap(d1v)^3 / unwrap(d2v)^2)
+            end
+            ratio isa Union{Integer, Rational} && ratio > 0 || return nothing
+            ratio = Rational{BigInt}(ratio) * w2 / w1
+            c1, c2 = denominator(ratio), numerator(ratio)
+            scale = c1 / w1
+            all(x -> x <= (Int64(1) << 52), (c1, c2, numerator(scale), denominator(scale))) || return nothing
+            return (n1, d1, n2, Float64(c1), Float64(c2), Float64(scale))
         end
-        _ => nothing
+        _ => return nothing
     end
-end
-
-function _rewrite_ssqrt_for_c(O, varnumbercache, args...; kwargs...)
-    O_args = arguments(O)
-    length(O_args) == 1 || return nothing
-    radicand = only(O_args)
-    matched = _match_common_pow_sum(radicand)
-    matched === nothing && return nothing
-    n1, d1, n2, c1, c2 = matched
-    ne(x) = numbered_expr(x, varnumbercache, args...; kwargs...)
-    return Expr(:call, :sqrt, Expr(:call, :symbolics_cardano_disc, ne(n1), ne(d1), ne(n2), c1, c2, ne(radicand)))
 end
 
 # Replace certain multiplication and power expressions so they form valid C code
@@ -1206,7 +1139,7 @@ function _build_function(
                 lhsname = lhsname,
                 rhsnames = rhsnames,
                 offset = -1,
-                rewrite_ssqrt = _rewrite_ssqrt_for_c
+                cardano = true
             ) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
