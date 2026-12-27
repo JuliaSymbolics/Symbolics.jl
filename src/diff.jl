@@ -33,8 +33,8 @@ struct Differential <: Operator
     order::Union{Int, Rational{Int}}
     function Differential(x::BasicSymbolic{VartypeT}, order = 1)
         @assert order > 0 "Derivative order must be positive"
-        @match x begin
-            BSImpl.Const(;) => throw(ArgumentError("Cannot take derivative with respect to constant."))
+        return @match x begin
+            BSImpl.Const() => throw(ArgumentError("Cannot take derivative with respect to constant."))
             _ => new(x, order)
         end
     end
@@ -43,7 +43,7 @@ struct Differential <: Operator
     Differential(::Union{AbstractFloat, Integer}) = error("D(::Number) is not a valid derivative. Derivatives must be taken w.r.t. symbolic variables.")
 end
 function (D::Differential)(x::BasicSymbolic{VartypeT})
-    @match x begin
+    return @match x begin
         BSImpl.Term(; f, args) && if f isa Differential && isequal(f.x, D.x) end => begin
             return Differential(D.x, D.order + f.order)(args[1])
         end
@@ -58,11 +58,65 @@ end
 SymbolicUtils.isbinop(f::Differential) = false
 
 function (s::SymbolicUtils.Substituter)(x::Differential)
-    Differential(s(x.x), x.order)
+    return Differential(s(x.x), x.order)
 end
 
 function SymbolicUtils.operator_to_term(::Differential, ex::BasicSymbolic{VartypeT})
     return diff2term(ex)
+end
+
+"""
+$(TYPEDEF)
+
+Represents the normal derivative operator on a boundary piece `Γ`. `Dn = NormalDerivative(Γ)`
+applied to a trace `u(t, Γ)` (a call of a dependent variable whose spatial arguments are
+replaced by the domain `Γ`) gives `Dn(u(t, Γ))`, printed as `Dn_Γ(u(t, Γ))`: the trace of the
+normal derivative. That is, differentiate `u` along the outward normal of `Γ`, then evaluate
+on `Γ`.
+
+Like [`Differential`](@ref), applying a `NormalDerivative` only builds a symbolic term, with
+the operator as its operation and the trace as its single argument. The term is left alone
+by [`expand_derivatives`](@ref), and [`Symbolics.substitute_in_deriv`](@ref) descends into
+it. This type does not check that the piece of the operator matches the piece in the trace;
+that is up to the consumer. Both are recoverable from the term: the operator's piece is
+`operation(term).piece`, and the trace's is among `arguments(only(arguments(term)))`.
+
+# Fields
+$(FIELDS)
+
+# Examples
+
+```jldoctest
+julia> using Symbolics
+
+julia> @variables t u(..);
+
+julia> Γ = Symbolics.DomainSets.UnitInterval(); # any `DomainSets.Domain`; typically a named boundary piece
+
+julia> Dn = NormalDerivative(Γ);
+
+julia> Dn(u(t, Γ))
+Dn_0.0 .. 1.0 (Unit)(u(t, 0.0 .. 1.0 (Unit)))
+```
+"""
+struct NormalDerivative{D <: Domain} <: Operator
+    """The boundary piece whose outward normal the derivative is taken along."""
+    piece::D
+end
+function (Dn::NormalDerivative)(x::BasicSymbolic{VartypeT})
+    return BSImpl.Term{VartypeT}(Dn, SArgsT((x,)); type = symtype(x), shape = shape(x))
+end
+(Dn::NormalDerivative)(x::Num) = Num(Dn(unwrap(x)))
+(Dn::NormalDerivative)(x::Arr{T, N}) where {T, N} = Arr{T, N}(Dn(unwrap(x)))
+SymbolicUtils.isbinop(::NormalDerivative) = false
+
+Base.:(==)(a::NormalDerivative, b::NormalDerivative) = isequal(a, b)
+Base.isequal(a::NormalDerivative, b::NormalDerivative) = _isequal_integral_domain(a.piece, b.piece)
+Base.hash(a::NormalDerivative, h::UInt) = hash(a.piece, hash(NormalDerivative, h))
+
+function Base.show(io::IO, Dn::NormalDerivative)
+    label = hasproperty(Dn.piece, :name) ? Dn.piece.name : Dn.piece
+    return print(io, "Dn_", label)
 end
 
 """
@@ -117,7 +171,7 @@ See also: [`Differential`](@ref), [`expand_derivatives`](@ref), [`Symbolics.hasn
 [`SymbolicUtils.unwrap`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.unwrap).
 """
 function is_derivative(x::SymbolicT)
-    @match x begin
+    return @match x begin
         BSImpl.Term(; f) && if f isa Differential end => true
         _ => false
     end
@@ -133,7 +187,7 @@ end
 
 function Base.show(io::IO, D::Differential)
     warn_load_latexify()
-    print(io, "Differential(", D.x, ", ", D.order, ")")
+    return print(io, "Differential(", D.x, ", ", D.order, ")")
 end
 Base.nameof(D::Differential) = :Differential
 
@@ -147,7 +201,7 @@ Clear caches of all cached functions involved in computing derivatives.
 """
 function clear_derivative_caches!() # public
     SymbolicUtils.clear_cache!(occursin_info)
-    SymbolicUtils.clear_cache!(recursive_hasoperator)
+    return SymbolicUtils.clear_cache!(recursive_hasoperator)
 end
 
 """
@@ -157,7 +211,7 @@ Toggle caching in derivative related functions.
 """
 function toggle_derivative_caching!(value::Bool) # public
     SymbolicUtils.toggle_caching!(occursin_info, value)
-    SymbolicUtils.toggle_caching!(recursive_hasoperator, value)
+    return SymbolicUtils.toggle_caching!(recursive_hasoperator, value)
 end
 
 """
@@ -167,7 +221,15 @@ Return a collection of all functions involved in derivative computation
 that are cached.
 """
 function cached_derivative_functions() # public
-    (occursin_info, recursive_hasoperator)
+    return (occursin_info, recursive_hasoperator)
+end
+
+# Apply concrete indices before inspecting literal elements, and retain only the
+# symbolic indices for indexing the resulting slice.
+function indexed_literal_slice(arr, idxs)
+    idxs = map(unwrap_const, idxs)
+    concrete = map(i -> i isa Integer ? i : Colon(), idxs)
+    return SymbolicUtils.scalarize(arr)[concrete...], filter(i -> !(i isa Integer), idxs)
 end
 
 SymbolicUtils.@cache limit = 500_000 function occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)::Bool
@@ -179,18 +241,18 @@ occursin_info(x::BasicSymbolic{VartypeT}, expr, fail::Bool = true) = false
 # Allow scalarized expressions
 @inline function is_scalar_indexed(ex::BasicSymbolic{VartypeT})
     # any `BSImpl.Term(; f = getindex)` is scalar - slicing is an arrayop
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f) && if f === getindex end => true
         _ => false
     end
 end
 
-# `idx` is a literal scalar index like the `Const`-wrapped `2` in `arr[2]`,
-# as opposed to a symbolic index or a range.
-@inline _is_scalar_literal(idx::Integer) = true
-@inline _is_scalar_literal(idx::BasicSymbolic{VartypeT}) =
-    SymbolicUtils.isconst(idx) && unwrap_const(idx) isa Integer
-@inline _is_scalar_literal(idx) = false
+# `idx` is a literal index like the `Const`-wrapped `2` in `arr[2]` or `1:2` in
+# `arr[1:2]`, as opposed to a symbolic index.
+@inline _is_literal_index(idx::Union{Integer, AbstractVector{<:Integer}, Colon}) = true
+@inline _is_literal_index(idx::BasicSymbolic{VartypeT}) =
+    SymbolicUtils.isconst(idx) && _is_literal_index(unwrap_const(idx))
+@inline _is_literal_index(idx) = false
 
 function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT}, fail::Bool = true)
     shexpr = shape(expr)
@@ -226,7 +288,24 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
         _ => nothing
     end
     if isie
-        isix && return false
+        if isix
+            arr = arguments(expr)[1]
+            if iscall(arr) && (
+                    operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+                        operation(arr) === ifelse_branching
+                )
+                # These composite arrays have elementwise derivative rules. Check
+                # their scalar branches without treating an array variable as a leaf.
+                _, iftrue, iffalse = arguments(arr)
+                idxs = map(unwrap_const, @view arguments(expr)[2:end])
+                return occursin_info(x, iftrue[idxs...]) || occursin_info(x, iffalse[idxs...])
+            elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+                slice, _ = indexed_literal_slice(arr, @view arguments(expr)[2:end])
+                slice isa AbstractArray || return occursin_info(x, slice)
+                return any(a -> occursin_info(x, a), slice)
+            end
+            return false
+        end
         return SymbolicUtils.query(isequal(x), expr)
     end
 
@@ -251,7 +330,7 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
             return occursin_info(x, a, cond)
         end
     end
-    any(predicate, arguments(expr))
+    return any(predicate, arguments(expr))
 end
 
 """
@@ -259,12 +338,12 @@ end
 
 Returns true if the expression or equation `O` contains [`Differential`](@ref) terms.
 """
-hasderiv(O) = recursive_hasoperator(Differential, O)
+hasderiv(O) = recursive_hasoperator(Union{Differential, LazyVectorOperator}, O)
 
 
 _recursive_hasoperator(::Type{op}, eq::Equation) where {op} = recursive_hasoperator(op, eq.lhs) || recursive_hasoperator(op, eq.rhs)
 _recursive_hasoperator(::Type{op}) where {op} = Base.Fix1(recursive_hasoperator, op) # curry version
-_recursive_hasoperator(::Type{T}, ::T) where T = true
+_recursive_hasoperator(::Type{T}, ::T) where {T} = true
 
 
 """
@@ -278,9 +357,9 @@ SymbolicUtils.@cache function recursive_hasoperator(op::Any, O::Any)::Bool
 end
 
 function _recursive_hasoperator(::Type{op}, O::SymbolicT) where {op}
-    @match O begin
-        BSImpl.Const(;) => false
-        BSImpl.Sym(;) => false
+    return @match O begin
+        BSImpl.Const() => false
+        BSImpl.Sym() => false
         BSImpl.Term(; f, args) => f isa op || any(_recursive_hasoperator(op), args)
         BSImpl.AddMul(; dict) => any(_recursive_hasoperator(op), keys(dict))
         BSImpl.Div(; num, den) => recursive_hasoperator(op, num) || recursive_hasoperator(op, den)
@@ -305,7 +384,8 @@ function Base.showerror(io::IO, err::DerivativeNotDefinedError)
     nargs = length(arguments(err.expr))
     # `Markdown.parse` instead of `@md_str` to allow interpolating inside `literal` blocks
     # and code fences
-    err_str = Markdown.parse("""
+    err_str = Markdown.parse(
+        """
         Derivative of `$(err.expr)` with respect to its $(err.i)-th argument is not defined.
         Define a derivative by using `@register_derivative`:
 
@@ -317,13 +397,14 @@ function Base.showerror(io::IO, err::DerivativeNotDefinedError)
 
         Refer to the documentation for `@register_derivative` and the
         "[Adding Analytical Derivatives](@ref)" section of the docs for further information.
-        """)
-    show(io, MIME"text/plain"(), err_str)
+        """
+    )
+    return show(io, MIME"text/plain"(), err_str)
 end
 
 function symdiff_substitute_filter(ex::BasicSymbolic{T}) where {T}
-    SymbolicUtils.default_substitute_filter(ex) || @match ex begin
-        BSImpl.Term(; f) && if f isa Differential end => true
+    return SymbolicUtils.default_substitute_filter(ex) || @match ex begin
+        BSImpl.Term(; f) && if f isa Union{Differential, NormalDerivative} end => true
         _ => false
     end
 end
@@ -331,16 +412,16 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Identical to `substitute` except it also substitutes inside `Differential` operator
-applications.
+Identical to `substitute` except it also substitutes inside operator applications such as
+`Differential` and [`NormalDerivative`](@ref).
 """
 function substitute_in_deriv(ex, rules; kw...)
-    substitute(ex, rules; kw..., filterer = symdiff_substitute_filter)
+    return substitute(ex, rules; kw..., filterer = symdiff_substitute_filter)
 end
 
 function deriv_and_depvar_substitute_filter(ex::SymbolicT)
-    SymbolicUtils.default_substitute_filter(ex) || @match ex begin
-        BSImpl.Term(; f) && if f isa Differential end => true
+    return SymbolicUtils.default_substitute_filter(ex) || @match ex begin
+        BSImpl.Term(; f) && if f isa Union{Differential, NormalDerivative} end => true
         BSImpl.Term(; f) && if f isa SymbolicT end => true
         _ => false
     end
@@ -349,11 +430,11 @@ end
 """
     $(TYPEDSIGNATURES)
 
-Identical to `substitute` except it also substitutes inside `Differential` operator
-applications and dependent variables.
+Identical to `substitute` except it also substitutes inside operator applications such as
+`Differential` and [`NormalDerivative`](@ref), and inside dependent variables.
 """
 function substitute_in_deriv_and_depvar(ex, rules; kw...)
-    substitute(ex, rules; kw..., filterer = deriv_and_depvar_substitute_filter)
+    return substitute(ex, rules; kw..., filterer = deriv_and_depvar_substitute_filter)
 end
 
 function chain_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}; kw...)
@@ -475,7 +556,52 @@ passed differential and not any other Differentials it encounters.
 - `throw_no_derivative=false`: Whether to throw if a function with unknown
     derivative is encountered.
 """
-function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=false, throw_no_derivative=false)
+function indexed_array_diff(D::Differential, arg::BasicSymbolic{VartypeT}, arr::BasicSymbolic{VartypeT}, simplify::Bool, throw_no_derivative::Bool)::Union{Nothing, SymbolicT}
+    if iscall(arr) && (
+            operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+                operation(arr) === ifelse_branching
+        )
+        cond, iftrue, iffalse = arguments(arr)
+        idxs = map(unwrap_const, @view arguments(arg)[2:end])
+        return executediff(
+            D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
+            simplify, throw_no_derivative
+        )
+    elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+        slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
+        slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
+        der = map(slice) do a
+            executediff(D, a; simplify, throw_no_derivative)
+        end
+        all(_iszero_derivative, der) && return differential_zero(arg)
+        return SConst(der)[idxs...]
+    end
+    return nothing
+end
+
+function _lower_adjoint_product(arg::SymbolicT)
+    return @match arg begin
+        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 end => begin
+            if isempty(shape)
+                @match args[1] begin
+                    BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
+                        return LinearAlgebra.dot(
+                            collect(args2[1])::Vector{SymbolicT},
+                            collect(args[2])::Vector{SymbolicT}
+                        )
+                    end
+                    _ => nothing
+                end
+            end
+            return nothing
+        end
+        _ => nothing
+    end
+end
+
+function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
+    # simplify the final result once; the recursion below runs with `simplify = false`
+    simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
     order = floor(Int, D.order)
     if order > 1
@@ -485,18 +611,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
         return arg
     end
     isequal(arg, D.x) && return COMMON_ONE
+    lowered = _lower_adjoint_product(arg)
+    lowered === nothing || (arg = lowered)
     @match arg begin
-        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 && isempty(shape) end => begin
-            @match args[1] begin
-                BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
-                    arg = LinearAlgebra.dot(
-                        collect(args2[1])::Vector{SymbolicT},
-                        collect(args[2])::Vector{SymbolicT}
-                    )
-                end
-                _ => nothing
-            end
-        end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.dot end => begin
             arg = LinearAlgebra.dot(
                 collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}
@@ -514,15 +631,53 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
             # Some sort of `mapreduce`
             arg = SymbolicUtils.scalarize(arg)::SymbolicT
         end
+        BSImpl.Term(; f, args, type, shape) && if f === SU.array_literal end => begin
+            # An array of expressions, such as a lazy vector `Laplacian`, is differentiated
+            # elementwise; `args[1]` is its size.
+            new_args = SArgsT()
+            resize!(new_args, length(args))
+            new_args[1] = args[1]
+            for i in 2:length(args)
+                new_args[i] = executediff(D, args[i]; simplify, throw_no_derivative)
+            end
+            return STerm(SU.array_literal, new_args; type, shape)
+        end
+        BSImpl.Term(; f, args) && if f isa Grad{false} end => begin
+            res = Grad{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
+            for (i, expr) in enumerate(res)
+                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative); simplify, throw_no_derivative)
+            end
+            return SConst(res)
+        end
+        BSImpl.Term(; f, args) && if f isa Divergence{false} end => begin
+            res = expand_derivatives(Divergence{true}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative)); throw_no_derivative)
+            return executediff(D, res; simplify, throw_no_derivative)
+        end
+        BSImpl.Term(; f, args) && if f isa Curl{false, 2} end => begin
+            res = expand_derivatives(Curl{true, 2}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative)); throw_no_derivative)
+            return executediff(D, res; simplify, throw_no_derivative)
+        end
+        BSImpl.Term(; f, args) && if f isa Curl{false, 3} end => begin
+            res = Curl{true, 3}(f.vars; check = false)(expand_derivatives(args[1]; throw_no_derivative))
+            for (i, expr) in enumerate(res)
+                res[i] = executediff(D, expand_derivatives(expr; throw_no_derivative); simplify, throw_no_derivative)
+            end
+            return SConst(res)
+        end
+        BSImpl.Term(; f, args) && if f isa Laplacian{false} end => begin
+            # The second partials must be evaluated before `D` merges with them into a higher order.
+            res = executediff(f, args[1]; throw_no_derivative)
+            return executediff(D, res; simplify, throw_no_derivative)
+        end
         _ => nothing
     end
     occursin_info(D.x, arg) || return differential_zero(arg)
 
     # We can safely assume `arg` is scalar, else `occursin_info` would have errored.
-    @match arg begin
+    return @match arg begin
         # Const case will never be reached because of `occursin_info`
         # if the sym were equal to `D.x` we wouldn't be here
-        BSImpl.Sym(;) => return differential_zero(arg)
+        BSImpl.Sym() => return differential_zero(arg)
         BSImpl.Term(; f, args) => begin
             if f isa BasicSymbolic{VartypeT}
                 # the only case where `f` is a symbolic is if this is a called symbolic
@@ -558,6 +713,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
                 arr = arguments(arg)[1]
+                indexed_der = indexed_array_diff(D, arg, arr, simplify, throw_no_derivative)
+                indexed_der === nothing || return indexed_der
                 inner_args = arguments(arguments(arg)[1])
                 idx = SymbolicUtils.StableIndex(@views arguments(arg)[2:end])
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
@@ -606,25 +763,28 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 if iscall(a) || isequal(a, D.x)
                     t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
                     t2 = executediff(D, a; simplify, throw_no_derivative)
-                    push!(summed_args, -t1*t2)
+                    push!(summed_args, -t1 * t2)
                 end
                 if iscall(b) || isequal(b, D.x)
                     t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => b))
                     t2 = executediff(D, b; simplify, throw_no_derivative)
-                    push!(summed_args, t1*t2)
+                    push!(summed_args, t1 * t2)
                 end
                 inner = executediff(D, inner_function; simplify, throw_no_derivative)
                 push!(summed_args, f(inner))
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
-                prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
+                prod_args = (exp, (base^Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
                 return SymbolicUtils.mul_worker(VartypeT, prod_args)
+            elseif f isa NormalDerivative # not constant in D.x, so stay unevaluated rather than 0
+                return D(arg)
             elseif f isa SymbolicUtils.Operator # operator applications return a new variable
                 return differential_zero(arg)
             else
                 inner_args = arguments(arg)
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                has_all_partials = true
 
                 for (i, iarg) in enumerate(inner_args)
                     occursin_info(D.x, iarg) || continue #skip if inner arg doesn't need this var
@@ -633,60 +793,63 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                     t = derivative_idx(arg, i)::Union{Nothing, SymbolicT}
                     if t === nothing
                         throw_no_derivative && throw(DerivativeNotDefinedError(arg, i))
-                        t = D(arg)
+                        has_all_partials = false
+                        continue # `occursin_info` still has to reject later array arguments
                     end
                     if !_isone(t2)
                         t = t * t2
                     end
                     push!(summed_args, t)
                 end
+                # `D(arg)` is the whole derivative, so it cannot stand in for one partial
+                has_all_partials || return D(arg)
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             end
         end
         BSImpl.AddMul(; coeff, dict, variant) => begin
-                if variant == SymbolicUtils.AddMulVariant.ADD
-                    inner_args = arguments(arg)
-                    summed_args = SymbolicUtils.ArgsT{VartypeT}()
-                    for iarg in inner_args
-                        t2 = executediff(D, iarg; simplify, throw_no_derivative)
-                        _iszero_derivative(t2) && continue
-                        push!(summed_args, t2)
-                    end
-                    return SymbolicUtils.add_worker(VartypeT, summed_args)
-                else
-                    # Do the `add_with_div` trick where we write to `inner_args` to avoid
-                    # copying the array but restore its state after.
-                    # TODO: This might be possible to do faster by using `_mul_worker!`
-                    # directly
-                    inner_args = parent(arguments(arg))
-                    summed_args = SymbolicUtils.ArgsT{VartypeT}()
-
-                    for (i, iarg) in enumerate(inner_args)
-                            t2 = executediff(D, iarg; simplify, throw_no_derivative)
-                            _iszero_derivative(t2) && continue
-                        try
-                            inner_args[i] = t2
-                            push!(summed_args, SymbolicUtils.mul_worker(VartypeT, inner_args))
-                        finally
-                            inner_args[i] = iarg
-                        end
-                    end
-                    return SymbolicUtils.add_worker(VartypeT, summed_args)
+            if variant == SymbolicUtils.AddMulVariant.ADD
+                inner_args = arguments(arg)
+                summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                for iarg in inner_args
+                    t2 = executediff(D, iarg; simplify, throw_no_derivative)
+                    _iszero_derivative(t2) && continue
+                    push!(summed_args, t2)
                 end
+                return SymbolicUtils.add_worker(VartypeT, summed_args)
+            else
+                # Do the `add_with_div` trick where we write to `inner_args` to avoid
+                # copying the array but restore its state after.
+                # TODO: This might be possible to do faster by using `_mul_worker!`
+                # directly
+                inner_args = parent(arguments(arg))
+                summed_args = SymbolicUtils.ArgsT{VartypeT}()
+
+                for (i, iarg) in enumerate(inner_args)
+                    t2 = executediff(D, iarg; simplify, throw_no_derivative)
+                    _iszero_derivative(t2) && continue
+                    try
+                        inner_args[i] = t2
+                        push!(summed_args, SymbolicUtils.mul_worker(VartypeT, inner_args))
+                    finally
+                        inner_args[i] = iarg
+                    end
+                end
+                return SymbolicUtils.add_worker(VartypeT, summed_args)
+            end
         end
         BSImpl.Div(; num, den) => begin
             dnum = executediff(D, num; simplify, throw_no_derivative)
             dden = executediff(D, den; simplify, throw_no_derivative)
             return (dnum / den - num * dden / den^2)
             newnum = den * dnum - num * dden
-            newden = dden ^ 2
+            newden = dden^2
             return SymbolicUtils.Div{VartypeT}(newnum, newden, false; type = symtype(arg), shape = shape(arg))
         end
         BSImpl.ArrayOp(; output_idx, expr, reduce, term, ranges) => begin
             if term !== nothing
-                term = executediff(D, term; simplify, throw_no_derivatives)
+                term = executediff(D, term; simplify, throw_no_derivative)
             end
-            expr = executediff(D, expr; simplify, throw_no_derivatives)
+            expr = executediff(D, expr; simplify, throw_no_derivative)
             return BSImpl.ArrayOp{VartypeT}(output_idx, expr, reduce, term, ranges; type = symtype(arg), shape = shape(arg))
         end
     end
@@ -700,7 +863,9 @@ $(SIGNATURES)
 Expands derivatives within a symbolic expression `O`.
 
 This function recursively traverses a symbolic expression, applying the chain rule
-and other derivative rules to expand any derivatives it encounters.
+and other derivative rules to expand any derivatives it encounters. This includes
+the lazy applications built by the vector calculus operators [`Grad`](@ref),
+[`Divergence`](@ref), [`Curl`](@ref) and [`Laplacian`](@ref).
 
 # Arguments
 - `O::BasicSymbolic`: The symbolic expression to expand.
@@ -725,9 +890,12 @@ julia> dfx = expand_derivatives(Dx(f))
 (2ifelse(signbit(x - y), -1, 1)*k*(-z + abs(x - y) / y)) / y
 ```
 """
-function expand_derivatives(O::BasicSymbolic, simplify=false; throw_no_derivative=false)
-    @match O begin
-        BSImpl.Term(; f, args) && if f isa Differential end => begin
+function expand_derivatives(O::BasicSymbolic, simplify = false; throw_no_derivative = false)
+    return @match O begin
+        BSImpl.Term(; f, args) && if f isa Union{Differential, LazyVectorOperator} end => begin
+            if f isa Differential && iscall(args[1]) && operation(args[1]) isa LazyVectorOperator
+                return executediff(f, args[1]; simplify, throw_no_derivative)
+            end
             arg = expand_derivatives(args[1], false; throw_no_derivative)
             return executediff(f, arg; simplify, throw_no_derivative)
         end
@@ -745,30 +913,33 @@ function expand_derivatives(O::BasicSymbolic, simplify=false; throw_no_derivativ
         end
     end
 end
-function expand_derivatives(n::Num, simplify=false; kwargs...)
-    Num(expand_derivatives(value(n), simplify; kwargs...))
+function expand_derivatives(n::Num, simplify = false; kwargs...)
+    return Num(expand_derivatives(value(n), simplify; kwargs...))
 end
-function expand_derivatives(n::Complex{Num}, simplify=false; kwargs...)
+function expand_derivatives(x::Arr, simplify = false; kwargs...)
+    return Arr(expand_derivatives(unwrap(x), simplify; kwargs...))
+end
+function expand_derivatives(n::Complex{Num}, simplify = false; kwargs...)
     re = expand_derivatives(real(n), simplify; kwargs...)
     img = expand_derivatives(imag(n), simplify; kwargs...)
-    Complex{Num}(Num(re), Num(img))
+    return Complex{Num}(Num(re), Num(img))
 end
-expand_derivatives(x, simplify=false; kwargs...) = x
+expand_derivatives(x, simplify = false; kwargs...) = x
 
 function count_order(x)
     @assert !(x isa Symbol) "The variable $x must have an order of differentiation that is greater or equal to 1!"
     n = 1
     while !(x.args[1] isa Symbol)
-        n = n+1
+        n = n + 1
         x = x.args[1]
     end
-    n, x.args[1]
+    return n, x.args[1]
 end
 
-_repeat_apply(f, n) = n == 1 ? f : ComposedFunction{Any,Any}(f, _repeat_apply(f, n-1))
+_repeat_apply(f, n) = n == 1 ? f : ComposedFunction{Any, Any}(f, _repeat_apply(f, n - 1))
 function _differential_macro(x)
     ex = Expr(:block)
-    push!(ex.args,  :(Base.depwarn("`@derivatives D'''~x` is deprecated. Use `Differential(x)^3` instead.", Symbol("@derivatives"))))
+    push!(ex.args, :(Base.depwarn("`@derivatives D'''~x` is deprecated. Use `Differential(x)^3` instead.", Symbol("@derivatives"))))
     lhss = Symbol[]
     x = x isa Tuple && first(x).head == :tuple ? first(x).args : x # tuple handling
     x = flatten_expr!(x)
@@ -779,10 +950,10 @@ function _differential_macro(x)
         order, lhs = count_order(lhs)
         push!(lhss, lhs)
         expr = :($lhs = Differential($rhs, $order))
-        push!(ex.args,  expr)
+        push!(ex.args, expr)
     end
     push!(ex.args, Expr(:tuple, lhss...))
-    ex
+    return ex
 end
 
 """
@@ -807,7 +978,7 @@ Differential(y, 1)(z)
 ```
 """
 macro derivatives(x...)
-    esc(_differential_macro(x))
+    return esc(_differential_macro(x))
 end
 
 
@@ -825,8 +996,8 @@ A helper function for computing the derivative of the expression `O` with respec
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function derivative(O, var; simplify=false, kwargs...)
-    if O isa AbstractArray
+function derivative(O, var; simplify = false, kwargs...)
+    return if O isa AbstractArray
         Num[Num(expand_derivatives(Differential(var)(unwrap(o)), simplify; kwargs...)) for o in O]
     else
         Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...))
@@ -847,8 +1018,8 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function gradient(O, vars::AbstractVector; simplify=false, kwargs...)
-    Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)),simplify; kwargs...)) for vi in eachindex(vars)]
+function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
+    return Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)), simplify; kwargs...)) for vi in eachindex(vars)]
 end
 
 """
@@ -864,8 +1035,10 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
-                  simplify=false, scalarize::Union{Val{true}, Val{false}}=Val(true), kwargs...)
+function jacobian(
+        ops::AbstractVector, vars::AbstractVector{SymbolicT};
+        simplify = false, scalarize::Union{Val{true}, Val{false}} = Val(true), kwargs...
+    )
     if scalarize isa Val{true}
         ops = Symbolics.scalarize(ops)
         vars = Symbolics.scalarize(vars)
@@ -876,8 +1049,10 @@ function jacobian(ops::AbstractVector, vars::AbstractVector{SymbolicT};
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
-        (v in op_varsets[i] ||
-            (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))) || continue
+        (
+            v in op_varsets[i] ||
+                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
+        ) || continue
         result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
     return result
@@ -885,35 +1060,59 @@ end
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]
+    nested = Set{SymbolicT}() # every subexpression of array variable arguments
+    expanded = nothing # array variables whose arguments are already in `nested`
     for s in vs
         SymbolicUtils.iscall(s) || continue
-        for arg in SymbolicUtils.arguments(s)
-            push!(extra, arg)
+        args = SymbolicUtils.arguments(s)
+        # A literal element `arr[1]` of a variable is not an occurrence of the whole of
+        # `arr`; only what `arr` depends on is, such as `t` in `arr(t + 1)[1]`.
+        if is_scalar_indexed(s) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(args, 1))
+            arr = args[1]
+            SymbolicUtils.issym(arr) && continue
+            if SymbolicUtils.iscall(arr) && SymbolicUtils.operation(arr) isa SymbolicT
+                expanded === nothing && (expanded = Set{SymbolicT}())
+                arr in expanded && continue
+                push!(expanded, arr)
+                for arg in SymbolicUtils.arguments(arr)
+                    arg in nested && continue
+                    # Record every subexpression. One recorded earlier is reported as atomic,
+                    # to walk it only once; `arg` itself may be asked about more than once.
+                    record = x -> x !== arg && x in nested || (push!(nested, x); false)
+                    SymbolicUtils.search_variables!(nested, arg; is_atomic = record)
+                end
+                continue
+            end
         end
+        append!(extra, args)
     end
-    for e in extra
-        push!(vs, e)
-    end
-    return vs
+    return union!(vs, extra, nested)
 end
 
-function jacobian(ops, vars; simplify=false, kwargs...)
+# shared input normalization for `jacobian`-family entry points: scalarize and
+# unwrap to `Vector{SymbolicT}` (suboptimal for `Arr`, but prevents wrong
+# results — an `Arr` from a symbolic function would fail on unknown size)
+function _normalize_jacobian_args(ops, vars)
     ops = vec(scalarize(ops))
+    ops isa Vector || (ops = collect(ops))
     if ops isa Vector{Num}
         ops = unwrap.(ops)::Vector{SymbolicT}
-    elseif ops isa Vector{SymbolicT}
-    else
+    elseif !(ops isa Vector{SymbolicT})
         ops = ops::Vector{eltype(ops)}
     end
-    # Suboptimal, but prevents wrong results on Arr for now. Arr resulting from a symbolic function will fail on this due to unknown size.
     vars = vec(scalarize(vars))
+    vars isa Vector || (vars = collect(vars))
     if vars isa Vector{Num}
         vars = unwrap.(vars)::Vector{SymbolicT}
-    elseif vars isa Vector{SymbolicT}
-    else
+    elseif !(vars isa Vector{SymbolicT})
         error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
     end
-    _res = jacobian(ops, vars; simplify=simplify, scalarize=Val(false), kwargs...)
+    return ops, vars
+end
+
+function jacobian(ops, vars; simplify = false, kwargs...)
+    ops, vars = _normalize_jacobian_args(ops, vars)
+    _res = jacobian(ops, vars; simplify = simplify, scalarize = Val(false), kwargs...)
     res = similar(_res, Num)
     map!(Num, res, _res)
     return res
@@ -940,15 +1139,15 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsejacobian(ops::AbstractVector, vars::AbstractVector; simplify::Bool=false, kwargs...)
+function sparsejacobian(ops::AbstractVector, vars::AbstractVector; simplify::Bool = false, kwargs...)
     ops = faster_maybe_scalarize!(ops)
     vars = faster_maybe_scalarize!(vars)
     sp = jacobian_sparsity(ops, vars)
-    I,J,_ = findnz(sp)
+    I, J, _ = findnz(sp)
 
-    exprs = sparsejacobian_vals(ops, vars, I, J; simplify=simplify, kwargs...)
+    exprs = sparsejacobian_vals(ops, vars, I, J; simplify = simplify, kwargs...)
 
-    sparse(I, J, exprs, length(ops), length(vars))
+    return sparse(I, J, exprs, length(ops), length(vars))
 end
 
 """
@@ -963,17 +1162,17 @@ an array of variable expressions given the sparsity structure.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool=false, kwargs...)
+function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
     ops = faster_maybe_scalarize!(ops)
     vars = faster_maybe_scalarize!(vars)
 
     exprs = Num[]
     sizehint!(exprs, length(I))
 
-    for (i,j) in zip(I, J)
+    for (i, j) in zip(I, J)
         push!(exprs, Num(expand_derivatives(Differential(vars[j])(ops[i]), simplify; kwargs...)))
     end
-    exprs
+    return exprs
 end
 
 """
@@ -1037,13 +1236,16 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
     function r(x, is_indexee::Bool = false)
         if iscall(x)
             args = arguments(x)
-            # A literal `arr[k]` is an element access, not a whole-array
+            # A literal `arr[1]` or `arr[1:2]` is element access, not a whole-array
             # occurrence; `arr` itself is an indexee and only contributes the
             # variables inside it, not a dependency on every element.
             literal_idx = operation(x) === getindex && length(args) > 1 &&
-                all(_is_scalar_literal, Iterators.drop(args, 1))
+                all(_is_literal_index, Iterators.drop(args, 1))
             for (k, y) in enumerate(args)
                 r(y, literal_idx && k == 1)
+            end
+            if literal_idx && SymbolicUtils.is_array_shape(shape(x))
+                foreach(r ∘ Base.Fix1(getindex, x), SU.stable_eachindex(x)) # if `x` is e.g. `arr[1:2]`, also visit `arr[1]` and `arr[2]` (only the latter are in `vars`)
             end
         end
         j = get(dict, x, -1)
@@ -1052,32 +1254,20 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
             push!(J, j)
         end
         x isa SymbolicT || return
-        if is_scalar_indexed(x)
-            arr = arguments(x)[1]
-            j = get(dict, arr, -1)
-            if j != -1
-                push!(I, i[])
-                push!(J, j)
-            end
-            # a literal `arr[k]` marks only itself (via `dict`); a non-literal
-            # index refers to elements of `arr` generically
-            all(_is_scalar_literal, Iterators.drop(arguments(x), 1)) && return
-            x = arr
-            is_indexee = false
-        end
         is_indexee && return
         for j in get(arrdict, x, ())
             push!(I, i[])
             push!(J, j)
         end
+        return
     end
 
-    for ii = 1:length(du)
+    for ii in 1:length(du)
         i[] = ii
         r(du[ii])
     end
 
-    sparse(I, J, true, length(du), length(u))
+    return sparse(I, J, true, length(du), length(u))
 end
 """
 $(TYPEDSIGNATURES)
@@ -1110,13 +1300,15 @@ julia> Symbolics.jacobian_sparsity(f!, output, input)
  1  1
 ```
 """
-function jacobian_sparsity(f!, output::AbstractArray, input::AbstractArray,
-                           args...; kwargs...)
+function jacobian_sparsity(
+        f!, output::AbstractArray, input::AbstractArray,
+        args...; kwargs...
+    )
     exprs = similar(output, Num)
     fill!(exprs, false)
     vars = ArrayInterface.restructure(input, map(variable, eachindex(input)))
     f!(exprs, vars, args...; kwargs...)
-    jacobian_sparsity(exprs, vars)
+    return jacobian_sparsity(exprs, vars)
 end
 
 """
@@ -1126,7 +1318,7 @@ Return an array of booleans `finds` where `finds[i]` is true if `exprs[i]` occur
 false otherwise.
 """
 function exprs_occur_in(exprs, expr)
-    vec(jacobian_sparsity([expr], exprs))
+    return vec(jacobian_sparsity([expr], exprs))
 end
 
 """
@@ -1141,76 +1333,32 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function hessian(O, vars::AbstractVector; simplify=false, kwargs...)
+function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
     vars = map(value, vars)
-    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify=simplify, kwargs...)))
+    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = false, kwargs...)))
     n = length(vars)
-    H = Array{Num, 2}(undef,(n, n))
+    H = Array{Num, 2}(undef, (n, n))
     fill!(H, 0)
-    for i=1:n
-        for j=1:i
+    for i in 1:n
+        for j in 1:i
             H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
         end
     end
-    H
+    return H
 end
 
 hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
 
-isidx(x) = unwrap_const(x) isa TermCombination
+# For an indexed `x`, `occursin_info(x, ex)` can only throw if it reaches an array
+# expression or the limits of an `Integral`.
+_is_array_or_integral(ex) = SymbolicUtils.is_array_shape(shape(ex)) || iscall(ex) && operation(ex) isa Integral
 
-basic_mkterm(t, g, args, m) = metadata(Term{VartypeT}(g, args; type = Any), m)
-
-const _scalar = one(TermCombination)
-
-const linearity_rules = (
-      (@rule +(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-      (@rule *(~~xs) => reduce(*, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-
-      (@rule (~f)(~x) => isidx(~x) ? combine_terms_1(linearity_1(~f), ~x) : _scalar),
-      (@rule (^)(~x::isidx, ~y) => ~y isa Number && isone(~y) ? ~x : (~x) * (~x)),
-      (@rule (~f)(~x, ~y) => combine_terms_2(linearity_2(~f), isidx(~x) ? ~x : _scalar, isidx(~y) ? ~y : _scalar)),
-
-      (@rule ~x::issym => 0),
-
-      # `ifelse(cond, x, y)` can be written as cond * x + (1 - cond) * y
-      # where condition `cond` is considered constant in differentiation
-      (@rule ifelse(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-      (@rule ifelse_eager(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-      (@rule ifelse_branching(~cond, ~x, ~y) => (isidx(~x) ? ~x : _scalar) + (isidx(~y) ? ~y : _scalar)),
-
-      # Fallback: Unknown functions with arbitrary number of arguments have non-zero partial derivatives
-      # Functions with 1 and 2 arguments are already handled above
-      (@rule (~f)(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)); init=_scalar)^2),
-)
-const linearity_rules_affine = (
-      (@rule +(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-      (@rule *(~~xs) => reduce(*, filter(isidx, map(unwrap_const, ~~xs)), init=_scalar)),
-
-      (@rule (~f)(~x) => isidx(~x) ? combine_terms_1(linearity_1(~f), ~x) : _scalar),
-      (@rule (^)(~x::isidx, ~y) => ~y isa Number && isone(~y) ? unwrap_const(~x) : unwrap_const(~x) * unwrap_const(~x)),
-      (@rule (~f)(~x, ~y) => combine_terms_2(linearity_2(~f), isidx(~x) ? unwrap_const(~x) : _scalar, isidx(~y) ? unwrap_const(~y) : _scalar)),
-
-      (@rule ~x::issym => 0),
-      # if the condition is dependent on the variable, do not consider this as affine
-      (@rule ifelse(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      (@rule ifelse_eager(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      (@rule ifelse_branching(~cond, ~x, ~y) => combine_terms_ifelse_affine(
-            isidx(~cond) ? unwrap_const(~cond)::TermCombination : _scalar,
-            isidx(~x) ? unwrap_const(~x)::TermCombination : _scalar,
-            isidx(~y) ? unwrap_const(~y)::TermCombination : _scalar)),
-      # Fallback: Unknown functions with arbitrary number of arguments have non-zero partial derivatives
-      # Functions with 1 and 2 arguments are already handled above
-      (@rule (~f)(~~xs) => reduce(+, filter(isidx, map(unwrap_const, ~~xs)); init=_scalar)^2),
-)
-const linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules); maketerm=basic_mkterm))
-const affine_linearity_propagator = Fixpoint(Postwalk(Chain(linearity_rules_affine); maketerm=basic_mkterm))
+# `arr[i]` or `arr(t)[i]`, which `occursin_info` never looks inside
+function _is_array_element(ex)
+    is_scalar_indexed(ex) || return false
+    arr = arguments(ex)[1]
+    return issym(arr) || iscall(arr) && issym(operation(arr))
+end
 
 """
 $(TYPEDSIGNATURES)
@@ -1221,6 +1369,12 @@ an array of variable expressions.
 # Arguments
 - `expr`: a symbolic expression.
 - `vars`: a vector of symbolic variables.
+
+# Keyword Arguments
+- `full=true`: whether to return the full symmetric pattern or only the
+  lower-triangular part.
+- `affine=false`: with `affine=true`, an `ifelse` condition that depends on the
+  variables makes the pattern non-empty.
 
 # Examples
 ```jldoctest
@@ -1236,21 +1390,24 @@ julia> Symbolics.hessian_sparsity(expr, vars)
  1  ⋅
 ```
 """
-function hessian_sparsity(expr, vars::AbstractVector; full::Bool=true, linearity_propagator = linearity_propagator)
+function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine::Bool = false)
     @assert !(expr isa AbstractArray)
     expr = value(expr)
     u = map(value, vars)
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
-    # silently wrong pattern
-    for ui in u
-        ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+    # silently wrong pattern. Each call walks all of `expr`, so first check once
+    # whether any of them could throw.
+    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+        for ui in u
+            ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
+        end
     end
-    dict = Dict(ui => TermCombination(Set([Dict(i=>1)])) for (i, ui) in enumerate(u))
-    f = Rewriters.Prewalk(x-> get(dict, x, x); maketerm=basic_mkterm)(expr)
-    lp = unwrap_const(linearity_propagator(f))
+    seeds = Dict{SymbolicT, TermCombination}(ui => TermCombination(Set([Dict(i => 1)])) for (i, ui) in enumerate(u) if ui isa SymbolicT)
+    lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing
+    lp = lp === nothing ? zero(TermCombination) : lp
     S = _sparse(lp, length(u))
-    S = full ? S : tril(S)
+    return S = full ? S : tril(S)
 end
 
 """
@@ -1276,10 +1433,10 @@ julia> Symbolics.hessian_sparsity(f, input)
  1  1
 ```
 """
-function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool=true, kwargs...)
+function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool = true, kwargs...)
     vars = ArrayInterface.restructure(input, map(variable, eachindex(input)))
     expr = f(vars, args...; kwargs...)
-    hessian_sparsity(expr, vars, full=full)
+    return hessian_sparsity(expr, vars, full = full)
 end
 
 """
@@ -1288,7 +1445,7 @@ $(SIGNATURES)
 Check if an expression is affine with respect to a list of variable expressions.
 """
 function isaffine(ex, u)
-    isempty(hessian_sparsity(ex, u; linearity_propagator = affine_linearity_propagator).nzval)
+    return isempty(hessian_sparsity(ex, u; affine = true).nzval)
 end
 
 """
@@ -1297,7 +1454,7 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
+    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
 end
 
 """
@@ -1314,13 +1471,13 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsehessian(op, vars::AbstractVector; simplify::Bool=false, full::Bool=true, kwargs...)
+function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::Bool = true, kwargs...)
     op = value(op)
     vars = map(value, vars)
-    S = hessian_sparsity(op, vars, full=full)
+    S = hessian_sparsity(op, vars, full = full)
     I, J, _ = findnz(S)
 
-    exprs = sparsehessian_vals(op, vars, I, J; simplify=simplify, kwargs...)
+    exprs = sparsehessian_vals(op, vars, I, J; simplify = simplify, kwargs...)
 
     H = sparse(I, J, exprs, length(vars), length(vars))
 
@@ -1344,7 +1501,7 @@ an array of variable expressions given the sparsity structure.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool=false, kwargs...)
+function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
     vars = Symbolics.scalarize(vars)
 
     exprs = Array{Num}(undef, length(I))
@@ -1361,5 +1518,688 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
         exprs[k] = expr
         prev_j = j
     end
-    exprs
+    return exprs
 end
+
+#######################################################################################################################
+# Vector Calculus
+#######################################################################################################################
+
+_check_der_wrt_const(x::Num) = _check_der_wrt_const(unwrap(x))
+_check_der_wrt_const(x::SymbolicT) = SU.isconst(x) && throw(ArgumentError(lazy"Cannot take derivative w.r.t constant $x"))
+
+# Num validates for us
+_check_der_wrt_number(x::Num) = nothing
+function _check_der_wrt_number(x::SymbolicT)
+    T = symtype(x)
+    T <: Number || throw(ArgumentError(lazy"Cannot take derivative w.r.t non-numeric variable $x with symtype $T"))
+    return nothing
+end
+
+function _multivariate_der_op_check(x::Union{AbstractVector, Tuple})
+    for var in x
+        _check_der_wrt_const(var)
+        _check_der_wrt_number(var)
+    end
+    return
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The multivariate gradient operator `∇` with respect to the independent
+variables `vars`.
+
+Applying `Grad` to a scalar field `f` produces the vector of partial
+derivatives `[Differential(vars[i])(f) for i in eachindex(vars)]`. With
+`check = true` (default), `vars` are validated to be non-constant symbolic
+scalars of numeric symtype.
+
+The expansion parameter `E` controls evaluation. `Grad{false}` — the default,
+constructed by `Grad(vars)` — produces a lazy symbolic term with the operator
+as the head so the structure of the expression is retained;
+[`expand_derivatives`](@ref) expands it to `Differential`s on demand.
+`Grad{true}` expands eagerly at application, returning a `Vector{Num}`.
+
+`Grad` composes through `LinearAlgebra`: `∇ ⋅ v` produces a
+[`Divergence`](@ref), `∇ × v` a [`Curl`](@ref), `∇ ⋅ ∇` a [`Laplacian`](@ref)
+and `v ⋅ ∇` a directional derivative which applies componentwise to vector
+fields.
+"""
+struct Grad{E}
+    vars::SArgsT
+
+    function Grad{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+        check || return new{E}(SArgsT(unwrap.(vars)))
+        _multivariate_der_op_check(vars)
+        return new{E}(SArgsT(unwrap.(vars)))
+    end
+end
+
+function Grad{E}(vars::Arr{T, 1}; check = true) where {E, T}
+    vars = unwrap(vars)
+    return Grad{E}(map(Base.Fix1(getindex, vars), SU.stable_eachindex(vars)); check)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+Alias for `Grad{false}(vars)`.
+"""
+Grad(vars; check = true) = Grad{false}(vars; check)
+
+SU.promote_symtype(::Grad, T::SU.TypeT) = Vector{T}
+function SU.promote_shape(g::Grad, @nospecialize(sh::SU.ShapeT))
+    if SU.is_array_shape(sh)
+        throw(ArgumentError(lazy"`Grad` only applies to scalars. Got expression with shape $sh. Use `LinearAlgebra.dot($g, u)` instead"))
+    end
+    return SU.ShapeVecT((1:length(g.vars),))
+end
+
+function (g::Grad{false})(x::SymbolicT)
+    return STerm(g, SArgsT((x,)); type = SU.promote_symtype(g, symtype(x)), shape = SU.promote_shape(g, SU.shape(x)))
+end
+(g::Grad{false})(x::Num) = Arr{Num, 1}(g(unwrap(x)))
+function (g::Grad{true})(x::SymbolicT)
+    # For validation
+    SU.promote_shape(g, SU.shape(x))
+
+    res = SArgsT()
+    resize!(res, length(g.vars))
+    for i in eachindex(res)
+        res[i] = Differential(g.vars[i])(x)
+    end
+    return res
+end
+(g::Grad{true})(x::Num) = Num.(g(unwrap(x)))
+(g::Grad)(x::Number) = g(Num(x))
+function (g::Grad)(x::AbstractArray)
+    throw(ArgumentError(lazy"`Grad` only applies to scalars. Got $x. Use `LinearAlgebra.dot($g, $x)` instead"))
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The divergence operator `∇⋅` with respect to the independent variables `vars`.
+
+Applying `Divergence` to a vector field `v` with as many components as `vars`
+produces the scalar `sum(Differential(vars[i])(v[i]) for i in eachindex(vars))`.
+`Divergence` is also produced by `LinearAlgebra.dot(∇, v)` for a
+[`Grad`](@ref) `∇`, and composing it with `Grad` (`∇ ⋅ ∇`) produces a
+[`Laplacian`](@ref). Constant vector fields have zero divergence.
+
+See [`Grad`](@ref) for the meaning of `E`, the `check` keyword and the
+interaction with [`expand_derivatives`](@ref).
+"""
+struct Divergence{E}
+    vars::SArgsT
+
+    function Divergence{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+        check || return new{E}(SArgsT(unwrap.(vars)))
+        _multivariate_der_op_check(vars)
+        return new{E}(SArgsT(unwrap.(vars)))
+    end
+end
+
+function Divergence{E}(vars::Arr{T, 1}; check = true) where {E, T}
+    vars = unwrap(vars)
+    return Divergence{E}(map(Base.Fix1(getindex, vars), SU.stable_eachindex(vars)); check)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+Alias for `Divergence{false}(vars)`.
+"""
+Divergence(vars; check = true) = Divergence{false}(vars; check)
+
+SU.promote_symtype(::Divergence, T::SU.TypeT) = eltype(T)::SU.TypeT
+function SU.promote_shape(div::Divergence, @nospecialize(sh::SU.ShapeT))
+    if sh isa SU.Unknown
+        isone(sh.ndims) || throw(ArgumentError(lazy"`Divergence` requires the argument to be a vector. Got shape $sh."))
+        return SU.ShapeVecT()
+    end
+    sh = sh::SU.ShapeVecT
+    isone(length(sh)) || throw(ArgumentError(lazy"`Divergence` requires the argument to be a vector. Got shape $sh."))
+    len = prod(length, sh; init = 1)
+    length(div.vars) == len || throw(ArgumentError(lazy"`Divergence` requires the argument to have the same number of elements as the independent variables. Got shape $sh."))
+    return SU.ShapeVecT()
+end
+
+(d::Divergence{false})(x::SymbolicT) = STerm(d, SArgsT((x,)); type = SU.promote_symtype(d, symtype(x)), shape = SU.promote_shape(d, SU.shape(x)))
+function (d::Divergence{true})(x::SymbolicT)
+    # For validation
+    SU.promote_shape(d, SU.shape(x))
+    x = _scalarized(x)
+    buffer = SArgsT()
+    resize!(buffer, length(d.vars))
+    if x isa Vector
+        for i in eachindex(buffer)
+            buffer[i] = Differential(d.vars[i])(x[i])
+        end
+    else
+        for (i, xidx) in zip(eachindex(buffer), SU.stable_eachindex(x))
+            buffer[i] = Differential(d.vars[i])(x[xidx])
+        end
+    end
+    return SU.add_worker(VartypeT, buffer)
+end
+(d::Divergence)(x::Arr{T}) where {T} = T(d(unwrap(x)))
+(d::Divergence)(x::Num) = d(unwrap(x))
+(d::Divergence)(x::Number) = d(SConst(x))
+function (d::Divergence{E})(arr::AbstractArray) where {E}
+    # Derivative of a constant is zero
+    any(Base.Fix2(isa, SymbolicT) ∘ unwrap, arr) || return COMMON_ZERO
+
+    sh = SU.shape(arr)
+    # Avoid hashconsing `arr` if the promotion throws
+    SU.promote_shape(d, sh)
+    E || return d(SConst(arr))
+
+    # Duplication, but avoids hashconsing `arr` if `E`
+    buffer = SArgsT()
+    resize!(buffer, length(d.vars))
+    for (i, xidx) in zip(eachindex(buffer), eachindex(arr))
+        buffer[i] = unwrap(Differential(d.vars[i])(arr[xidx]))
+    end
+    return SU.add_worker(VartypeT, buffer)
+end
+
+# Compose them for Laplacian
+function (d::Divergence{E})(g::Grad{E}) where {E}
+    isequal(d.vars, g.vars) && return Laplacian{E}(g, d)
+    return d ∘ g
+end
+(d::Divergence)(g::Grad) = d ∘ g
+
+function LinearAlgebra.dot(g1::Grad{E}, x::Union{Grad, SymbolicT, Num, AbstractArray}) where {E}
+    return Divergence{E}(g1.vars; check = false)(x)
+end
+
+# To apply this to a vector variable, broadcast/`map` it.
+function LinearAlgebra.dot(v::AbstractVector, g::Grad{E}) where {E}
+    if length(v) != length(g.vars)
+        throw(DimensionMismatch(lazy"`LinearAlgebra.dot` requires the vector to have as many components as `Grad` has variables. Got $(length(v)) and $(length(g.vars))."))
+    end
+    return Base.Fix1(LinearAlgebra.dot, v) ∘ g
+end
+
+function LinearAlgebra.cross(g::Grad{E}, x::Union{Grad, SymbolicT, Num, AbstractArray}) where {E}
+    if !(2 <= length(g.vars) <= 3)
+        throw(DimensionMismatch(lazy"`LinearAlgebra.cross` requires 2 or 3 independent variables. Got $(length(g.vars))."))
+    end
+    return Curl{E}(g.vars; check = false)(x)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+The Laplacian operator `∇ ⋅ ∇` with respect to the independent variables
+`vars`.
+
+`Laplacian{E}(vars)` stores a `Grad{E}(vars)` and a `Divergence{E}(vars)` and is also
+produced by `LinearAlgebra.dot(∇, ∇)`. Applied to a scalar field it produces the sum of
+second partial derivatives; applied to a vector field it acts componentwise and returns a
+one-based vector, whatever the axes of the field. A `Laplacian` composes with a
+[`Differential`](@ref) through `*` or `∘`.
+
+`Laplacian{E}(grad, div; check = true)` throws an `ArgumentError` unless `grad` and `div` have
+identical ordered variables; `check = false` skips this validation. Composing a `Divergence`
+with a `Grad` over different variables, or in a different order, does not produce a
+`Laplacian`; it is an ordinary composition.
+
+See [`Grad`](@ref) for the meaning of `E`, the `check` keyword and the
+interaction with [`expand_derivatives`](@ref).
+"""
+struct Laplacian{E}
+    grad::Grad{E}
+    div::Divergence{E}
+
+    function Laplacian{E}(grad::Grad{E}, div::Divergence{E}; check = true) where {E}
+        check && !isequal(grad.vars, div.vars) && throw(ArgumentError(lazy"`Laplacian` requires `Grad` and `Divergence` to have identical ordered variables. Got $(grad.vars) and $(div.vars)."))
+        return new{E}(grad, div)
+    end
+end
+
+Laplacian{E}(vars; check = true) where {E} = Laplacian{E}(Grad{E}(vars; check), Divergence{E}(vars; check); check = false)
+Laplacian(vars; check = true) = Laplacian{false}(vars; check)
+
+SU.promote_symtype(lap::Laplacian, T::SU.TypeT) = SU.promote_symtype(lap.div, SU.promote_symtype(lap.grad, T))
+SU.promote_shape(lap::Laplacian, @nospecialize(sh::SU.ShapeT)) = SU.promote_shape(lap.div, SU.promote_shape(lap.grad, sh))
+
+function (lap::Laplacian{E})(x::SymbolicT) where {E}
+    shape = SU.shape(x)
+    if SU.is_array_shape(shape)
+        (shape isa SU.ShapeVecT && isone(length(shape))) ||
+            throw(ArgumentError(lazy"`Laplacian` of an array field requires a vector field of known length. Got shape $shape."))
+        components = map(lap, _scalarized(x)::Vector{SymbolicT})
+        return E ? components : SConst(components)
+    end
+    E && return lap.div(lap.grad(x))
+    return STerm(lap, SArgsT((x,)); type = SU.promote_symtype(lap, symtype(x)), shape = SU.promote_shape(lap, shape))
+end
+(lap::Laplacian)(x::Num) = Num(lap(unwrap(x)))
+(lap::Laplacian)(x::Number) = lap(Num(x))
+(lap::Laplacian)(x::Complex) = Complex{Num}(lap(real(x)), lap(imag(x)))
+(lap::Laplacian{false})(x::Arr{T, 1}) where {T} = Arr{T, 1}(lap(unwrap(x)))
+(lap::Laplacian{true})(x::Arr{T, 1}) where {T} = T.(lap(unwrap(x)))
+function (lap::Laplacian)(x::AbstractArray)
+    isone(ndims(x)) || throw(ArgumentError(lazy"`Laplacian` of an array field requires a vector field. Got an array with size $(size(x))."))
+    # iterating a `UnitRange` gives a one-based result whatever the axes of `x`
+    return [lap(x[i]) for i in firstindex(x):lastindex(x)]
+end
+
+# `Laplacian` is not a `Function`, so it needs its own methods to be applied by `derivative`
+derivative(lap::Laplacian, var::Union{SymbolicT, Num}; kwargs...) = derivative(lap(var), var; kwargs...)
+derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+
+"""
+$(TYPEDSIGNATURES)
+
+The curl operator `∇×` with respect to two or three independent variables
+`vars`.
+
+Applying `Curl` to a 3-component vector field `v` produces the vector
+`[D(vars[2])(v[3]) - D(vars[3])(v[2]), D(vars[3])(v[1]) - D(vars[1])(v[3]),
+D(vars[1])(v[2]) - D(vars[2])(v[1])]` where `D = Differential`. Applying it
+to a 2-component vector field produces the scalar (out-of-plane) curl
+`D(vars[1])(v[2]) - D(vars[2])(v[1])`. `Curl` is also produced by
+`LinearAlgebra.cross(∇, v)` (or `∇ × v`) for a 2- or 3-variable [`Grad`](@ref) `∇`, and
+composing `Curl` with `Grad` (`∇ × ∇`) produces an operator whose application
+to any scalar field vanishes.
+
+See [`Grad`](@ref) for the meaning of `E`, the `check` keyword and the
+interaction with [`expand_derivatives`](@ref).
+
+`Curl` stores arguments in a tuple for two reasons
+- It always stores either 2 or 3 independent variables
+- The return of `(::Curl)(x)` depends on `N` if either `E` or `x` is a wrapped type or non-symbolic array.
+
+This can make the construction of `Curl` type-unstable if it is given a vector of
+independent variables as input, but allows calling the operation to be type-stable.
+"""
+struct Curl{E, N}
+    vars::NTuple{N, SymbolicT}
+
+    function Curl{E, N}(vars::NTuple{N, SymbolicT}; check = true) where {E, N}
+        2 <= N <= 3 || throw(ArgumentError(lazy"`Curl` is only defined for 2 or 3 independent variables. Got $N."))
+        check && _multivariate_der_op_check(vars)
+        return new{E, N}(vars)
+    end
+
+    function Curl{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+        2 <= length(vars) <= 3 || throw(ArgumentError(lazy"`Curl` is only defined for 2 or 3 independent variables. Got $(length(vars))"))
+        if length(vars) == 2
+            return Curl{E, 2}((unwrap(vars[1]), unwrap(vars[2])); check)
+        else
+            return Curl{E, 3}((unwrap(vars[1]), unwrap(vars[2]), unwrap(vars[3])); check)
+        end
+    end
+end
+
+Curl{E}(vars::NTuple{N, SymbolicT}; check = true) where {E, N} = Curl{E, N}(vars; check)
+
+function Curl{E}(vars::Arr{T, 1}; check = true) where {E, T}
+    vars = unwrap(vars)
+    return Curl{E}(map(Base.Fix1(getindex, vars), SU.stable_eachindex(vars)); check)
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+Alias for `Curl{false}(vars)`.
+"""
+Curl(vars; check = true) = Curl{false}(vars; check)
+
+SU.promote_symtype(::Curl{E, 2}, T::SU.TypeT) where {E} = eltype(T)::SU.TypeT
+SU.promote_symtype(::Curl{E, 3}, T::SU.TypeT) where {E} = T
+
+function SU.promote_shape(c::Curl{E, 2}, @nospecialize(sh::SU.ShapeT)) where {E}
+    if sh isa SU.Unknown
+        sh.ndims == 1 || throw(ArgumentError(lazy"`Curl` is only defined on vector arguments. Got shape $sh."))
+        return SU.ShapeVecT()
+    end
+    sh = sh::SU.ShapeVecT
+    length(sh) == 1 && length(sh[1]) == 2 || throw(ArgumentError(lazy"`Curl` requires 2-vector arguments. Got shape $sh."))
+    return SU.ShapeVecT()
+end
+function SU.promote_shape(c::Curl{E, 3}, @nospecialize(sh::SU.ShapeT)) where {E}
+    if sh isa SU.Unknown
+        sh.ndims == 1 || throw(ArgumentError(lazy"`Curl` is only defined on vector arguments. Got shape $sh."))
+        return SU.ShapeVecT((1:3,))
+    end
+    sh = sh::SU.ShapeVecT
+    length(sh) == 1 && length(sh[1]) == 3 || throw(ArgumentError(lazy"`Curl` requires 3-vector arguments. Got shape $sh."))
+    return SU.ShapeVecT((1:3,))
+end
+
+function (c::Curl{false})(x::SymbolicT)
+    return STerm(c, SArgsT((x,)); type = SU.promote_symtype(c, symtype(x)), shape = SU.promote_shape(c, SU.shape(x)))
+end
+function (c::Curl{true, N})(x::SymbolicT) where {N}
+    SU.promote_shape(c, SU.shape(x))
+    x = _scalarized(x)
+    d1 = Differential(c.vars[1])
+    d2 = Differential(c.vars[2])
+    x1 = x[1]
+    x2 = x[2]
+    if N == 2
+        return d1(x2) - d2(x1)
+    end
+    res = SArgsT()
+    resize!(res, 3)
+    d3 = Differential(c.vars[3])
+    x3 = x[3]
+    res[1] = d2(x3) - d3(x2)
+    res[2] = -d1(x3) + d3(x1)
+    res[3] = d1(x2) - d2(x1)
+    return res
+end
+(c::Curl{false, 2})(x::Arr{T, 1}) where {T} = T(c(unwrap(x)))
+(c::Curl{false, 3})(x::Arr{T, 1}) where {T} = Arr{T, 1}(c(unwrap(x)))
+(c::Curl{true, 2})(x::Arr{T, 1}) where {T} = T(c(unwrap(x)))
+(c::Curl{true, 3})(x::Arr{T, 1}) where {T} = T.(c(unwrap(x)))
+(c::Curl)(x::Num) = c(unwrap(x))
+(c::Curl)(x::Number) = c(SConst(x))
+
+# Compose them for `∇ × ∇`
+(c::Curl)(g::Grad) = c ∘ g
+
+const CURL_ZERO_3VEC = SConst(fill(COMMON_ZERO, 3))
+function (c::Curl{E, N})(arr::AbstractVector) where {E, N}
+    if !any(Base.Fix2(isa, SymbolicT) ∘ unwrap, arr)
+        N == 2 && return COMMON_ZERO
+        E || return CURL_ZERO_3VEC
+        return SArgsT((COMMON_ZERO, COMMON_ZERO, COMMON_ZERO))
+    end
+
+    sh = SU.shape(arr)
+    # Avoid hashconsing `arr` if the promotion throws
+    SU.promote_shape(c, sh)
+    E || return c(SConst(arr))
+
+    d1 = Differential(c.vars[1])
+    d2 = Differential(c.vars[2])
+    x1 = unwrap(arr[1])
+    x2 = unwrap(arr[2])
+    if N == 2
+        return d1(x2) - d2(x1)
+    end
+    res = SArgsT()
+    resize!(res, 3)
+    d3 = Differential(c.vars[3])
+    x3 = unwrap(arr[3])
+    res[1] = unwrap(d2(x3) - d3(x2))
+    res[2] = unwrap(-d1(x3) + d3(x1))
+    res[3] = unwrap(d1(x2) - d2(x1))
+
+    return res
+end
+
+const LazyVectorOperator = Union{Grad{false}, Divergence{false}, Curl{false}, Laplacian{false}}
+
+_expanded_der_op(g::Grad{false}) = Grad{true}(g.vars; check = false)
+_expanded_der_op(d::Divergence{false}) = Divergence{true}(d.vars; check = false)
+_expanded_der_op(c::Curl{false}) = Curl{true}(c.vars; check = false)
+_expanded_der_op(l::Laplacian{false}) = Laplacian{true}(_expanded_der_op(l.grad), _expanded_der_op(l.div); check = false)
+
+# The eager operators index their argument, so a vector field of known length is split into its
+# components here. Scalars and fields of unknown length are returned unchanged.
+function _scalarized(arg::SymbolicT)
+    shape = SU.shape(arg)
+    (shape isa SU.ShapeVecT && isone(length(shape))) || return arg
+    return _components(arg, 1:length(only(shape)))
+end
+
+# The components of the vector field `arg` at the one-based `positions`, with operands paired by
+# position since their axes may differ. Sums, products with a single array factor and divisions of an
+# array by a scalar are split operand by operand down to a leaf: an array for which `_is_elementwise`
+# holds, indexed from its own first index, or an array that `scalarize` can split. A slice of an
+# elementwise array is scalarized if it is complete and indexing it is correct, and otherwise is
+# indexed through the array it slices. Anything else would leave an array expression for
+# differentiation or select the wrong elements, so it is an error. A slice of such a sum, product or
+# quotient is split through its parent if `_splits_through` holds for the parent; otherwise the slice
+# itself is a leaf.
+function _components(arg::SymbolicT, positions)
+    _is_array(arg) || return fill(arg, length(positions))
+    if iscall(arg)
+        f = operation(arg)
+        operands = arguments(arg)
+        if f === (+) || f === (*) && count(_is_array, operands) == 1
+            parts = [_components(operand, positions) for operand in operands]
+            buffer = SymbolicT[]
+            for k in eachindex(positions)
+                terms = SArgsT()
+                for part in parts
+                    push!(terms, part[k])
+                end
+                push!(buffer, f === (+) ? SU.add_worker(VartypeT, terms) : SU.mul_worker(VartypeT, terms))
+            end
+            return buffer
+        elseif f === (/) && !_is_array(operands[2])
+            return SymbolicT[c / operands[2] for c in _components(operands[1], positions)]
+        elseif f === getindex && length(operands) == 2 && _splits_through(operands[1])
+            # scalarizing a slice of a computed vector leaves the whole vector in each element
+            idxs = unwrap_const(operands[2])
+            offset = first(only(SU.shape(operands[1]))) - 1
+            selected = idxs isa Colon ? positions : (idxs .- offset)[positions]
+            return _components(operands[1], selected)
+        end
+    end
+    shape = SU.shape(arg)
+    known = shape isa SU.ShapeVecT && isone(length(shape))
+    sliced = known && _is_slice(arg) && _is_elementwise(arguments(arg)[1])
+    # a slice of unknown shape cannot be indexed from its first index
+    if _is_indexable_leaf(arg) || known && !sliced && _is_elementwise(arg)
+        offset = known ? first(only(shape)) - 1 : 0
+        return SymbolicT[arg[k + offset] for k in positions]
+    end
+    # `scalarize` caches the elements of a complete slice, but gets them by indexing the slice
+    if known && (!sliced || positions == 1:length(only(shape))) && !_has_misindexed_slice(arg)
+        scalarized = SU.scalarize(arg)
+        # indexing the concrete vector allocates less than a view of an untyped one
+        scalarized isa Vector{SymbolicT} && return scalarized[positions]
+        scalarized isa AbstractVector && return SymbolicT[c isa SymbolicT ? c : SConst(c) for c in view(scalarized, positions)]
+    end
+    sliced && return _slice_components(arg, positions)
+    throw(ArgumentError(lazy"Cannot split the vector field $arg into components."))
+end
+
+_is_array(x::SymbolicT) = SU.is_array_shape(SU.shape(x))
+_is_arithmetic(x::SymbolicT) = iscall(x) && operation(x) in (+, *, /)
+_is_range_index(index) = unwrap_const(index) isa Union{Colon, AbstractRange}
+_is_slice(x::SymbolicT) =
+    iscall(x) && operation(x) === getindex && any(_is_range_index, Iterators.drop(arguments(x), 1))
+
+# The elements of the vector `slice` at the one-based `positions`, indexed from the unsliced array
+function _slice_components(slice::SymbolicT, positions)
+    array, indices = _unnest_slice(slice)
+    d = findfirst(_is_range_index, indices)::Int
+    axis = indices[d] isa Colon ? SU.shape(array)[d] : indices[d]
+    return SymbolicT[(indices[d] = axis[p]; array[indices...]) for p in positions]
+end
+
+# The unsliced array under the slice `x` and the index into each of its dimensions, composed through
+# the slices which a symbolic index leaves nested
+function _unnest_slice(x::SymbolicT)
+    parent, args... = arguments(x)
+    indices = Any[unwrap_const(arg) for arg in args]
+    _is_slice(parent) || return parent, indices
+    array, parent_indices = _unnest_slice(parent)
+    sliced = 0
+    for (d, index) in enumerate(parent_indices)
+        _is_range_index(index) || continue
+        outer = indices[sliced += 1]
+        # `:` keeps the axis of the parent, while a range is indexed from one
+        parent_indices[d] = outer isa Colon ? index : index isa Colon ? outer :
+            outer isa Union{Int, AbstractRange} ? index[outer] : SConst(index)[outer]
+    end
+    return array, parent_indices
+end
+
+# Whether `x` contains a slice whose own indexing may select other elements than it was sliced to.
+# SymbolicUtils can lose the range of a slice that is sliced again, and mistranslates the indices of
+# offset axes unless the slice has a range for them.
+function _has_misindexed_slice(x::SymbolicT)
+    # the arguments of a called function or lazy operator are not indexed with its elements
+    iscall(x) && !_is_indexable_leaf(x) || return false
+    if _is_slice(x)
+        args = arguments(x)
+        # the indices of `array` start after `skip`; composing those of a nested slice allocates
+        array, indices, skip = _is_slice(args[1]) ? (_unnest_slice(x)..., 0) : (args[1], args, 1)
+        @match x begin
+            BSImpl.ArrayOp(; output_idx, ranges) => begin
+                sliced = 0
+                for d in 1:(length(indices) - skip)
+                    index = unwrap_const(indices[d + skip])
+                    index isa Union{Colon, AbstractRange} || continue
+                    sliced += 1
+                    _selects(get(ranges, output_idx[sliced], nothing), index, array, d) || return true
+                end
+            end
+            _ => nothing
+        end
+        return _has_misindexed_slice(array)
+    end
+    for a in arguments(x)
+        _is_array(a) && _has_misindexed_slice(a) && return true
+    end
+    return false
+end
+
+# Whether a slice with `range` for dimension `d` of `array` selects the elements at `index`
+_selects(range::StepRange{Int, Int}, index, array::SymbolicT, d::Int) = range == index
+function _selects(::Nothing, index, array::SymbolicT, d::Int)
+    shape = SU.shape(array)
+    # without a range, position `k` reaches the element at `k - first_index + 1`
+    first_index = shape isa SU.ShapeVecT ? first(shape[d]) : 1
+    return index isa Colon ? first_index == 1 : index == (1:length(index)) .+ (1 - first_index)
+end
+
+# Whether `_components` splits a slice of `x` through `x`
+function _splits_through(x::SymbolicT)
+    shape = SU.shape(x)
+    return _is_arithmetic(x) && shape isa SU.ShapeVecT && isone(length(shape)) && _splits_by_component(x)
+end
+
+# Whether indexing `x` gives one of its elements without building the others: a variable, a constant,
+# an array literal, a called function, a lazy vector operator or a slice of one of these.
+function _is_elementwise(x::SymbolicT)
+    (!iscall(x) || _is_indexable_leaf(x)) && return true
+    f = operation(x)
+    return f === SU.array_literal || f === getindex && _is_elementwise(arguments(x)[1])
+end
+
+# Whether `_components` can split `x` without reaching a computed array such as a matrix product,
+# which it would have to expand in full, or could not split at all.
+function _splits_by_component(x::SymbolicT)
+    (!_is_array(x) || _is_elementwise(x)) && return true
+    f = operation(x)
+    operands = arguments(x)
+    f === (+) && return all(_splits_by_component, operands)
+    f === (*) && return count(_is_array, operands) == 1 && all(_splits_by_component, operands)
+    f === (/) && return !_is_array(operands[2]) && _splits_by_component(operands[1])
+    return f === getindex && length(operands) == 2 && _splits_through(operands[1])
+end
+
+function _is_indexable_leaf(x::SymbolicT)
+    return @match x begin
+        BSImpl.Sym() => true
+        BSImpl.Term(; f) && if f isa SymbolicT || f isa LazyVectorOperator end => true
+        _ => false
+    end
+end
+
+"""
+$(TYPEDSIGNATURES)
+
+Expand the lazy vector differential operator `op` applied to `arg` by applying
+its `E = true` variant and expanding the `Differential`s this produces. Vector
+results (`Grad`, `Curl`) are wrapped as an `array_literal` so expansion stays a
+single `SymbolicT`.
+"""
+function executediff(op::LazyVectorOperator, arg::SymbolicT; simplify = false, throw_no_derivative = false)::SymbolicT
+    res = _expanded_der_op(op)(arg)
+    res isa AbstractVector || return expand_derivatives(res, simplify; throw_no_derivative)
+    for i in eachindex(res)
+        res[i] = expand_derivatives(res[i], simplify; throw_no_derivative)
+    end
+    return SConst(res)
+end
+
+executediff(op::LazyVectorOperator, arg::Num; kw...) = executediff(op, unwrap(arg); kw...)
+executediff(op::LazyVectorOperator, arg::Number; kw...) = executediff(op, SConst(arg); kw...)
+
+"""
+$(TYPEDSIGNATURES)
+
+Return `true` if `t` is a symbolic term whose operation is a lazy [`Grad`](@ref),
+[`Divergence`](@ref), [`Curl`](@ref) or [`Laplacian`](@ref) (`E = false`), such as
+`Grad(vars)(u)`. Wrapped values such as `Num` are unwrapped first. Eager (`E = true`)
+results are plain expressions and `Differential`s, so this is `false` for them and for
+[`is_derivative`](@ref) terms. Only the top-level operation of `t` is checked; use
+[`Symbolics.hasnode`](@ref) to search subexpressions.
+
+See also: [`is_laplacian`](@ref), [`is_derivative`](@ref).
+"""
+function is_vector_operator(t::SymbolicT)
+    return @match t begin
+        BSImpl.Term(; f) && if f isa LazyVectorOperator end => true
+        _ => false
+    end
+end
+is_vector_operator(t) = iswrapped(t) && is_vector_operator(unwrap(t))
+
+"""
+$(TYPEDSIGNATURES)
+
+Return `true` if `t` is a symbolic term whose operation is a lazy [`Laplacian`](@ref),
+such as `Laplacian(vars)(u)`. Wrapped values such as `Num` are unwrapped first. A lazy
+[`Divergence`](@ref) applied to a lazy [`Grad`](@ref) term is not a `Laplacian`, and neither is
+the composition of a `Divergence` and a `Grad` over different or differently ordered variables.
+
+See also: [`is_vector_operator`](@ref).
+"""
+function is_laplacian(t::SymbolicT)
+    return @match t begin
+        BSImpl.Term(; f) && if f isa Laplacian{false} end => true
+        _ => false
+    end
+end
+is_laplacian(t) = iswrapped(t) && is_laplacian(unwrap(t))
+
+Base.:(==)(a::Grad{E}, b::Grad{E}) where {E} = isequal(a.vars, b.vars)
+Base.hash(a::Grad{E}, u::UInt) where {E} = hash(a.vars, u)
+Base.:(==)(a::Divergence{E}, b::Divergence{E}) where {E} = isequal(a.vars, b.vars)
+Base.hash(a::Divergence{E}, u::UInt) where {E} = hash(a.vars, u)
+Base.:(==)(a::Curl{E}, b::Curl{E}) where {E} = isequal(a.vars, b.vars)
+Base.hash(a::Curl{E}, u::UInt) where {E} = hash(a.vars, u)
+Base.:(==)(a::Laplacian{E}, b::Laplacian{E}) where {E} = a.grad == b.grad && a.div == b.div
+Base.hash(a::Laplacian{E}, u::UInt) where {E} = hash(a.div, hash(a.grad, u))
+
+function Base.show(io::IO, ::Grad)
+    warn_load_latexify()
+    return print(io, "∇")
+end
+Base.nameof(::Grad) = :∇
+
+function Base.show(io::IO, ::Divergence)
+    warn_load_latexify()
+    return print(io, "∇⋅")
+end
+Base.nameof(::Divergence) = Symbol("∇⋅")
+
+function Base.show(io::IO, ::Laplacian)
+    warn_load_latexify()
+    return print(io, "∇⋅∇")
+end
+Base.nameof(::Laplacian) = Symbol("∇⋅∇")
+Base.:*(lap::Laplacian, D::Differential) = lap ∘ D
+Base.:*(D::Differential, lap::Laplacian) = D ∘ lap
+Base.broadcastable(lap::Laplacian) = Ref(lap)
+
+function Base.show(io::IO, ::Curl)
+    warn_load_latexify()
+    return print(io, "∇×")
+end
+Base.nameof(::Curl) = Symbol("∇×")

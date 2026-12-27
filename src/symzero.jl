@@ -40,7 +40,7 @@ this is `false` for zeros which are represented as constants, so it is not a gen
 """
 is_symbolic_zero(x) = false
 function is_symbolic_zero(x::SymbolicT)
-    @match x begin
+    return @match x begin
         BSImpl.Term(; f) => f isa SymbolicZero
         _ => false
     end
@@ -53,7 +53,8 @@ Construct the lazy zero term of symtype `T` with shape `sh`.
 """
 function symbolic_zero_term(::Type{T}, @nospecialize(sh)) where {T}
     return BSImpl.Term{VartypeT}(
-        SymbolicZero{T}(), ArgsT{VartypeT}(); type = T, shape = sh)
+        SymbolicZero{T}(), ArgsT{VartypeT}(); type = T, shape = sh
+    )
 end
 
 """
@@ -122,23 +123,33 @@ function symbolic_zero(::Type{T}, @nospecialize(sh) = shape_from_type(T)) where 
 end
 
 function _throw_not_zeroable(@nospecialize(T::Type))
-    throw(ArgumentError(LazyString(
-        "Cannot construct a symbolic zero of type `", T, "`, since it has no additive ",
-        "identity. This typically happens when differentiating a symbolic struct with a ",
-        "field whose type is neither a `Number`, an array, nor another symbolic struct.")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Cannot construct a symbolic zero of type `", T, "`, since it has no additive ",
+                "identity. This typically happens when differentiating a symbolic struct with a ",
+                "field whose type is neither a `Number`, an array, nor another symbolic struct."
+            )
+        )
+    )
 end
 
 function SymbolicUtils.show_call(io::IO, @nospecialize(f::SymbolicZero), x::SymbolicT)
-    print(io, "zero(", symzero_type(f), ")")
+    return print(io, "zero(", symzero_type(f), ")")
 end
 
 function SymbolicUtils.Code.function_to_expr(@nospecialize(f::SymbolicZero), x::SymbolicT, st)
     out = get(st.rewrites, x, nothing)
     out === nothing || return out
-    throw(ArgumentError(LazyString(
-        "Cannot generate code for the symbolic zero of type `", symzero_type(f),
-        "`, since it has no concrete value. Access its fields or index into it to obtain ",
-        "values which can be code generated.")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Cannot generate code for the symbolic zero of type `", symzero_type(f),
+                "`, since it has no concrete value. Access its fields or index into it to obtain ",
+                "values which can be code generated."
+            )
+        )
+    )
 end
 
 """
@@ -154,8 +165,13 @@ function SymbolicUtils.Code.codegen_function!(
         @nospecialize(f::SymbolicZero), cs::SymbolicUtils.Code.CodegenState{T},
         expr::BasicSymbolic{T}, expr_idx::Integer
     ) where {T}
-    throw(ArgumentError(LazyString(
-        "Cannot generate code for the symbolic zero of type `", symzero_type(f),
-        "`, since it has no concrete value. Access its fields or index into it to obtain ",
-        "values which can be code generated.")))
+    throw(
+        ArgumentError(
+            LazyString(
+                "Cannot generate code for the symbolic zero of type `", symzero_type(f),
+                "`, since it has no concrete value. Access its fields or index into it to obtain ",
+                "values which can be code generated."
+            )
+        )
+    )
 end

@@ -46,7 +46,7 @@ julia> partial_frac_decomposition((4x^2 - 22x + 7)/((2x+3)*(x-2)^2), x)
 
 !!! note that irreducible quadratic and repeated linear factors require the `Groebner` package to solve a system of equations
 """
-function partial_frac_decomposition(expr, x; warns=true)
+function partial_frac_decomposition(expr, x; warns = true)
     A, B = numerator(expr), denominator(expr)
 
     # check if both numerator and denominator are polynomials
@@ -57,14 +57,14 @@ function partial_frac_decomposition(expr, x; warns=true)
     if degree(A) >= degree(B)
         return nothing
     end
-    
-    facs = factorize(B, x, warns=warns)
+
+    facs = factorize(B, x, warns = warns)
     if facs === nothing
         return nothing
     end
 
     leading_coeff = coeff_vector(expand(B), x)[end] # of denominator
-    
+
     # already in partial fraction form
     if length(facs) == 1 && only(facs).multiplicity == 1 && degree(A) <= 1
         return expr
@@ -76,17 +76,17 @@ function partial_frac_decomposition(expr, x; warns=true)
         fac = only(facs)
 
         if fac.root === nothing # irreducible quadratic factor
-            for i = 1:fac.multiplicity
-                push!(result, (variable(:𝒞, c_idx+=1)*x + variable(:𝒞, c_idx+=1))/(fac.expr^i)) # (Ax + B)/(x-r)^i
+            for i in 1:fac.multiplicity
+                push!(result, (variable(:𝒞, c_idx += 1) * x + variable(:𝒞, c_idx += 1)) / (fac.expr^i)) # (Ax + B)/(x-r)^i
             end
         else
-            append!(result, variables(:𝒞, (c_idx+1):(c_idx+=fac.multiplicity)) ./ fac.expr.^(1:fac.multiplicity)) # C1/(x-r) + C2/(x-2)^2 ...
+            append!(result, variables(:𝒞, (c_idx + 1):(c_idx += fac.multiplicity)) ./ fac.expr .^ (1:fac.multiplicity)) # C1/(x-r) + C2/(x-2)^2 ...
         end
     else
         for fac in facs
             if fac.root === nothing # irreducible quadratic factor
-                for i = 1:fac.multiplicity
-                    push!(result, (variable(:𝒞, c_idx+=1)*x + variable(:𝒞, c_idx+=1))/(fac.expr^i)) # (Ax + B)/(x-r)^i
+                for i in 1:fac.multiplicity
+                    push!(result, (variable(:𝒞, c_idx += 1) * x + variable(:𝒞, c_idx += 1)) / (fac.expr^i)) # (Ax + B)/(x-r)^i
                 end
                 continue
             end
@@ -97,7 +97,7 @@ function partial_frac_decomposition(expr, x; warns=true)
             push!(result, numerator / fac.expr^fac.multiplicity)
 
             if fac.multiplicity > 1
-                append!(result, variables(:𝒞, (c_idx+1):(c_idx+=fac.multiplicity-1)) ./ fac.expr.^(1:fac.multiplicity-1)) # C1/(x-r) + C2/(x-2)^2 ...
+                append!(result, variables(:𝒞, (c_idx + 1):(c_idx += fac.multiplicity - 1)) ./ fac.expr .^ (1:(fac.multiplicity - 1))) # C1/(x-r) + C2/(x-2)^2 ...
             end
         end
     end
@@ -108,7 +108,7 @@ function partial_frac_decomposition(expr, x; warns=true)
     end
 
     lhs = numerator(expr)
-    rhs = expand(sum(simplify.(numerator.(result) .* ((B/leading_coeff) ./ denominator.(result))))) # multiply each numerator by the common denominator/its denominator, and sum to get numerator of whole expression
+    rhs = expand(sum(simplify.(numerator.(result) .* ((B / leading_coeff) ./ denominator.(result))))) # multiply each numerator by the common denominator/its denominator, and sum to get numerator of whole expression
 
     solution = solve_interms_ofvar(lhs - rhs, x)[1] # solve for unknowns (C's) by looking at coefficients of the polynomial
 
@@ -116,7 +116,7 @@ function partial_frac_decomposition(expr, x; warns=true)
     if !(solution isa Dict)
         solution = Dict(variable(:𝒞, 1) => solution)
     end
-    
+
     return sum(substitute.(result, Ref(solution)) ./ leading_coeff) # substitute solutions back in and sum
 end
 
@@ -124,7 +124,7 @@ end
 function coeff_vector(poly, x, n)
     coeff_dict = polynomial_coeffs(poly, [x])[1]
     vec = []
-    for i = 0:n
+    for i in 0:n
         if x^i in keys(coeff_dict)
             push!(vec, coeff_dict[x^i])
         else
@@ -154,15 +154,15 @@ function count_multiplicities(facs)
 end
 
 # for partial fractions, into linear and irreducible quadratic factors
-function factorize(expr, x; warns=true)
-    roots = symbolic_solve(expr, x, dropmultiplicity=false)
+function factorize(expr, x; warns = true)
+    roots = symbolic_solve(expr, x, dropmultiplicity = false)
 
     counts = count_multiplicities(roots)
     facs = Set()
 
     for root in keys(counts)
         if !_iszero(imag(root))
-            fac_expr = expand((x - root)*(x - conj(root)))
+            fac_expr = expand((x - root) * (x - conj(root)))
             if _iszero(real(root))
                 # workaround for purely imaginary roots
                 # otherwise, the fac_expr expansion will be real but imag(fac_expr) doesn't evaluate properly

@@ -154,20 +154,35 @@ Rewrites ``a*b^f(x) + c*d^g(x)`` into
 Which is a solvable polynomial, hence reducing the smart
 number of occurrences of x in the expression.
 
+Which of the two exponential terms is picked as ``b^f`` depends on the
+internal order of the sum, so the result may take either of two equivalent
+forms.
+
 # Arguments
 - lhs: A Num expression.
 - var: Num and should satisfy is_singleton
 
 # Examples
-```jldoctest
+```jldoctest; filter = r"slog\\(-1\\) [-+] slog\\(2\\) [-+] 3slog\\(5\\) [-+] slog\\([25]\\)\\*x [-+] slog\\([25]\\)\\*x"
 julia> using Symbolics
 
 julia> x = (@variables x)[1]
 x
 
-julia> Symbolics.attract_exponential(2^(x+1) + 5^(x+3), x)
-slog(-1) - slog(2) + 3slog(5) + slog(5)*x - slog(2)*x
+julia> using Symbolics: slog, term
+
+julia> result = Symbolics.attract_exponential(2^(x+1) + 5^(x+3), x);
+
+julia> L, a, b = term(slog, -1), term(slog, 2), term(slog, 5);
+
+julia> isequal(result, L - a + 3b + b*x - a*x) || isequal(result, L + a - 3b + a*x - b*x)
+true
 ```
+
+The two sides of the sum may be matched in either order, so the result is one of two
+alternative logarithmic reductions (the roles of `2^(x+1)` and `5^(x+3)` swapped); their
+zero sets are a conjugate pair of the (infinitely many) complex solutions of the exponential
+equation. Both are accepted above.
 """
 function attract_exponential(lhs, var)
     lhs = unwrap(lhs)
@@ -181,8 +196,11 @@ function attract_exponential(lhs, var)
     push!(r_addexpon, @acrule (~a)*(~b)^(~f::(contains_var)) + (~c)*(~d)^(~g::(contains_var)) => ~f*term(slog, ~b) - ~g*term(slog, ~d) + term(slog, -(~a)//(~c)))
     #! format: on
 
-    lhs = expand(simplify(
-        lhs, rewriter = SymbolicUtils.Postwalk(SymbolicUtils.Chain(r_addexpon))))
+    lhs = expand(
+        simplify(
+            lhs, rewriter = SymbolicUtils.Postwalk(SymbolicUtils.Chain(r_addexpon))
+        )
+    )
 
     return expand(lhs)
 end
@@ -219,27 +237,32 @@ function attract_trig(lhs, var)
     contains_var(arg) = n_occurrences(arg, var) > 0
 
     # r_doubleangle1 = @acrule 2*sin(~x::(contains_var))*cos(~x::(contains_var)) => sin(2*~x)
-    r_trig = [@acrule(sin(~x::(contains_var))^2 + cos(~x::(contains_var))^2=>one(~x))
-              @acrule(sin(~x::(contains_var))^2 + -1=>-1 * cos(~x)^2)
-              @acrule(cos(~x::(contains_var))^2 + -1=>-1 * sin(~x)^2)
-              @acrule(cos(~x::(contains_var))^2 + -1 * sin(~x::(contains_var))^2=>cos(2*~x))
-              @acrule(sin(~x::(contains_var))^2 + -1 * cos(~x::(contains_var))^2=>-cos(2*~x))
-              @acrule(cos(~x::(contains_var)) * sin(~x::(contains_var))=>sin(2 * ~x) / 2)
-              @acrule(tan(~x::(contains_var))^2 + -1 * sec(~x::(contains_var))^2=>one(~x))
-              @acrule(-1 * tan(~x::(contains_var))^2 + sec(~x::(contains_var))^2=>one(~x))
-              @acrule(tan(~x::(contains_var))^2 + 1=>sec(~x)^2)
-              @acrule(sec(~x::(contains_var))^2 + -1=>tan(~x)^2)
-              @acrule(cot(~x::(contains_var))^2 + -1 * csc(~x)^2=>one(~x))
-              @acrule(cot(~x::(contains_var))^2 + 1=>csc(~x)^2)
-              @acrule(csc(~x::(contains_var))^2 + -1=>cot(~x)^2)
-              @acrule(cosh(~x::(contains_var))^2 + -1 * sinh(~x)^2=>one(~x))
-              @acrule(cosh(~x::(contains_var))^2 + -1=>sinh(~x)^2)
-              @acrule(sinh(~x::(contains_var))^2 + 1=>cosh(~x)^2)
-              @acrule(cosh(~x::(contains_var))^2 + sinh(~x::(contains_var))^2=>cosh(2 * ~x))
-              @acrule(cosh(~x::(contains_var)) * sinh(~x::(contains_var))=>sinh(2 * ~x) / 2)]
+    r_trig = [
+        @acrule(sin(~x::(contains_var))^2 + cos(~x::(contains_var))^2 => one(~x))
+        @acrule(sin(~x::(contains_var))^2 + -1 => -1 * cos(~x)^2)
+        @acrule(cos(~x::(contains_var))^2 + -1 => -1 * sin(~x)^2)
+        @acrule(cos(~x::(contains_var))^2 + -1 * sin(~x::(contains_var))^2 => cos(2 * ~x))
+        @acrule(sin(~x::(contains_var))^2 + -1 * cos(~x::(contains_var))^2 => -cos(2 * ~x))
+        @acrule(cos(~x::(contains_var)) * sin(~x::(contains_var)) => sin(2 * ~x) / 2)
+        @acrule(tan(~x::(contains_var))^2 + -1 * sec(~x::(contains_var))^2 => one(~x))
+        @acrule(-1 * tan(~x::(contains_var))^2 + sec(~x::(contains_var))^2 => one(~x))
+        @acrule(tan(~x::(contains_var))^2 + 1 => sec(~x)^2)
+        @acrule(sec(~x::(contains_var))^2 + -1 => tan(~x)^2)
+        @acrule(cot(~x::(contains_var))^2 + -1 * csc(~x)^2 => one(~x))
+        @acrule(cot(~x::(contains_var))^2 + 1 => csc(~x)^2)
+        @acrule(csc(~x::(contains_var))^2 + -1 => cot(~x)^2)
+        @acrule(cosh(~x::(contains_var))^2 + -1 * sinh(~x)^2 => one(~x))
+        @acrule(cosh(~x::(contains_var))^2 + -1 => sinh(~x)^2)
+        @acrule(sinh(~x::(contains_var))^2 + 1 => cosh(~x)^2)
+        @acrule(cosh(~x::(contains_var))^2 + sinh(~x::(contains_var))^2 => cosh(2 * ~x))
+        @acrule(cosh(~x::(contains_var)) * sinh(~x::(contains_var)) => sinh(2 * ~x) / 2)
+    ]
 
-    lhs = expand(simplify(
-        lhs, rewriter = SymbolicUtils.Postwalk(SymbolicUtils.Chain(r_trig))))
+    lhs = expand(
+        simplify(
+            lhs, rewriter = SymbolicUtils.Postwalk(SymbolicUtils.Chain(r_trig))
+        )
+    )
 
     return lhs
 end

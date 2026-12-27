@@ -12,7 +12,7 @@ SymbolicIndexingInterface.parameter_values(fp::FakeIntegrator) = fp.p
 sys = SymbolCache([:x, :y, :z], [a[1], a[2], b], [:t])
 p = [1.0, 2.0, 3.0]
 fi = FakeIntegrator(copy(p))
-for (i, sym) in [(1, a[1]), (2, a[2]), (3, b), ([1,2], a), ([1, 3], [a[1], b]), ((2, 3), (a[2], b))]
+for (i, sym) in [(1, a[1]), (2, a[2]), (3, b), ([1, 2], a), ([1, 3], [a[1], b]), ((2, 3), (a[2], b))]
     get = getp(sys, sym)
     set! = setp(sys, sym)
     true_value = i isa Tuple ? getindex.((p,), i) : p[i]

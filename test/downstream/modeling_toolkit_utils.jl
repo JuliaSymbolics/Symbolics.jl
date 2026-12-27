@@ -10,4 +10,4 @@ D = Differential(t)
 @test Symbolics.diff2term(D(x)) isa Num
 
 @variables x(t)[1:2] p[1:2, 1:2]
-@test ModelingToolkit.is_diff_equation(D(x) ~ p*x)
+@test ModelingToolkit.is_diff_equation(D(x) ~ p * x)

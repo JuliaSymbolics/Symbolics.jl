@@ -5,6 +5,11 @@ using SymbolicUtils: unwrap
 using SparseArrays
 using LinearAlgebra
 using RuntimeGeneratedFunctions
+using Serialization
+
+if VERSION >= v"1.11"
+    @test Base.ispublic(Symbolics, :FunctionUnimplementedError)
+end
 
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
@@ -80,6 +85,45 @@ end
     @test out_1[3] == 10
     out_1[3] = 0
     @test out_1 == out_2
+end
+
+@testset "Disabled calling conventions across processes" begin
+    julia = joinpath(Sys.BINDIR, Sys.iswindows() ? "julia.exe" : "julia")
+    project = dirname(Base.active_project())
+    worker = raw"""
+        @assert VERSION == VersionNumber(ARGS[3])
+        using Serialization, Symbolics
+        oop, iip = deserialize(ARGS[1])
+        if ARGS[2] == "oop"
+            @assert Base.invokelatest(oop, [4.0]) == [8.0]
+            disabled, args = iip, (zeros(1), [4.0])
+        else
+            out = zeros(1)
+            Base.invokelatest(iip, out, [4.0])
+            @assert out == [8.0]
+            disabled, args = oop, ([4.0],)
+        end
+        @assert applicable(disabled, args...)
+        @assert !applicable(disabled, args[1:end-1]...)
+        @assert !applicable(disabled, args..., 1)
+        err = try
+            Base.invokelatest(disabled, args...)
+            nothing
+        catch e
+            e
+        end
+        @assert err isa Symbolics.FunctionUnimplementedError
+    """
+    for (config, enabled) in (((true, false), "oop"), ((false, true), "iip"))
+        expressions = Symbolics.codegen_function(ir, [2a], [[a]]; iip_config = config)
+        functions = map(ex -> Core.eval(Main, ex), expressions)
+        mktemp() do path, io
+            serialize(io, functions)
+            close(io)
+            cmd = `$julia --startup-file=no --project=$project -e $worker $path $enabled $VERSION`
+            @test success(run(ignorestatus(cmd)))
+        end
+    end
 end
 
 @testset "With unused arguments" begin
@@ -250,11 +294,11 @@ end
 end
 
 @testset "`codegen_function` with `UpperTriangular`" begin
-    function f_test(J,u)
-        J[1,1] = u[1]
-        J[1,2] = u[2]
-        J[2,1] = -u[1]
-        J[2,2] = -u[2]
+    function f_test(J, u)
+        J[1, 1] = u[1]
+        J[1, 2] = u[2]
+        J[2, 1] = -u[1]
+        J[2, 2] = -u[2]
         return nothing
     end
 
@@ -302,8 +346,10 @@ end
         sparse([2], [2], [y1999], 2, 2),
     ]
     expected_same = [sparse([2.0 0.0; 0.0 0.0]), sparse([0.0 0.0; 0.0 3.0])]
-    for (name, mats, expected) in (("different nonzero counts", mats_diff, expected_diff),
-            ("equal nonzero counts, different patterns", mats_same, expected_same))
+    for (name, mats, expected) in (
+            ("different nonzero counts", mats_diff, expected_diff),
+            ("equal nonzero counts, different patterns", mats_same, expected_same),
+        )
         @testset "$name" begin
             f_bf = let _f = eval(Symbolics.build_function(mats, [x1999, y1999])[1])
                 (args...) -> @invokelatest _f(args...)
@@ -339,21 +385,26 @@ end
     o1 = Symbolics.CodegenFunctionOptions(; nanmath = true)
     o2 = Symbolics.CodegenFunctionOptions(;
         nanmath = false, wrap_code = (x -> x, x -> x), checkbounds = true,
-        iip_config = (true, false), sort_addmul = true, skipzeros = true, optimize = nothing)
+        iip_config = (true, false), sort_addmul = true, skipzeros = true, optimize = nothing
+    )
     @test typeof(o1) === typeof(o2) === Symbolics.CodegenFunctionOptions
 
     # scalar/vector path: keyword form and struct form are identical
     kw = Symbolics.codegen_function(ir, [sqrt(a), sin(b)], [[a, b]]; nanmath = true, sort_addmul = true)
-    st = Symbolics.codegen_function(ir, [sqrt(a), sin(b)], [[a, b]],
-        Symbolics.CodegenFunctionOptions(; nanmath = true, sort_addmul = true))
+    st = Symbolics.codegen_function(
+        ir, [sqrt(a), sin(b)], [[a, b]],
+        Symbolics.CodegenFunctionOptions(; nanmath = true, sort_addmul = true)
+    )
     @test string(kw) == string(st)
 
     # array path: keyword form and struct form are identical
     h = [a + b, c1 * c2, d / e]
     args = [[a], [b], [c1, c2, c3], [d], [e], [g]]
     kw2 = Symbolics.codegen_function(ir, h, args; skipzeros = true, checkbounds = true, sort_addmul = true)
-    st2 = Symbolics.codegen_function(ir, h, args,
-        Symbolics.CodegenFunctionOptions(; skipzeros = true, checkbounds = true, sort_addmul = true))
+    st2 = Symbolics.codegen_function(
+        ir, h, args,
+        Symbolics.CodegenFunctionOptions(; skipzeros = true, checkbounds = true, sort_addmul = true)
+    )
     @test string(kw2) == string(st2)
 
     # unknown keyword arguments are dropped (backwards compatible with the old `kwargs...` sink)

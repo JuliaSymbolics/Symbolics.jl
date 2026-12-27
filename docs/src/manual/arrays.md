@@ -209,6 +209,19 @@ In general, any scalar expression which is derived from array expressions can be
 Symbolics.scalarize(sum(A[:,1]) + sum(A[2,:]))
 ```
 
+## Solving `A * x = b` with arrays of symbolics
+
+When `A \ b` takes the LU path for a scalarized square `Matrix{Num}`, soft pivoting
+can produce deeply nested fractions and `NaN` after substitution when a chosen
+pivot is numerically zero. The cofactor formulas `inv(A) * b` and Cramer's rule via
+`det` avoid division by individual symbolic pivots. With defined coefficients and
+`det(A) ≠ 0`, these formulas give the solution in exact arithmetic. Floating-point
+evaluation can lose accuracy or range, and Laplace expansion costs grow factorially
+with matrix size.
+
+For a numeric result, substitute into `A` and `b` first, then solve the numeric
+system as shown in [the FAQ on `A \ b`](@ref faq_symbolic_backslash).
+
 ## Array API Reference
 
 ```@docs

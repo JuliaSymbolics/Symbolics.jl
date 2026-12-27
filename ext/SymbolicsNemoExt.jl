@@ -25,15 +25,15 @@ function nemo_crude_evaluate(poly::Nemo.MPolyRingElem, varmap)
         end
         new_poly += new_term
     end
-    new_poly
+    return new_poly
 end
 
 function nemo_crude_evaluate(poly::Nemo.FracElem, varmap)
-    nemo_crude_evaluate(numerator(poly), varmap) // nemo_crude_evaluate(denominator(poly), varmap)
+    return nemo_crude_evaluate(numerator(poly), varmap) // nemo_crude_evaluate(denominator(poly), varmap)
 end
 
 function nemo_crude_evaluate(poly::Nemo.ZZRingElem, varmap)
-    Rational(poly)
+    return Rational(poly)
 end
 
 # factor(x^2*y + b*x*y - a*x - a*b)  ->  (x*y - a)*(x + b)
@@ -49,7 +49,7 @@ function Symbolics.factor_use_nemo(poly::Num)
     nemo_poly = mp_poly(poly_vars => nemo_vars)
     nemo_fac = Nemo.factor(nemo_poly)
     nemo_unit = Nemo.unit(nemo_fac)
-    nemo_factors = collect(keys(nemo_fac.fac)) 
+    nemo_factors = collect(keys(nemo_fac.fac))
     sym_unit = Rational(Nemo.coeff(nemo_unit, 1))
     nemo_to_sym = Dict(nemo_vars .=> vars)
     sym_factors = map(f -> Symbolics.wrap(nemo_crude_evaluate(f, nemo_to_sym)), nemo_factors)
@@ -58,6 +58,32 @@ function Symbolics.factor_use_nemo(poly::Num)
     end
 
     return sym_unit, sym_factors
+end
+
+# Below this, `Primes.factor` is faster than FLINT and allocates less.
+const FLINT_FACTOR_MIN = 2^16
+
+function flint_factor(n::BigInt)
+    # `Nemo.factor` of an integer reads and grows an unsynchronised global cache of large
+    # primes. Factoring `n` as a constant polynomial goes straight to FLINT instead.
+    R, _ = Nemo.polynomial_ring(Nemo.ZZ, [:x]; cached = false)
+    return Dict(BigInt(Nemo.coeff(p, 1)) => e for (p, e) in Nemo.factor(R(n)))
+end
+
+# FLINT can throw, e.g. when its quadratic sieve cannot create a file in `/tmp`.
+# `factorize` is an argument so that tests can make it fail.
+function factor_with_fallback(n::BigInt, factorize = flint_factor)
+    try
+        return factorize(n)
+    catch err
+        err isa InterruptException && rethrow()
+        return invoke(Symbolics._factor_integer, Tuple{Integer}, n)
+    end
+end
+
+function Symbolics._factor_integer(n::BigInt)
+    n < FLINT_FACTOR_MIN && return invoke(Symbolics._factor_integer, Tuple{Integer}, n)
+    return factor_with_fallback(n)
 end
 
 # Helps with precompilation time
