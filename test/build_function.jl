@@ -2,7 +2,7 @@ using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
 using Symbolics: value
-using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, cse
+using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, LiteralExpr, cse
 @variables a b c1 c2 c3 d e g
 oop, iip = Symbolics.build_function([sqrt(a), sin(b)], [a, b], nanmath = true)
 oop = eval(oop)
@@ -645,7 +645,14 @@ _allocs(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f(arg
     @test ta(1.0, 2.0) == (1.0, [(1.0, 2.0), (2.0, 1.0)])
 end
 
-@testset "build_function with cse = true via fast_toexpr" begin
+struct LegacyCodegenOp end
+(::LegacyCodegenOp)(x::Real) = 100 + x
+function SymbolicUtils.Code.function_to_expr(::LegacyCodegenOp, ex, st)
+    arg = only(SymbolicUtils.arguments(ex))
+    return Expr(:call, +, SymbolicUtils.Code.toexpr(arg, st), 3)
+end
+
+@testset "build_function with cse = true" begin
     @variables x y v[1:3]
     u = [2.0, 3.0]
     vv = [1.0, 2.0, 3.0]
@@ -662,7 +669,7 @@ end
     fa_iip(out_a, vv, 4.0)
     @test out_a == [5.0, 6.0, 7.0]
 
-    # Non-arrayop Arr (uses copyto! fallback in IIP path)
+    # Non-arrayop Arr copies into the destination.
     @variables M[1:2, 1:2]
     m_val = [1.0 2.0; 3.0 4.0]
     m_expr = M^2
@@ -671,6 +678,12 @@ end
     out_m = zeros(2, 2)
     fm_iip(out_m, m_val)
     @test out_m == m_val^2
+    _, copy_v! = build_function(v, v; cse = true, checkbounds = true, expression = Val{false})
+    for len in (0, length(vv), length(vv) + 2)
+        out_v = zeros(len)
+        @test copy_v!(out_v, vv) === out_v
+        @test out_v == vv
+    end
 
     # Dense AbstractArray with wrap_code, postprocess_fbody, and iip_config
     dense_ex = [x^2 + sin(y), x^2 + cos(y)]
@@ -703,6 +716,16 @@ end
     pp_iip(out_pp, 2.0, 3.0)
     @test out_pp ≈ [9.0 + sin(3.0), 9.0 + cos(3.0)]
 
+    # Literal code in callbacks refers to the original argument names.
+    literal_wrap(fn) = Func(fn.args, fn.kwargs, fn.body, [:(local y = x + 1)])
+    scalar = build_function(y^2, x; cse = true, wrap_code = literal_wrap, expression = Val{false})
+    @test scalar(3.0) == 16.0
+    array, _ = build_function(
+        [x], x; cse = true, postprocess_fbody = _ -> LiteralExpr(:([x + 1])),
+        expression = Val{false}
+    )
+    @test array(2.0) == [3.0]
+
     # SparseMatrixCSC (OOP and IIP)
     S = sparse([1, 2], [1, 2], [x + y, (x + y)^2], 2, 2)
     fsp_oop, fsp_iip = build_function(S, x, y; cse = true, expression = Val{false})
@@ -725,12 +748,34 @@ end
     @test fst(2.0, 10.0) === 12.0
     @test !haskey(st.rewrites, value(x)) && !haskey(st.rewrites, value(y))
     @test isequal(st.rewrites[value(k)], value(y))
+    st.rewrites[value(k)] = value(x)
+    fst_second = build_function(x + k, x, y; cse = true, states = st, expression = Val{false})
+    @test fst_second(2.0, 10.0) === 4.0
+    @test !haskey(st.rewrites, value(x)) && !haskey(st.rewrites, value(y))
+    @test isequal(st.rewrites[value(k)], value(x))
+    st.rewrites[value(k)] = :y
+    fst_symbol = build_function(x + k, x, y; cse = true, states = st, expression = Val{false})
+    @test fst_symbol(2.0, 10.0) === 12.0
+    @test fst(2.0, 10.0) === 12.0
+    @test fst_second(2.0, 10.0) === 4.0
 
     # Non-symbolic/Expr/Symbol rewrite value keeps Code.cse + toexpr fallback
     st_num = Symbolics.LazyState()
     st_num.rewrites[value(k)] = 10.0
     fst_num = build_function(x + k, x; cse = true, states = st_num, expression = Val{false})
     @test fst_num(2.0) === 12.0
+    st_expr = Symbolics.LazyState()
+    st_expr.rewrites[value(k)] = :(x + 1)
+    fst_expr = build_function(k^2, x; cse = true, states = st_expr, expression = Val{false})
+    @test fst_expr(3.0) === 16.0
+
+    custom_op = 2 * SymbolicUtils.term(LegacyCodegenOp(), value(x); type = Real)
+    for cse in (false, true)
+        fcustom = build_function(custom_op, x; cse, expression = Val{false})
+        @test fcustom(5.0) === 16.0
+        fcustom_array, _ = build_function([custom_op], x; cse, expression = Val{false})
+        @test fcustom_array(5.0) == [16.0]
+    end
 
     # Custom conv !== toexpr keeps Code.cse fallback
     called = Ref(false)

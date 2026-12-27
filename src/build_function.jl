@@ -172,11 +172,38 @@ function SymbolicUtils.Code.cse_inside_expr(sym, ::typeof(getindex))
     return !hasmetadata(x, VariableSource) || SymbolicUtils.is_called_function_symbolic(x)
 end
 
-function _can_use_fast_cse(conv, states)
-    conv === toexpr || return false
-    return !any(states.rewrites) do (k, v)
-        k isa BasicSymbolic && !(v isa Union{BasicSymbolic{VartypeT}, Expr, Symbol})
+_populate_cse_ir!(ir, x) = nothing
+_populate_cse_ir!(ir, x::SymbolicT) = SU.populate_ir!(ir, x)
+_populate_cse_ir!(ir, x::Union{SparseMatrixCSC, SparseVector}) = _populate_cse_ir!(ir, SparseArrays.nonzeros(x))
+function _populate_cse_ir!(ir, x::Union{AbstractArray, Tuple, NamedTuple})
+    for item in x
+        _populate_cse_ir!(ir, item)
     end
+    return nothing
+end
+
+function _fast_cse_ir(op, conv, states)
+    conv === toexpr || return nothing
+    ir = IRStructure{VartypeT}()
+    for (key, value) in states.rewrites
+        key === :nanmath && continue
+        key isa SymbolicT && value isa SymbolicT && !haskey(states.rewrites, value) || return nothing
+        SU.populate_ir!(ir, value)
+    end
+    _populate_cse_ir!(ir, op)
+
+    # Legacy codegen extensions may only implement `function_to_expr`.
+    checked = Set{Type}()
+    for i in 1:length(ir)
+        expr = ir[i]
+        iscall(expr) || continue
+        f = operation(expr)
+        signature = Tuple{f isa Type ? Type{f} : typeof(f), SymbolicT, typeof(states)}
+        signature in checked && continue
+        push!(checked, signature)
+        parentmodule(which(Code.function_to_expr, signature)) === Code || return nothing
+    end
+    return ir
 end
 
 function _build_function(
@@ -193,7 +220,6 @@ function _build_function(
         kwargs...
     )
     op = _recursive_unwrap(op)
-    op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     if symtype(op) <: AbstractArray
         if wrap_code === nothing
             wrap_code = (identity, identity)
@@ -202,13 +228,16 @@ function _build_function(
     end
     states.rewrites[:nanmath] = nanmath
     dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
-    fun = Func(dargs, [], op)
+    body = op isa Union{Tuple, NamedTuple} ? _tuple_codegen(op) : op
+    fun = Func(dargs, [], body)
     if wrap_code !== nothing
         fun = wrap_code(fun)
     end
     if cse
-        if _can_use_fast_cse(conv, states)
-            expr = Code.fast_toexpr(fun, IRStructure{VartypeT}(), copy(states.rewrites))
+        use_default_wrapper = wrap_code === nothing || wrap_code === identity
+        ir = use_default_wrapper ? _fast_cse_ir(op, conv, states) : nothing
+        if ir !== nothing
+            expr = Code.fast_toexpr(fun, ir, copy(states.rewrites))
         else
             fun = Code.cse(fun)
             expr = conv(fun, states)
@@ -260,21 +289,13 @@ function _build_function(
         oop_expr = get_unimplemented_expr(dargs)
     end
 
-    use_fast_cse = cse && _can_use_fast_cse(conv, states) && !haskey(states.rewrites, :arrayop_output)
+    ir = cse && wrap_code === (identity, identity) ? _fast_cse_ir(op, conv, states) : nothing
+    use_fast_cse = ir !== nothing
     outsym = use_fast_cse ? IIP_OUTSYM : DEFAULT_OUTSYM
     if iip_config[2]
-        if use_fast_cse && SU.is_array_shape(SU.shape(op))
-            op_const = SConst(op)
-            body = if Code.supports_with_allocator(op_const)
-                Code.with_allocator(IIP_ALLOCATOR, op_const)
-            else
-                SU.Term{VartypeT}(
-                    copyto!, SArgsT((IIP_OUTSYM, op_const));
-                    type = SU.symtype(op), shape = SU.shape(op)
-                )
-            end
-        else
-            body = inplace_expr(op, outsym)
+        body = inplace_expr(op, outsym)
+        if use_fast_cse && body === op && Code.supports_with_allocator(op)
+            body = Code.with_allocator(IIP_ALLOCATOR, SConst(op))
         end
         iip_expr = wrap_code[2](Func(vcat(outsym, dargs), [], body))
     else
@@ -282,8 +303,8 @@ function _build_function(
     end
 
     if use_fast_cse
-        oop_expr = Code.fast_toexpr(oop_expr, IRStructure{VartypeT}(), copy(states.rewrites))
-        iip_expr = Code.fast_toexpr(iip_expr, IRStructure{VartypeT}(), copy(states.rewrites))
+        oop_expr = Code.fast_toexpr(oop_expr, ir, copy(states.rewrites))
+        iip_expr = Code.fast_toexpr(iip_expr, ir, copy(states.rewrites))
     else
         if cse
             oop_expr = Code.cse(oop_expr)
@@ -439,7 +460,7 @@ function _build_function(
         expression = Val{true},
         expression_module = @__MODULE__(),
         checkbounds = false,
-        postprocess_fbody = ex -> ex,
+        postprocess_fbody = identity,
         linenumbers = false,
         outputidxs = nothing,
         skipzeros = false,
@@ -504,8 +525,11 @@ function _build_function(
         iip_expr = get_unimplemented_expr([DEFAULT_OUTSYM; dargs])
     end
 
-    # `fast_toexpr` does not yet implement `SpawnFetch` (used by non-serial `parallel` forms).
-    use_fast_cse = cse && _can_use_fast_cse(conv, states) && isnothing(optimize) && (parallel === nothing || parallel isa SerialForm)
+    # Callbacks can refer to argument names, and non-serial forms can emit `SpawnFetch`.
+    use_default_codegen = postprocess_fbody === identity && wrap_code === (nothing, nothing) &&
+        isnothing(optimize) && (parallel === nothing || parallel isa SerialForm)
+    ir = cse && use_default_codegen ? _fast_cse_ir(rhss, conv, states) : nothing
+    use_fast_cse = ir !== nothing
     if cse && !use_fast_cse
         oop_expr = Code.cse(oop_expr)
         iip_expr = Code.cse(iip_expr)
@@ -517,8 +541,8 @@ function _build_function(
     end
 
     if use_fast_cse
-        oop_expr = Code.fast_toexpr(oop_expr, IRStructure{VartypeT}(), copy(states.rewrites))
-        iip_expr = Code.fast_toexpr(iip_expr, IRStructure{VartypeT}(), copy(states.rewrites))
+        oop_expr = Code.fast_toexpr(oop_expr, ir, copy(states.rewrites))
+        iip_expr = Code.fast_toexpr(iip_expr, ir, copy(states.rewrites))
     else
         oop_expr = conv(oop_expr, states)
         iip_expr = conv(iip_expr, states)
