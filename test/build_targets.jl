@@ -234,7 +234,7 @@ end
             [substitute(depressed_root, Dict(a => coefficient, b => 2))],
             p, q; target = Symbolics.CTarget()
         )
-        @test !occursin("symbolics_cardano_disc", code)
+        @test !occursin("symbolics_cardano_state", code)
         driver = """
         #include <stdio.h>
         int main(void) {
@@ -262,11 +262,11 @@ end
     monic_code = build_function([monic_root], b, c, d; target = Symbolics.CTarget(), fname = :monic_root)
     general_code = build_function([general_root], a, b, c, d; target = Symbolics.CTarget(), fname = :general_root)
     depressed_code = build_function([depressed_root], a, b; target = Symbolics.CTarget(), fname = :depressed_root)
-    @test occursin("symbolics_cardano_disc", monic_code)
-    @test occursin("symbolics_cardano_disc", general_code)
-    @test occursin("symbolics_cardano_disc", depressed_code)
+    @test occursin("symbolics_cardano_state", monic_code)
+    @test occursin("symbolics_cardano_state", general_code)
+    @test occursin("symbolics_cardano_state", depressed_code)
 
-    # Compile all three functions in one translation unit to check helper names.
+    # Compile all three functions in one translation unit.
     driver = """
     #include <stdio.h>
     #include <math.h>
@@ -334,7 +334,7 @@ end
     # Depressed cubic with substituted b = 2 keeps the common denominator (27 + (p-q)^3) / 27.
     dep_sub = substitute(depressed_root, Dict(a => p - q, b => 2))
     dep_sub_code = build_function([dep_sub], p, q; target = Symbolics.CTarget())
-    @test occursin("symbolics_cardano_disc", dep_sub_code)
+    @test occursin("symbolics_cardano_state", dep_sub_code)
     dep_sub_driver = """
     #include <stdio.h>
     int main(void) {
@@ -426,20 +426,28 @@ end
         radical, x; target = Symbolics.CTarget(),
         lhsname = :symbolics_cardano_disc_0_diffeqf, rhsnames = [:symbolics_cardano_disc_1_diffeqf]
     )
+    combined = build_function(radical, x; target = Symbolics.CTarget(), fname = :foo)
+    collision = build_function(
+        3x, x; target = Symbolics.CTarget(), fname = :symbolics_cardano_disc_0_foo
+    )
     driver = """
     #include <stdio.h>
     int main(void) {
-        double r1, r2;
+        double r1, r2, r3, r4;
         symbolics_cardano_disc(&r1, 3.0);
         diffeqf(&r2, 3.0);
-        printf("%.17g %.17g\\n", r1, r2);
+        foo(&r3, 3.0);
+        symbolics_cardano_disc_0_foo(&r4, 3.0);
+        printf("%.17g %.17g %.17g %.17g\\n", r1, r2, r3, r4);
         return 0;
     }
     """
-    with_compiled_c(named, default, driver) do executable
-        r1, r2 = parse.(Float64, split(readchomp(`$executable`)))
+    with_compiled_c(named, default, combined, collision, driver) do executable
+        r1, r2, r3, r4 = parse.(Float64, split(readchomp(`$executable`)))
         @test r1 ≈ sqrt(2)
         @test r2 ≈ sqrt(2)
+        @test r3 ≈ sqrt(2)
+        @test r4 ≈ 9
     end
 end
 

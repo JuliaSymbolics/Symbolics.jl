@@ -782,6 +782,18 @@ function buildvarnumbercache(args...)
     return Dict(varnumsdict)
 end
 
+mutable struct CTargetCardanoContext
+    used::Bool
+    index::Int
+    forbidden::Set{Symbol}
+    statements::Vector{String}
+end
+
+function CTargetCardanoContext(fname, lhsname, rhsnames)
+    forbidden = Set{Symbol}((Symbol(fname), Symbol(lhsname), Symbol.(rhsnames)...))
+    return CTargetCardanoContext(false, 0, forbidden, String[])
+end
+
 function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(),
@@ -814,8 +826,10 @@ function numbered_expr(
                         return Expr(:call, :ssqrt, ne(radicand))
                     end
                     n1, d1, n2, c1, c2, scale = matched
-                    cardano.used[] = true
-                    return :(sqrt($(cardano.name)($(ne(n1)), $(ne(d1)), $(ne(n2)), $c1, $c2, $scale, $(ne(radicand)))))
+                    disc = _emit_c_cardano_disc!(
+                        cardano, ne(n1), ne(d1), ne(n2), c1, c2, scale, ne(radicand)
+                    )
+                    return Expr(:call, :sqrt, disc)
                 end
             end
             Expr(
@@ -864,32 +878,72 @@ const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => 
 
 # Combine the cube and square before division to preserve cancellation without
 # expanding the coefficient expressions.
-c_cardano_disc_source(name) = """
-#include <float.h>
-static double $name(double n1, double d1, double n2, double c1, double c2, double scale, double fallback) {
-  double c1n1 = c1 * n1;
-  double c1n1_sq = c1n1 * n1;
-  double c2n2 = c2 * n2;
-  double p1 = c1n1_sq * n1;
-  double p2 = c2n2 * n2;
-  double den = scale * d1 * d1 * d1;
-  if ((n1 == 0.0 || fabs(p1) >= 1e-300) && (n2 == 0.0 || fabs(p2) >= 1e-300) &&
-      isfinite(p1) && isfinite(p2) && isfinite(den) && fabs(den) >= 1e-300) {
-    double sum = p1 + p2;
-    if (p1 < 0.0 && fabs(sum) <= 8.0 * DBL_EPSILON * p2) {
-      /* The sum is exact near cancellation; compensate the product roundoff. */
-      double err1 = fma(c1, n1, -c1n1);
-      err1 = fma(err1, n1, fma(c1n1, n1, -c1n1_sq));
-      err1 = fma(err1, n1, fma(c1n1_sq, n1, -p1));
-      double err2 = fma(fma(c2, n2, -c2n2), n2, fma(c2n2, n2, -p2));
-      sum += err1 + err2;
-    }
-    double disc = sum / den;
-    if (isfinite(disc) && disc >= 0.0) return disc;
-  }
-  return fallback;
-}
-"""
+const c_cardano_state_declaration = join(
+    [
+        "struct symbolics_cardano_state {",
+        "  double value;",
+        "  int valid;",
+        "  double disc;",
+        "  double n1;",
+        "  double d1;",
+        "  double n2;",
+        "};",
+    ], "\n  "
+)
+
+function _cardano_temporary!(cardano)
+    name = Symbol("symbolics_cardano_", cardano.index)
+    while name in cardano.forbidden
+        cardano.index += 1
+        name = Symbol("symbolics_cardano_", cardano.index)
+    end
+    cardano.index += 1
+    return name
+end
+
+function _emit_c_cardano_disc!(cardano, n1expr, d1expr, n2expr, c1, c2, scale, fallbackexpr)
+    cardano.used = true
+    var = _cardano_temporary!(cardano)
+    cstring(expr) = string(coperators(expr))
+    n1 = cstring(n1expr)
+    d1 = cstring(d1expr)
+    n2 = cstring(n2expr)
+    fallback = cstring(fallbackexpr)
+    lines = [
+        "struct symbolics_cardano_state $var;",
+        "$var.n1 = $n1;",
+        "$var.d1 = $d1;",
+        "$var.n2 = $n2;",
+        "$var.valid = 0;",
+        "{",
+        "  double c1n1 = $c1 * $var.n1;",
+        "  double c1n1_sq = c1n1 * $var.n1;",
+        "  double c2n2 = $c2 * $var.n2;",
+        "  double p1 = c1n1_sq * $var.n1;",
+        "  double p2 = c2n2 * $var.n2;",
+        "  double den = $scale * $var.d1 * $var.d1 * $var.d1;",
+        "  if (($var.n1 == 0.0 || fabs(p1) >= 1e-300) &&",
+        "      ($var.n2 == 0.0 || fabs(p2) >= 1e-300) &&",
+        "      isfinite(p1) && isfinite(p2) && isfinite(den) && fabs(den) >= 1e-300) {",
+        "    double sum = p1 + p2;",
+        "    if (p1 < 0.0 && fabs(sum) <= 8.0 * DBL_EPSILON * p2) {",
+        "      /* The sum is exact near cancellation; compensate the product roundoff. */",
+        "      double err1 = fma($c1, $var.n1, -c1n1);",
+        "      err1 = fma(err1, $var.n1, fma(c1n1, $var.n1, -c1n1_sq));",
+        "      err1 = fma(err1, $var.n1, fma(c1n1_sq, $var.n1, -p1));",
+        "      double err2 = fma(fma($c2, $var.n2, -c2n2), $var.n2, fma(c2n2, $var.n2, -p2));",
+        "      sum += err1 + err2;",
+        "    }",
+        "    double disc = sum / den;",
+        "    $var.disc = disc;",
+        "    $var.valid = isfinite(disc) && disc >= 0.0;",
+        "  }",
+        "}",
+        "$var.value = $var.valid ? $var.disc : ($fallback);",
+    ]
+    push!(cardano.statements, join(lines, "\n  "))
+    return Expr(:., var, QuoteNode(:value))
+end
 
 function _cardano_power(term, coeff)
     coeff = value(coeff)
@@ -1132,20 +1186,13 @@ function _build_function(
         )
     end
 
-
-    helper_index = 0
-    helper_name = Symbol("symbolics_cardano_disc_", helper_index, "_", fname)
-    argument_names = Symbol.(rhsnames)
-    while helper_name == Symbol(lhsname) || helper_name in argument_names
-        helper_index += 1
-        helper_name = Symbol("symbolics_cardano_disc_", helper_index, "_", fname)
-    end
-    cardano = (; name = helper_name, used = Ref(false))
+    cardano = CTargetCardanoContext(fname, lhsname, rhsnames)
     varnumbercache = buildvarnumbercache(args...)
     equations = Vector{String}()
     for col in 1:size(ex, 2)
         for row in 1:size(ex, 1)
             lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
+            empty!(cardano.statements)
             rhs = numbered_expr(
                 value(ex[row, col]), varnumbercache, args...;
                 lhsname = lhsname,
@@ -1153,16 +1200,18 @@ function _build_function(
                 offset = -1,
                 cardano
             ) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
+            append!(equations, cardano.statements)
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
     argstrs = join(vcat("double* $(lhsname)", [typeof(args[i]) <: AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]), ", ")
-    helpers = cardano.used[] ? c_cardano_disc_source(cardano.name) : ""
+    cardano.used && pushfirst!(equations, c_cardano_state_declaration)
+    float_include = cardano.used ? "#include <float.h>\n" : ""
 
     ccode = """
     #include <math.h>
-    $(helpers)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
+    $(float_include)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode
