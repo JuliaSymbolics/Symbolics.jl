@@ -11,7 +11,7 @@ end
 function get_roots_deg1(expression, x)
     subs, filtered_expr = filter_poly(expression, x)
     coeffs, = polynomial_coeffs(filtered_expr, [x])
-    get_roots_deg1(expression, x, subs, coeffs)
+    return get_roots_deg1(expression, x, subs, coeffs)
 end
 
 function get_deg2_with_coeffs(a, b, c)

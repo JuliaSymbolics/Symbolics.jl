@@ -1,4 +1,3 @@
-
 export semipolynomial_form, semilinear_form, semiquadratic_form, polynomial_coeffs
 
 const SemipolyDictT = Dict{BasicSymbolic{VartypeT}, BasicSymbolic{VartypeT}}
@@ -57,7 +56,7 @@ function canonicalize_poly(poly_to_bs, bs_to_poly, poly, degree, vars::AbstractS
 end
 
 function _semipoly_query_recurse(ex::SymbolicT)
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f, args) && if f === getindex && hasmetadata(args[1], VariableSource) end => false
         _ => true
     end
@@ -86,7 +85,7 @@ function semipolynomial_form(expr, vars, degree::Real; consts = true)
         v isa BasicSymbolic{VartypeT} || continue
         @match v begin
             BSImpl.Term(; f, args) && if f === getindex end => push!(vars, args[1])
-            _ => nothing 
+            _ => nothing
         end
     end
     expr = unwrap(expr)
@@ -110,12 +109,16 @@ function semipolynomial_form(expr, vars, degree::Real; consts = true)
     for t in MP.terms(poly)
         is_monomial_in_vars = true
         monomial_degree = 0
-        true_monomial = SymbolicUtils.MonomialT()
-        coeff_monomial = SymbolicUtils.MonomialT()
+        true_monomial = MP.constant_monomial(SymbolicUtils.MonomialT)
+        coeff_monomial = MP.constant_monomial(SymbolicUtils.MonomialT)
         for (i, exp) in enumerate(MP.exponents(t))
             iszero(exp) && continue
             monomial_degree += in_vars_mask[i] * exp
-            MA.operate!(*, in_vars_mask[i] ? true_monomial : coeff_monomial, MP.variables(t)[i] ^ exp)
+            if in_vars_mask[i]
+                true_monomial = MA.operate!!(*, true_monomial, MP.variables(t)[i]^exp)
+            else
+                coeff_monomial = MA.operate!!(*, coeff_monomial, MP.variables(t)[i]^exp)
+            end
             is_monomial_in_vars &= !nonpoly_mask[i]
         end
         if is_monomial_in_vars && monomial_degree <= degree
@@ -191,7 +194,7 @@ Returns a tuple of a sparse matrix `A`, and a residual vector `c` such that,
 function semilinear_form(exprs::AbstractArray, vars)
     ds, nls = semipolynomial_form(exprs, vars, 1; consts = false)
 
-    idxmap = Dict(v=>i for (i, v) in enumerate(vars))
+    idxmap = Dict(v => i for (i, v) in enumerate(vars))
 
     I = Int[]
     J = Int[]
@@ -205,7 +208,7 @@ function semilinear_form(exprs::AbstractArray, vars)
         end
     end
 
-    sparse(I,J,V, length(exprs), length(vars)), wrap.(nls)
+    return sparse(I, J, V, length(exprs), length(vars)), wrap.(nls)
 end
 
 """
@@ -226,7 +229,7 @@ The result is arranged such that, `A * vars + B * v2 + c` is the same as `exprs`
 function semiquadratic_form(exprs, vars)
     ds, nls = semipolynomial_form(exprs, vars, 2; consts = false)
 
-    idxmap = Dict(v=>i for (i, v) in enumerate(vars))
+    idxmap = Dict(v => i for (i, v) in enumerate(vars))
 
     m, n = length(exprs), length(vars)
     I1 = Int[]
@@ -253,14 +256,14 @@ function semiquadratic_form(exprs, vars)
                     e = unwrap_const(e)
                     @assert e == 2
                     q = idxmap[b]
-                    j = div(q*(q+1), 2)
+                    j = div(q * (q + 1), 2)
                     push!(J2, j) # or div(q*(q-1), 2) + q
                     push!(V2, v)
                 else
                     @assert isop(k, *)
                     a, b = arguments(k)
                     p, q = extrema((idxmap[a], idxmap[b]))
-                    j = div(q*(q-1), 2) + p
+                    j = div(q * (q - 1), 2) + p
                     push!(J2, j)
                     push!(V2, v)
                 end
@@ -278,10 +281,12 @@ function semiquadratic_form(exprs, vars)
     v2 = zeros(Num, div(n * (n + 1), 2))
     v2[v2_I] .= v2_V
 
-    tuple(sparse(I1,J1,V1, m, n),
-          sparse(I2,J2,V2, m, div(n * (n + 1), 2)),
-          v2,
-          wrap.(nls))
+    return tuple(
+        sparse(I1, J1, V1, m, n),
+        sparse(I2, J2, V2, m, div(n * (n + 1), 2)),
+        v2,
+        wrap.(nls)
+    )
 end
 
 isop(x, op) = iscall(x) && operation(x) === op
@@ -302,7 +307,7 @@ function pdegrees(x)
         degrees = map(degree -> degree * unwrap_const(exp), values(dict))
         Dict(keys(dict) .=> degrees)
     elseif issym(x) || iscall(x)
-        return Dict(x=>1)
+        return Dict(x => 1)
     elseif SymbolicUtils.isconst(x) || x isa Number
         return Dict()
     else
@@ -316,5 +321,5 @@ function pdegree(x)
     if isempty(degree_dict)
         return 0
     end
-    sum(values(degree_dict))
+    return sum(values(degree_dict))
 end

@@ -52,11 +52,13 @@ end
 
     @test toexpr(rec.x) == :(rec.x)
     ex = [rec.y, rec.x + rec.z[1]]
-    val = eval(quote
-        let rec = Record1(1, "abc", [1.0, 2.0])
-            $(toexpr(ex))
+    val = eval(
+        quote
+            let rec = Record1(1, "abc", [1.0, 2.0])
+                $(toexpr(ex))
+            end
         end
-    end)
+    )
     @test val == ["abc", 2.0]
 end
 
@@ -111,14 +113,20 @@ end
 
     @test toexpr(rec.z[1].z[2].z[3]) == :($getindex($getindex($getindex(rec.z, 1).z, 2).z, 3))
     @variables rec::Record2{Record1}
-    val = eval(quote
-        let rec = Record2{Record1}(1, "A",
-                                   [Record1(2, "B", [2.0, 3.0]),
-                                       Record1(3, "C", [3.0, 4.0]),
-                                       Record1(4, "D", [4.0, 5.0])])
-            $(toexpr(rec.x + rec.z[1].x + rec.z[2].z[1] + rec.z[3].z[2]))
+    val = eval(
+        quote
+            let rec = Record2{Record1}(
+                    1, "A",
+                    [
+                        Record1(2, "B", [2.0, 3.0]),
+                        Record1(3, "C", [3.0, 4.0]),
+                        Record1(4, "D", [4.0, 5.0]),
+                    ]
+                )
+                $(toexpr(rec.x + rec.z[1].x + rec.z[2].z[1] + rec.z[3].z[2]))
+            end
         end
-    end)
+    )
     @test val == 1 + 2 + 3.0 + 5.0
 end
 
@@ -164,41 +172,49 @@ end
     ex = record_op1(r1)
     @test operation(SU.unwrap(ex)) === record_op1
 
-    val = eval(quote
-        let r1 = ConcreteRecord1_1([2,2,3])
-            $(toexpr(ex))
+    val = eval(
+        quote
+            let r1 = ConcreteRecord1_1([2, 2, 3])
+                $(toexpr(ex))
+            end
         end
-    end)
+    )
     @test val == 7
 
     ex = record_op1(r2)
     @test operation(SU.unwrap(ex)) === record_op1
 
-    val = eval(quote
-        let r2 = ConcreteRecord1_2([2,2,3])
-            $(toexpr(ex))
+    val = eval(
+        quote
+            let r2 = ConcreteRecord1_2([2, 2, 3])
+                $(toexpr(ex))
+            end
         end
-    end)
+    )
     @test val == 12
 
     @variables r3[1:2]::ConcreteRecord1_1 r4[1:2]::ConcreteRecord1_2
 
     ex = record_arrop1(r3)
     @test operation(SU.unwrap(ex)) === record_arrop1
-    val = eval(quote
-        let r3 = [ConcreteRecord1_1([2,3,4]), ConcreteRecord1_1([3,4,5])]
-            $(toexpr(ex))
+    val = eval(
+        quote
+            let r3 = [ConcreteRecord1_1([2, 3, 4]), ConcreteRecord1_1([3, 4, 5])]
+                $(toexpr(ex))
+            end
         end
-    end)
+    )
     @test val == 21
 
     ex = record_arrop1(r4)
     @test operation(SU.unwrap(ex)) === record_arrop1
-    val = eval(quote
-        let r4 = [ConcreteRecord1_2([2,3,4]), ConcreteRecord1_2([3,4,5])]
-            $(toexpr(ex))
+    val = eval(
+        quote
+            let r4 = [ConcreteRecord1_2([2, 3, 4]), ConcreteRecord1_2([3, 4, 5])]
+                $(toexpr(ex))
+            end
         end
-    end)
+    )
     @test val == 84
 
     ex = record_arrop1([r3[1], r1])
@@ -327,9 +343,11 @@ end
 
     # Leaves compose with the ordinary differentiation rules.
     @test isequal(
-        SU.unwrap(expand_derivatives(D(rec.x^2))), SU.unwrap(2 * rec.x * D(rec.x)))
+        SU.unwrap(expand_derivatives(D(rec.x^2))), SU.unwrap(2 * rec.x * D(rec.x))
+    )
     @test isequal(
-        SU.unwrap(expand_derivatives(D(sin(rec.x)))), SU.unwrap(cos(rec.x) * D(rec.x)))
+        SU.unwrap(expand_derivatives(D(sin(rec.x)))), SU.unwrap(cos(rec.x) * D(rec.x))
+    )
     @test isequal(
         SU.unwrap(expand_derivatives(D(out.p * out.q.a))),
         SU.unwrap(D(out.p) * out.q.a + out.p * D(out.q.a))
@@ -341,7 +359,8 @@ end
 
     # Differentiating with respect to a field itself.
     @test isequal(
-        SU.unwrap(expand_derivatives(Differential(rec.x)(rec.x^2))), SU.unwrap(2 * rec.x))
+        SU.unwrap(expand_derivatives(Differential(rec.x)(rec.x^2))), SU.unwrap(2 * rec.x)
+    )
 end
 
 struct DiffArr
@@ -487,8 +506,10 @@ norec_fn(r, t) = 0.0
 
     # The same holds wherever such a call is nested, since each of these differentiates
     # the numeric call rather than the argument.
-    for ex in (norec_fn(norec, t) + q, norec_fn(norec, t) * q,
-               norec_fn(norec, t) / q, norec_fn(norec, t)^2)
+    for ex in (
+            norec_fn(norec, t) + q, norec_fn(norec, t) * q,
+            norec_fn(norec, t) / q, norec_fn(norec, t)^2,
+        )
         @test SU.unwrap(expand_derivatives(D(ex))) isa SU.BasicSymbolic
     end
 
