@@ -1,4 +1,3 @@
-
 """
     series(cs, x, [x0=0,], ns=0:length(cs)-1)
 
@@ -25,12 +24,12 @@ julia> series(z, x, 2, 0:3)
 z[0] + (-2 + x)*z[1] + ((-2 + x)^2)*z[2] + ((-2 + x)^3)*z[3]
 ```
 """
-function series(cs::AbstractArray, x::Number, x0::Number, ns::AbstractArray = 0:length(cs)-1)
+function series(cs::AbstractArray, x::Number, x0::Number, ns::AbstractArray = 0:(length(cs) - 1))
     length(cs) == length(ns) || error("There are different numbers of coefficients and orders")
     s = sum(c * (x - x0)^n for (c, n) in zip(cs, ns))
     return s
 end
-function series(cs::AbstractArray, x::Number, ns::AbstractArray = 0:length(cs)-1)
+function series(cs::AbstractArray, x::Number, ns::AbstractArray = 0:(length(cs) - 1))
     return series(cs, x, 0, ns)
 end
 function series(y::Num, x::Number, x0::Number, ns::AbstractArray)
@@ -63,7 +62,7 @@ julia> taylor_coeff(series(y, x, 0:5), x, 0:2:4)
  y[4]
 ```
 """
-function taylor_coeff(f, x, n = missing; rationalize=true, kwargs...)
+function taylor_coeff(f, x, n = missing; rationalize = true, kwargs...)
     if n isa AbstractArray
         if f isa Equation
             # apply incremental computation to each side of the equation
@@ -160,7 +159,7 @@ julia> isequal(taylor(exp(im*x), x, 0:5), taylor(exp(im*x), x, 0:5))
 true
 ```
 """
-function taylor(f, x, ns; rationalize=true, kwargs...)
+function taylor(f, x, ns; rationalize = true, kwargs...)
     if f isa AbstractArray
         return taylor.(f, Ref(x), Ref(ns); rationalize, kwargs...)
     elseif f isa Equation
@@ -176,7 +175,7 @@ function taylor(f, x, ns; rationalize=true, kwargs...)
         return sum(c * x^n for (c, n) in zip(coeffs, orders))
     end
 end
-function taylor(f, x, x0, n; rationalize=true, kwargs...)
+function taylor(f, x, x0, n; rationalize = true, kwargs...)
     # 1) substitute dummy x′ = x - x0
     name = Symbol(nameof(x), "′") # e.g. Symbol("x′")
     x′ = only(@variables $name)

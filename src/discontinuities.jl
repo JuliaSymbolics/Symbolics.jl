@@ -68,25 +68,31 @@ macro register_discontinuity(f, root, left, right)
     for arg in args
         push!(symbolic_check_expr.args, :($unwrap($arg) isa $SymbolicT))
     end
-    rootfn = :(function $rootname($(args...))
-        $root
-    end)
+    rootfn = :(
+        function $rootname($(args...))
+            $root
+        end
+    )
     leftname = gensym(:left)
-    leftfn = :(function $leftname($(args...))
-        result = $left
-        if $symbolic_check_expr
-            result = $SConst(result)
+    leftfn = :(
+        function $leftname($(args...))
+            result = $left
+            if $symbolic_check_expr
+                result = $SConst(result)
+            end
+            return result
         end
-        return result
-    end)
+    )
     rightname = gensym(:right)
-    rightfn = :(function $rightname($(args...))
-        result = $right
-        if $symbolic_check_expr
-            result = $SConst(result)
+    rightfn = :(
+        function $rightname($(args...))
+            result = $right
+            if $symbolic_check_expr
+                result = $SConst(result)
+            end
+            return result
         end
-        return result
-    end)
+    )
     return quote
         $rootfn
         (::$typeof($rootfunction))(::$typeof($fn)) = $rootname
@@ -100,7 +106,7 @@ end
 # a triangle function which is zero when x is a multiple of period
 function _triangle(x, period)
     x /= 2period
-    abs(x + 1 // 4 - floor(x + 3 // 4)) - 1 // 2
+    return abs(x + 1 // 4 - floor(x + 3 // 4)) - 1 // 2
 end
 
 @register_discontinuity abs(x) x -x x
@@ -171,7 +177,7 @@ function SU.promote_shape(::typeof(_approx_max), @nospecialize(shapes::Vararg{SU
 end
 
 function _approx_min(m, a, b)
-    -_approx_max(m, -a, -b)
+    return -_approx_max(m, -a, -b)
 end
 
 function SU.promote_symtype(::typeof(_approx_min), args::SU.TypeT...)
@@ -183,7 +189,7 @@ function SU.promote_shape(::typeof(_approx_min), @nospecialize(shapes::Vararg{SU
 end
 
 function _approx_abs(m, a)
-    return sqrt(a^2 + 1/(8m + 1))
+    return sqrt(a^2 + 1 / (8m + 1))
 end
 
 function SU.promote_symtype(::typeof(_approx_abs), M::SU.TypeT, A::SU.TypeT)
@@ -195,7 +201,7 @@ function SU.promote_shape(::typeof(_approx_abs), @nospecialize(shapes::Vararg{SU
 end
 
 function _approx_ge(m, a, b)
-    (tanh(m * ((a - b) + eps(float(typeof(m))))) + 1) / 2
+    return (tanh(m * ((a - b) + eps(float(typeof(m))))) + 1) / 2
 end
 
 function SU.promote_symtype(::typeof(_approx_ge), args::SU.TypeT...)
@@ -255,7 +261,7 @@ end
 function _approx_eq(m, a, b)
     # `2m` to try and make `_approx_eq` similarly steep for the same `m` as other
     # approximators.
-    4_sigder(2m * (a - b))
+    return 4_sigder(2m * (a - b))
 end
 
 function SU.promote_symtype(::typeof(_approx_eq), M::SU.TypeT, A::SU.TypeT, B::SU.TypeT)

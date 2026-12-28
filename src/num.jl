@@ -8,7 +8,8 @@ const _StaticArray = StaticArraysCore.StaticArray
 @symbolic_wrap struct Num <: Real
     val::BasicSymbolic{VartypeT}
 
-    function Num(ex::BasicSymbolic{VartypeT})
+    # NOTE: The `check` optional argument is strictly INTERNAL
+    function Num(ex::BasicSymbolic{VartypeT}, ::Val{check} = Val(true)) where {check}
         # need `<: Number` instead of `<: Real` to allow the primitive `@number_methods`
         # methods below to infer. They could be made to infer `Union{Complex{Num}, Num}`
         # by manually checking the `symtype` of the result and branching instead of using
@@ -16,8 +17,8 @@ const _StaticArray = StaticArraysCore.StaticArray
         # preallocates a buffer using the inferred result type, and then tries to
         # e.g. set an integer into it, which fails because `convert(::Type{Union{..}}, ::T)`
         # doesn't work.
-        @assert symtype(ex) <: Number
-        return new(Const{VartypeT}(ex))
+        check && @assert symtype(ex) <: Number
+        return new(ex)
     end
     function Num(ex::Number)
         return new(Const{VartypeT}(unwrap(ex)))
@@ -48,17 +49,19 @@ end
 # causing `Num(::Any)` to infer as `::Any`
 Num(x::DomainSets.Point{<:Number}) = Num(x.x)::Num
 
-SymbolicUtils.@number_methods(Num,
-    Num(f(unwrap(a))),
-    Num(f(unwrap(a), unwrap(b))),
-    [conj, real, transpose, +, -, *, ^, //, /, \, isfinite])
+SymbolicUtils.@number_methods(
+    Num,
+    Num(f(unwrap(a)), Val(false)),
+    Num(f(unwrap(a), unwrap(b)), Val(false)),
+    [conj, real, transpose, +, -, *, ^, //, /, \, isfinite]
+)
 
 Base.:+(x::Num) = x
 function Base.:+(x1::Num, xs::Real...)
-    Num(+(unwrap(x1), unwrap.(xs)...))
+    return Num(+(unwrap(x1), unwrap.(xs)...))
 end
 function Base.:*(x1::Num, xs::Real...)
-    Num(*(unwrap(x1), unwrap.(xs)...))
+    return Num(*(unwrap(x1), unwrap.(xs)...))
 end
 
 Base.:-(x::Num) = Num(-(unwrap(x)))
@@ -66,24 +69,24 @@ for f in [-, ^, /, \]
     for (T1, T2) in Iterators.product([Num, Real], [Num, Real])
         T1 === Num || T2 === Num || continue
         @eval function (::$(typeof(f)))(x1::$T1, x2::$T2)
-            Num($f(unwrap(x1), unwrap(x2)))
+            return Num($f(unwrap(x1), unwrap(x2)))
         end
     end
 end
 for (T1, T2) in Iterators.product([Num, Integer], [Num, Integer])
     T1 === Num || T2 === Num || continue
     @eval function Base.://(x1::$T1, x2::$T2)
-        Num(//(unwrap(x1), unwrap(x2)))
+        return Num(//(unwrap(x1), unwrap(x2)))
     end
 end
 
 for f in [^]
     @eval function (::$(typeof(f)))(x1::AbstractArray{<:Real}, x2::Num)
-        $f(x1, unwrap(x2))
+        return $f(x1, unwrap(x2))
     end
 
     @eval function (::$(typeof(f)))(x1::Num, x2::AbstractArray{<:Real})
-        $f(unwrap(x1), x2)
+        return $f(unwrap(x1), x2)
     end
 end
 
@@ -236,11 +239,11 @@ Base.float(x::Num) = x
 function Base.isapprox(a::Num, b::Num; kw...)
     err = value(a - b)
     err isa BasicSymbolic{VartypeT} && return false
-    isapprox(err, 0.0; kw...)
+    return isapprox(err, 0.0; kw...)
 end
 
 function SymbolicUtils.search_variables!(buffer, expr::Num; kw...)
-    SymbolicUtils.search_variables!(buffer, unwrap(expr); kw...)
+    return SymbolicUtils.search_variables!(buffer, unwrap(expr); kw...)
 end
 
 """
@@ -271,7 +274,7 @@ for C in [Complex, Complex{Bool}]
             ix = imag(x)
             rz = real(z)
             iz = imag(z)
-            Complex(Num(rx * rz - ix * iz), Num(rx * iz + ix * rz))
+            return Complex(Num(rx * rz - ix * iz), Num(rx * iz + ix * rz))
         end
         function Base.:*(z::$C, x::Num)
             x = unwrap(x)
@@ -279,7 +282,7 @@ for C in [Complex, Complex{Bool}]
             ix = imag(x)
             rz = real(z)
             iz = imag(z)
-            Complex(Num(rx * rz - ix * iz), Num(rx * iz + ix * rz))
+            return Complex(Num(rx * rz - ix * iz), Num(rx * iz + ix * rz))
         end
         function Base.:/(x::Num, z::$C)
             x = unwrap(x)
@@ -331,13 +334,13 @@ end
 function Base.inv(z::Complex{Num})
     a, b = reim(z)
     den = a^2 + b^2
-    Complex(a/den, -b/den)
+    return Complex(a / den, -b / den)
 end
 function Base.:/(x::Complex{Num}, y::Complex{Num})
     a, b = reim(x)
     c, d = reim(y)
     den = c^2 + d^2
-    Complex((a*c + b*d)/den, (b*c - a*d)/den)
+    return Complex((a * c + b * d) / den, (b * c - a * d) / den)
 end
 Base.:^(z::Complex{Num}, n::Integer) = Base.power_by_squaring(z, n)
 Base.:^(z::Complex{Num}, n::Bool) = invoke(^, Tuple{Complex{Num}, Integer}, z, n)
@@ -350,7 +353,7 @@ function Base.show(io::IO, z::Complex{<:Num})
     show(io, r)
     print(io, (compact ? "+" : " + ") * "(")
     show(io, i)
-    print(io, ")*im")
+    return print(io, ")*im")
 end
 
 SymbolicUtils.symtype(n::Num) = symtype(value(n))
@@ -376,7 +379,7 @@ import SymbolicUtils: <ₑ, Term, operation, arguments
 
 function Base.show(io::IO, n::Num)
     warn_load_latexify()
-    show_numwrap[] ? print(io, :(Num($(value(n))))) : Base.show(io, value(n))
+    return show_numwrap[] ? print(io, :(Num($(value(n))))) : Base.show(io, value(n))
 end
 
 Base.promote_rule(::Type{T}, ::Type{Num}) where {T <: Number} = Num
@@ -393,7 +396,7 @@ end
 
 function Num(q::AbstractIrrational)
     args = SymbolicUtils.ArgsT{VartypeT}((q,))
-    Num(Term{VartypeT}(identity, args; type = Real, shape = SymbolicUtils.ShapeVecT()))
+    return Num(Term{VartypeT}(identity, args; type = Real, shape = SymbolicUtils.ShapeVecT()))
 end
 
 for T in (Integer, Rational)
@@ -409,12 +412,14 @@ macro num_method(f, expr, Ts = nothing)
         Ts = Ts.args
     end
 
-    ms = [quote
-              $f(a::$T, b::$Num) = $expr
-              $f(a::$Num, b::$T) = $expr
-          end
-          for T in Ts]
-    quote
+    ms = [
+        quote
+            $f(a::$T, b::$Num) = $expr
+            $f(a::$Num, b::$T) = $expr
+        end
+            for T in Ts
+    ]
+    return quote
         $f(a::$Num, b::$Num) = $expr
         $(ms...)
     end |> esc
@@ -422,12 +427,14 @@ end
 
 # Boolean operations
 for (f, Domain) in
-    [:(==) => :((AbstractFloat, Number)), :(!=) => :((AbstractFloat, Number)),
-    :(<=) => :((Real,)), :(>=) => :((Real,)),
-    :(isless) => :((Real, AbstractFloat)),
-    :(<) => :((Real,)), :(>) => :((Real,)),
-    :(&) => :((Bool,)), :(|) => :((Bool,)),
-    :xor => :((Bool,))]
+    [
+        :(==) => :((AbstractFloat, Number)), :(!=) => :((AbstractFloat, Number)),
+        :(<=) => :((Real,)), :(>=) => :((Real,)),
+        :(isless) => :((Real, AbstractFloat)),
+        :(<) => :((Real,)), :(>) => :((Real,)),
+        :(&) => :((Bool,)), :(|) => :((Bool,)),
+        :xor => :((Bool,)),
+    ]
     @eval @num_method Base.$f (val = $f(value(a), value(b)); val isa Bool ? val : Num(val)) $Domain
 end
 
@@ -455,12 +462,13 @@ Base.hash(x::Num, h::UInt) = hash(unwrap(x), h)::UInt
 
 function Base.convert(::Type{Num}, x::BasicSymbolic{VartypeT})
     symtype(x) <: Real || error("`symtype` must be `<:Real`")
-    Num(x)
+    return Num(x)
 end
 
 function LinearAlgebra.lu(
-        x::Union{Adjoint{<:RCNum}, Transpose{<:RCNum}, Array{<:RCNum}}; check = true, kw...)
-    sym_lu(x; check = check)
+        x::Union{Adjoint{<:RCNum}, Transpose{<:RCNum}, Array{<:RCNum}}; check = true, kw...
+    )
+    return sym_lu(x; check = check)
 end
 
 Code.cse(x::Num) = Code.cse(unwrap(x))
@@ -469,12 +477,14 @@ Code.cse(x::Num) = Code.cse(unwrap(x))
 # This method makes the docstring show all entries in the metadata dict associated with an instance of Num
 function Base.Docs.getdoc(x::Num)
     x = unwrap(x)
-    strings = ["A variable of type Symbolics.Num (Num wraps anything in a type that is a subtype of Real)";
-               "# Metadata"]
+    strings = [
+        "A variable of type Symbolics.Num (Num wraps anything in a type that is a subtype of Real)";
+        "# Metadata"
+    ]
     for (key, val) in collect(pairs(x.metadata))
         push!(strings, string(string(key), ": ", string(val)))
     end
-    Markdown.parse(join(strings, "\n\n  "))
+    return Markdown.parse(join(strings, "\n\n  "))
 end
 
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/1206#issuecomment-2271847091
@@ -491,5 +501,5 @@ left of the characters when displaying array of symbolic variables.
 """
 function Base.alignment(io::IO, x::Num)
     s = sprint(show, x, context = Base.nocolor(io), sizehint = 0)
-    textwidth(s), 0
+    return textwidth(s), 0
 end

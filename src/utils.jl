@@ -11,7 +11,7 @@ function flatten_expr!(x)
             push!(xs, ex)
         end
     end
-    xs
+    return xs
 end
 
 """
@@ -108,19 +108,22 @@ function get_variables!(buffer, e; kw...)
 end
 
 function _get_is_atomic(varlist, prev_atomic)
-    let vars = Set(varlist), prev_atomic = prev_atomic
+    # A `Set` is used as is: copying it on every call is quadratic for callers that search
+    # many expressions against the same large set. Other collections are converted, since
+    # their `in` may differ from a `Set`'s (e.g. `Base.IdSet`).
+    return let vars = varlist isa Set ? varlist : Set(varlist), prev_atomic = prev_atomic
         function _is_atomic(ex)
-            prev_atomic(ex) && ex in vars
+            return prev_atomic(ex) && ex in vars
         end
     end
 end
 
 function get_variables(e, varlist; is_atomic = SymbolicUtils.default_is_atomic, kw...)
-    search_variables(unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
+    return search_variables(unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
 end
 
 function get_variables!(buffer, e, varlist; is_atomic = SymbolicUtils.default_is_atomic, kw...)
-    search_variables!(buffer, unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
+    return search_variables!(buffer, unwrap(e); kw..., is_atomic = _get_is_atomic(varlist, is_atomic))
 end
 
 """
@@ -154,7 +157,7 @@ julia> Symbolics.get_differential_vars(expr; sort = true)
 ```
 """
 function get_differential_vars(e::Num, varlist = nothing; sort::Bool = false)
-    get_differential_vars(unwrap(e), varlist; sort)
+    return get_differential_vars(unwrap(e), varlist; sort)
 end
 function get_differential_vars(e, varlist = nothing; sort::Bool = false)
     vars = Vector{BasicSymbolic}()
@@ -162,33 +165,33 @@ function get_differential_vars(e, varlist = nothing; sort::Bool = false)
     if sort
         sort!(vars; by = string)
     end
-    vars
+    return vars
 end
 
-get_differential_vars!(vars, e::Num, varlist=nothing) = get_differential_vars!(vars, value(e), varlist)
-get_differential_vars!(vars, e, varlist=nothing) = vars
+get_differential_vars!(vars, e::Num, varlist = nothing) = get_differential_vars!(vars, value(e), varlist)
+get_differential_vars!(vars, e, varlist = nothing) = vars
 
-get_differential_vars!(vars, e::Number, varlist=nothing) = vars
+get_differential_vars!(vars, e::Number, varlist = nothing) = vars
 
-function get_differential_vars!(vars, e::BasicSymbolic, varlist=nothing)
+function get_differential_vars!(vars, e::BasicSymbolic, varlist = nothing)
     if is_derivative(e)
         if isnothing(varlist) || any(isequal(e), varlist)
             push!(vars, e)
         end
     end
-    
+
     if iscall(e)
         get_differential_vars!(vars, operation(e), varlist)
         foreach(x -> get_differential_vars!(vars, x, varlist), arguments(e))
     end
-    
+
     unique!(vars)
     return vars
 end
 
-function get_differential_vars!(vars, e::Equation, varlist=nothing)
+function get_differential_vars!(vars, e::Equation, varlist = nothing)
     get_differential_vars!(vars, e.lhs, varlist)
-    get_differential_vars!(vars, e.rhs, varlist)
+    return get_differential_vars!(vars, e.rhs, varlist)
 end
 
 # Sym / Term --> Symbol
@@ -330,7 +333,7 @@ julia> Symbolics.tosymbol(z; escape=false)
 :z
 ```
 """
-function tosymbol(t; states=nothing, escape=true)
+function tosymbol(t; states = nothing, escape = true)
     if issym(t)
         return nameof(t)
     elseif iscall(t)
@@ -368,9 +371,9 @@ function lower_varname(var::BasicSymbolic, idv, order)
     return diff2term(var)
 end
 
-function var_from_nested_derivative(x,i=0)
+function var_from_nested_derivative(x, i = 0)
     x = unwrap(x)
-    if issym(x)
+    return if issym(x)
         (x, i)
     elseif iscall(x)
         operation(x) isa Differential ?
@@ -400,7 +403,7 @@ julia> Symbolics.degree(x^2)
 2
 ```
 """
-function degree(p, sym=nothing)
+function degree(p, sym = nothing)
     p = value(p)
     sym = value(sym)
     if SymbolicUtils.isconst(p) || p isa Number
@@ -458,7 +461,7 @@ julia> Symbolics.coeff(2*x*y + y, x*y)
 2
 ```
 """
-function coeff(p, sym=nothing)
+function coeff(p, sym = nothing)
     # if `sym` is a product, iteratively compute the coefficient w.r.t. each term in `sym`
     if iscall(value(sym)) && operation(value(sym)) === (*)
         for t in arguments(value(sym))
@@ -467,24 +470,24 @@ function coeff(p, sym=nothing)
         end
         return p
     end
-            
+
     p, sym = value(p), value(sym)
 
     if _isone(sym)
         sym = nothing
     end
 
-    if issym(p) || SymbolicUtils.isconst(p) || isterm(p)
+    return if issym(p) || SymbolicUtils.isconst(p) || isterm(p)
         sym === nothing ? 0 : Int(isequal(p, sym))
     elseif isadd(p)
-        if sym===nothing
+        if sym === nothing
             p.coeff
         else
             sum(coeff(k, sym) * v for (k, v) in p.dict)
         end
     elseif ismul(p)
         args = arguments(p)
-        coeffs = map(a->coeff(a, sym), args)
+        coeffs = map(a -> coeff(a, sym), args)
         if all(_iszero, coeffs)
             return 0
         else
@@ -510,10 +513,10 @@ const DP = DynamicPolynomials
 # extracting underlying polynomial and coefficient type from Polyforms
 underlyingpoly(x::Number) = x
 coefftype(x::Number) = typeof(x)
-coefftype(x::DP.Polynomial) = eltype(MP.coefficients(x))
+coefftype(x::MP.AbstractPolynomial) = eltype(MP.coefficients(x))
 
 as_concrete_polynomial(x::Number) = x
-function as_concrete_polynomial(x::DP.Polynomial)
+function as_concrete_polynomial(x::MP.AbstractPolynomial)
     coeffs = MP.coefficients(x)
     isconcretetype(eltype(coeffs)) && return x
     isempty(coeffs) && return poly_to_coefftype(Int, x)
@@ -521,16 +524,15 @@ function as_concrete_polynomial(x::DP.Polynomial)
     for coeff in coeffs
         T = promote_type(T, typeof(coeff))
     end
-    poly_to_coefftype(T, x)
+    return poly_to_coefftype(T, x)
 end
 
 function as_concrete_polynomial(x::SymbolicUtils.PolyVarT)
-    mv = DP.MonomialVector{SymbolicUtils.PolyVarOrder, SymbolicUtils.MonomialOrder}([x], [Int[1]])
-    return DP.Polynomial(Int[1], mv)
+    return MP.polynomial(Int[1], [MP.monomial(x)])
 end
 
-function poly_to_coefftype(::Type{T}, x::DP.Polynomial) where {T}
-    DP.Polynomial(Vector{T}(MP.coefficients(x)), MP.monomials(x))
+function poly_to_coefftype(::Type{T}, x::MP.AbstractPolynomial) where {T}
+    return MP.polynomial(Vector{T}(MP.coefficients(x)), MP.monomials(x))
 end
 
 #=
@@ -575,7 +577,7 @@ Converts an array of AbstractPolynomialLike`s into an array of
 symbolic expressions mapping variables w.r.t pvar2sym
 =#
 function poly_to_symbol(polys, poly_to_bs)
-    map(Base.Fix1(SymbolicUtils.from_poly, poly_to_bs), polys)
+    return map(Base.Fix1(SymbolicUtils.from_poly, poly_to_bs), polys)
 end
 
 """
@@ -596,7 +598,7 @@ function symbolic_to_float end
 symbolic_to_float(x::Num) = symbolic_to_float(unwrap(x))
 symbolic_to_float(x::Number) = x
 function symbolic_to_float(x::SymbolicUtils.BasicSymbolic)
-    unwrap_const(SymbolicUtils.evaluate(x))
+    return unwrap_const(SymbolicUtils.evaluate(x))
 end
 
 """
@@ -767,7 +769,7 @@ function evaluate(ineq::Inequality, subs)
 end
 
 function evaluate(x, subs)
-    unwrap_const(substitute(x, subs; fold = Val(true)))
+    return unwrap_const(substitute(x, subs; fold = Val(true)))
 end
 
 vartype_from_args(::BasicSymbolic{T}, args...) where {T} = T
@@ -827,14 +829,14 @@ julia> gather_factor(x^2 + 2x + 1, x)
 """
 function gather_factor(expr, sym)
     expr = expand(unwrap(expr))
-    sym  = unwrap(sym)
+    sym = unwrap(sym)
 
     # power-of-sym => accumulated symbolic coefficient
     powers = Dict{Number, Any}()
 
     function _accum!(pow, contrib)
         prev = get(powers, pow, nothing)
-        powers[pow] = prev === nothing ? contrib : prev + contrib
+        return powers[pow] = prev === nothing ? contrib : prev + contrib
     end
 
     if isadd(expr)
@@ -851,7 +853,7 @@ function gather_factor(expr, sym)
     end
 
     # Reconstruct: Σ coeff_n * sym^n
-    sym_w  = wrap(sym)
+    sym_w = wrap(sym)
     result = nothing
     for (pow, c) in powers
         term_part = if iszero(pow)

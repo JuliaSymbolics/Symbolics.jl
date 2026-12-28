@@ -5,8 +5,8 @@ using Test
 @testset "HypergeometricFunctions Extension" begin
     @testset "Symbolic registration and evaluation" begin
         # Create symbolic variables with default values
-        @variables a=1.0 b=2.0 c=3.0 z=0.5
-        @variables a₁=1.0 a₂=2.0 a₃=3.0 b₁=4.0 b₂=5.0
+        @variables a = 1.0 b = 2.0 c = 3.0 z = 0.5
+        @variables a₁ = 1.0 a₂ = 2.0 a₃ = 3.0 b₁ = 4.0 b₂ = 5.0
 
         # Test _₁F₁: symbolic call should produce symbolic result
         expr1 = HypergeometricFunctions._₁F₁(a, b, z)
@@ -35,8 +35,8 @@ using Test
     end
 
     @testset "Derivative rules" begin
-        @variables a=1.0 b=2.0 c=3.0 z=0.5
-        @variables a₁=1.0 a₂=2.0 a₃=3.0 b₁=4.0 b₂=5.0
+        @variables a = 1.0 b = 2.0 c = 3.0 z = 0.5
+        @variables a₁ = 1.0 a₂ = 2.0 a₃ = 3.0 b₁ = 4.0 b₂ = 5.0
         D = Differential(z)
 
         # Test d/dz _₁F₁(a, b, z) = (a/b) * _₁F₁(a+1, b+1, z)
@@ -66,7 +66,7 @@ using Test
     end
 
     @testset "Chain rule" begin
-        @variables a=1.0 b=2.0 t=0.5
+        @variables a = 1.0 b = 2.0 t = 0.5
         Dt = Differential(t)
 
         # d/dt _₁F₁(a, b, t²) = (a/b) * _₁F₁(a+1, b+1, t²) * 2t
@@ -80,7 +80,7 @@ using Test
     end
 
     @testset "Higher-order derivatives" begin
-        @variables a=1.0 b=2.0 z=0.5
+        @variables a = 1.0 b = 2.0 z = 0.5
         D = Differential(z)
         D2 = D^2
 
@@ -94,7 +94,7 @@ using Test
     end
 
     @testset "Composition with other functions" begin
-        @variables a=1.0 b=2.0 z=0.5
+        @variables a = 1.0 b = 2.0 z = 0.5
         D = Differential(z)
 
         # Product rule: d/dz [sin(z) * _₁F₁(a, b, z)]
@@ -104,7 +104,7 @@ using Test
         deriv_val = Symbolics.value(Symbolics.substitute(deriv, Dict(a => 1.0, b => 2.0, z => 0.5); fold = Val(true)))
         # cos(z) * _₁F₁ + sin(z) * (a/b) * _₁F₁(a+1, b+1, z)
         expected = cos(0.5) * HypergeometricFunctions._₁F₁(1.0, 2.0, 0.5) +
-                   sin(0.5) * (1.0 / 2.0) * HypergeometricFunctions._₁F₁(2.0, 3.0, 0.5)
+            sin(0.5) * (1.0 / 2.0) * HypergeometricFunctions._₁F₁(2.0, 3.0, 0.5)
         @test deriv_val ≈ expected
     end
 end
