@@ -528,6 +528,34 @@ end
     end
 end
 
+@testset "Shard rewriting preserves shared ASTs" begin
+    body = :(a + b + c)
+    shard = Expr(:function, Expr(:tuple, :a, :b, :c), body)
+    inputs = Expr(:tuple, 1, 2, 3)
+    call = Expr(:call, Symbolics.Funcall, shard, inputs)
+    empty_block = Expr(:block)
+    outer = Expr(:tuple, body, call, empty_block, call)
+
+    rewrite(ex) = Symbolics._shards_to_rgfs(Symbolics, ex)
+    @test rewrite(body) === body
+    @test rewrite(empty_block) === empty_block
+    result = @inferred rewrite(outer)
+    @test result !== outer
+    @test result.args[1] === body
+    @test result.args[3] === empty_block
+    @test outer.args[2] === outer.args[4] === call
+    @test call.args[2] === shard
+    @test shard.args[2] === body
+    @test body == :(a + b + c)
+    for i in (2, 4)
+        rewritten = result.args[i]
+        @test rewritten !== call
+        @test rewritten.args[3] === inputs
+        @test rewritten.args[2] isa RuntimeGeneratedFunction
+        @test Symbolics.Funcall(rewritten.args[2], (1, 2, 3))() == 6
+    end
+end
+
 # `-tN,0` keeps the main thread in the default pool on 1.12+; older Julia rejects `,0`.
 const MT_TEST_THREADS = VERSION >= v"1.12" ? "4,0" : "4"
 

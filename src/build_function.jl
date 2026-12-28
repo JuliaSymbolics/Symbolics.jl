@@ -301,12 +301,23 @@ end
 # more arguments through `Funcall` segfaults. Compile each shard to its own RGF instead.
 function _shards_to_rgfs(mod::Module, ex)
     ex isa Expr || return ex
-    args = Any[_shards_to_rgfs(mod, a) for a in ex.args]
-    if ex.head === :call && length(args) == 3 && args[1] === Funcall &&
-            Meta.isexpr(args[2], :function)
-        args[2] = drop_expr(RuntimeGeneratedFunction(mod, mod, args[2]; opaque_closures = false))
+    rewritten = nothing
+    for i in eachindex(ex.args)
+        arg = ex.args[i]
+        new_arg = _shards_to_rgfs(mod, arg)
+        arg === new_arg && continue
+        rewritten === nothing && (rewritten = copy(ex.args))
+        rewritten[i] = new_arg
     end
-    return Expr(ex.head, args...)
+    if ex.head === :call && length(ex.args) == 3 && ex.args[1] === Funcall &&
+            Meta.isexpr(ex.args[2], :function)
+        rewritten === nothing && (rewritten = copy(ex.args))
+        rewritten[2] = drop_expr(RuntimeGeneratedFunction(mod, mod, rewritten[2]; opaque_closures = false))
+    end
+    rewritten === nothing && return ex
+    result = Expr(ex.head)
+    result.args = rewritten
+    return result
 end
 
 toexpr(n::Num, st) = toexpr(value(n), st)
