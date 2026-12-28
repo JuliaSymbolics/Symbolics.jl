@@ -1525,9 +1525,13 @@ SymbolicUtils.@cache limit = 128 function _cached_addends(op::BasicSymbolic{Vart
 end
 
 function _grouped_addends(op, columns; throw_no_derivative::Bool = false)
-    op isa SymbolicT && SU.isadd(op) && all(v -> v isa SymbolicT, columns) || return nothing
+    all(v -> v isa SymbolicT, columns) || return nothing
     return _cached_addends(op, Vector{SymbolicT}(columns), throw_no_derivative)
 end
+
+# A sum with at most this many addends is differentiated whole: grouping could save little, and
+# a few large addends would be walked for nothing.
+const _MAX_UNGROUPED_ADDENDS = 8
 
 # Bounds the storage for each subexpression, so that grouping stays linear in the size of the
 # objective. A term with more variables than this is too dense for grouping to pay off.
@@ -1621,9 +1625,14 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     fill!(exprs, 0)
 
     # grouping the addends walks the whole objective, which only pays off over several columns
-    columns = unique(j for (i, j) in zip(I, J) if j <= i)
-    addends = length(columns) < 2 ? nothing :
-        _grouped_addends(value(op), [unwrap(vars[j]) for j in columns]; kwargs...)
+    addends = nothing
+    x = value(op)
+    if x isa SymbolicT && SU.isadd(x) && length(arguments(x)) > _MAX_UNGROUPED_ADDENDS
+        columns = unique(j for (i, j) in zip(I, J) if j <= i)
+        if length(columns) > 1
+            addends = _grouped_addends(x, [unwrap(vars[j]) for j in columns]; kwargs...)
+        end
+    end
 
     prev_j = 0
     d = nothing

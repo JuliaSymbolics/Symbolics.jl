@@ -2008,9 +2008,13 @@ end
     U = collect(u)
     integral = Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))
     am = SymbolicUtils.setmetadata(unwrap(a), Symbolics.VariableDefaultValue, 1.0)
+    # enough addends for a sum to be grouped, none of them containing a variable of interest
+    @variables w[1:9]
+    padding = sum(sin, collect(w))
 
     # every entry of the lower triangle equals differentiating the whole objective
     function check(op, vars; kw...)
+        op += padding
         n = length(vars)
         I = [i for j in 1:n for i in j:n]
         J = [j for j in 1:n for i in j:n]
@@ -2102,7 +2106,7 @@ end
     # a repeated call does not walk the objective again, until the derivative caches are cleared
     function repeat_bytes(n)
         @variables y[1:n]
-        op = a^2 + b^2 + sin(sum(collect(y)))
+        op = a^2 + b^2 + sin(sum(collect(y))) + padding
         call() = Symbolics.sparsehessian_vals(op, [a, b], [1, 2], [1, 2])
         call()
         repeated = @allocated call()
@@ -2114,9 +2118,17 @@ end
     @test large[1] < 2 * small[1]
     @test large[2] > 2 * large[1]
 
+    # a sum with few addends is differentiated whole
+    Symbolics.clear_derivative_caches!()
+    few = a^2 + b^2 + sin(a * b)
+    Symbolics.sparsehessian_vals(few, [a, b], [1, 2], [1, 2])
+    @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 0
+    Symbolics.sparsehessian_vals(few + padding, [a, b], [1, 2], [1, 2])
+    @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 1
+
     err = Symbolics.DerivativeNotDefinedError
     @test_throws err Symbolics.sparsehessian_vals(
-        opaque_addend(a, b) + c^2, [a, c], [1, 2], [1, 2]; throw_no_derivative = true
+        opaque_addend(a, b) + c^2 + padding, [a, c], [1, 2], [1, 2]; throw_no_derivative = true
     )
 end
 
