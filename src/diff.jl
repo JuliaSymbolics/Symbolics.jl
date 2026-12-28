@@ -619,6 +619,12 @@ function has_declared_dependence(D::Differential, arg::SymbolicT, cache::HookDep
     return get!(cache, (D.x, arg)) do
         f = operation(arg)
         f === getindex || total_derivative(f, arguments(arg), D) === nothing || return true
+        if f isa Integral
+            lower, upper = unwrap.(IntervalSets.endpoints(f.domain.domain))
+            lower isa SymbolicT && has_declared_dependence(D, lower, cache) && return true
+            upper isa SymbolicT && has_declared_dependence(D, upper, cache) && return true
+            isequal(f.domain.variables, D.x) && return false
+        end
         return any(a -> a isa SymbolicT && has_declared_dependence(D, a, cache), arguments(arg))
     end
 end
@@ -875,8 +881,10 @@ function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = 
                     t2 = executediff(D, b; simplify, throw_no_derivative)
                     push!(summed_args, t1 * t2)
                 end
-                inner = executediff(D, inner_function; simplify, throw_no_derivative)
-                push!(summed_args, f(inner))
+                if !isequal(domainvars, D.x)
+                    inner = executediff(D, inner_function; simplify, throw_no_derivative)
+                    _iszero_derivative(inner) || push!(summed_args, f(inner))
+                end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
