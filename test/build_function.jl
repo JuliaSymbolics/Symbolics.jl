@@ -419,6 +419,24 @@ end
     @test f([1, 2]) == 3
 end
 
+@testset "CSE for dense outputs with a shared subexpression" begin
+    @variables x
+    shared = x
+    reference = input = 0.25
+    for _ in 1:7
+        shared = sin(shared) + cos(shared)
+        reference = sin(reference) + cos(reference)
+    end
+    expressions = [sin(shared + i) for i in 1:40]
+    expected = [sin(reference + i) for i in 1:40]
+
+    f, f! = build_function(expressions, x; cse = true, expression = Val{false})
+    @test f(input) ≈ expected
+    out = fill(NaN, length(expected))
+    f!(out, input)
+    @test out ≈ expected
+end
+
 @testset "`build_function` with `UpperTriangular`" begin
     function f_test(J, u)
         J[1, 1] = u[1]
