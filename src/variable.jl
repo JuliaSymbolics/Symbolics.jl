@@ -98,8 +98,8 @@ custom postprocessing to them, returning the created variables. This function re
 
 See also: [`_parse_vars`](@ref).
 """
-function parse_vars(macroname, type, x, transform = identity)
-    return esc(_parse_vars(macroname, type, x, transform))
+function parse_vars(macroname, type, x, transform = identity; mod = nothing)
+    return esc(_parse_vars(macroname, type, x, transform; mod))
 end
 
 """
@@ -111,7 +111,7 @@ passed through `esc` before returning from the macro. `parse_vars` does this aut
 This function also guarantees that the last expression in the returned `Expr(:block)` is an
 `Expr(:vect)` of the identifiers for the created variables.
 """
-function _parse_vars(macroname, type, x, transform = identity)
+function _parse_vars(macroname, type, x, transform = identity; mod = nothing)
     ex = Expr(:block)
     var_names = Expr(:vect)
     # if parsing things in the form of
@@ -152,8 +152,7 @@ function _parse_vars(macroname, type, x, transform = identity)
             cursor += 1
         end
         sym = _add_metadata(parse_result, sym, default, macroname, options)
-        sym = handle_maybe_callandwrap!(parse_result, sym)
-        sym = Expr(:call, transform, Expr(:call, wrap, sym))
+        sym = Expr(:call, transform, wrap_call_fastpath(mod, parse_result, sym))
 
         if parse_result[:isruntime]
             varname = gensym(Symbol(parse_result[:name]))
@@ -165,6 +164,23 @@ function _parse_vars(macroname, type, x, transform = identity)
     end
     push!(ex.args, var_names)
     return ex
+end
+
+function wrap_call_fastpath(mod, parse_result, sym)
+    mod === nothing && return Expr(:call, wrap, sym)
+    type = parse_result[:type]
+    wrappable = try
+        Core.eval(mod, :($has_symwrapper($type)))::Bool
+    catch
+        return Expr(:call, wrap, sym)
+    end
+    wrappable || return Expr(:call, wrap, sym)
+    wrapperT = try
+        Core.eval(mod, :($wrapper_type($type)))
+    catch
+        return Expr(:call, wrap, sym)
+    end
+    return Expr(:call, wrapperT, sym)
 end
 
 function handle_nonconcrete_symtype!(parse_result)
@@ -354,7 +370,7 @@ julia> length(@variables t \$a \$b(t) \$c(t)[1:3])
 ```
 """
 macro variables(xs...)
-    return parse_vars(:variables, Real, xs)
+    return parse_vars(:variables, Real, xs; mod = __module__)
 end
 
 const _fail = Dict()
