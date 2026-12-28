@@ -201,6 +201,7 @@ Clear caches of all cached functions involved in computing derivatives.
 """
 function clear_derivative_caches!() # public
     SymbolicUtils.clear_cache!(occursin_info)
+    SymbolicUtils.clear_cache!(_cached_addends)
     return SymbolicUtils.clear_cache!(recursive_hasoperator)
 end
 
@@ -211,6 +212,7 @@ Toggle caching in derivative related functions.
 """
 function toggle_derivative_caching!(value::Bool) # public
     SymbolicUtils.toggle_caching!(occursin_info, value)
+    SymbolicUtils.toggle_caching!(_cached_addends, value)
     return SymbolicUtils.toggle_caching!(recursive_hasoperator, value)
 end
 
@@ -221,7 +223,7 @@ Return a collection of all functions involved in derivative computation
 that are cached.
 """
 function cached_derivative_functions() # public
-    return (occursin_info, recursive_hasoperator)
+    return (occursin_info, recursive_hasoperator, _cached_addends)
 end
 
 # Apply concrete indices before inspecting literal elements, and retain only the
@@ -1497,6 +1499,18 @@ function _addends_by_var(op, columns; kwargs...)
     return Dict{SymbolicT, Vector{SymbolicT}}(v => addends[k] for (v, k) in slots)
 end
 
+# The grouping of `_addends_by_var`, kept between calls like the other analyses that
+# differentiation relies on, so that repeated calls do not walk the objective again. The
+# `limit` is small because every entry is as large as its objective.
+SymbolicUtils.@cache limit = 128 function _cached_addends(op::BasicSymbolic{VartypeT}, columns::Vector{SymbolicT}, throw_no_derivative::Bool)::Union{Nothing, Dict{SymbolicT, Vector{SymbolicT}}}
+    return _addends_by_var(op, columns; throw_no_derivative)
+end
+
+function _grouped_addends(op, columns; throw_no_derivative::Bool = false)
+    op isa SymbolicT && SU.isadd(op) && all(v -> v isa SymbolicT, columns) || return nothing
+    return _cached_addends(op, Vector{SymbolicT}(columns), throw_no_derivative)
+end
+
 # Bounds the storage for each subexpression, so that grouping stays linear in the size of the
 # objective. A term with more variables than this is too dense for grouping to pay off.
 const _MAX_DEPENDENCIES = 32
@@ -1591,7 +1605,7 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     # grouping the addends walks the whole objective, which only pays off over several columns
     columns = unique(j for (i, j) in zip(I, J) if j <= i)
     addends = length(columns) < 2 ? nothing :
-        _addends_by_var(value(op), [unwrap(vars[j]) for j in columns]; kwargs...)
+        _grouped_addends(value(op), [unwrap(vars[j]) for j in columns]; kwargs...)
 
     prev_j = 0
     d = nothing

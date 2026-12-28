@@ -2063,6 +2063,7 @@ end
     function hessian_bytes(make, n)
         op, vars = make(n)
         Symbolics.sparsehessian_vals(op, vars, [1, 2], [1, 2])
+        Symbolics.clear_derivative_caches!()
         return @allocated Symbolics.sparsehessian_vals(op, vars, [1, 2], [1, 2])
     end
     for make in (without_requested, in_unrequested_columns)
@@ -2097,6 +2098,21 @@ end
     column_bytes(10)
     # linear growth gives a ratio near 4
     @test column_bytes(32000) < 6 * column_bytes(8000)
+
+    # a repeated call does not walk the objective again, until the derivative caches are cleared
+    function repeat_bytes(n)
+        @variables y[1:n]
+        op = a^2 + b^2 + sin(sum(collect(y)))
+        call() = Symbolics.sparsehessian_vals(op, [a, b], [1, 2], [1, 2])
+        call()
+        repeated = @allocated call()
+        Symbolics.clear_derivative_caches!()
+        return repeated, @allocated(call())
+    end
+    repeat_bytes(10)
+    small, large = repeat_bytes(100), repeat_bytes(4000)
+    @test large[1] < 2 * small[1]
+    @test large[2] > 2 * large[1]
 
     err = Symbolics.DerivativeNotDefinedError
     @test_throws err Symbolics.sparsehessian_vals(
