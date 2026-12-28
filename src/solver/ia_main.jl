@@ -60,13 +60,9 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
             resolved_assumptions = Any[]
             for j in eachindex(rhs)
                 for condition in local_assumptions
+                    substituted = substitute(condition, Dict(new_var => rhs[j]); fold = Val(false))
                     resolved = SymbolicUtils.unwrap_const(
-                        substitute(
-                            condition,
-                            Dict(new_var => rhs[j]);
-                            fold = Val(true),
-                            filterer = assumption_substitute_filter
-                        )
+                        SymbolicUtils.evaluate(substituted; filterer = assumption_substitute_filter)
                     )
                     isequal(resolved, true) && continue
                     if !any(c -> isequal(c, resolved), resolved_assumptions)
