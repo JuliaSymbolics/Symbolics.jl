@@ -556,6 +556,39 @@ end
     end
 end
 
+@testset "Compiled shards do not alias the conversion AST" begin
+    @variables a b
+    expressions = [a + 11b, a - 13b, 17a + b, 19a - b]
+    parallel = Symbolics.MultithreadedForm(2, 2)
+    retained = Ref{Expr}()
+    function retain_ast(x, state)
+        ex = Symbolics.toexpr(x, state)
+        isassigned(retained) || (retained[] = ex)
+        return ex
+    end
+    function first_shard_body(ex)
+        ex isa Expr || return nothing
+        if Meta.isexpr(ex, :call, 3) && ex.args[1] === Symbolics.Funcall
+            return ex.args[2].args[2]
+        end
+        for arg in ex.args
+            body = first_shard_body(arg)
+            body === nothing || return body
+        end
+        return nothing
+    end
+
+    f, _ = build_function(expressions, a, b; expression = Val(false), parallel, conv = retain_ast)
+    body = first_shard_body(retained[])
+    body.head = :block
+    body.args = Any[:([-101, -102])]
+
+    expected = [58, -62, 56, 52]
+    @test f(3, 5) == expected
+    fresh, _ = build_function(expressions, a, b; expression = Val(false), parallel)
+    @test fresh(3, 5) == expected
+end
+
 # `-tN,0` keeps the main thread in the default pool on 1.12+; older Julia rejects `,0`.
 const MT_TEST_THREADS = VERSION >= v"1.12" ? "4,0" : "4"
 

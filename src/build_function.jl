@@ -312,7 +312,7 @@ function _shards_to_rgfs(mod::Module, ex)
     if ex.head === :call && length(ex.args) == 3 && ex.args[1] === Funcall &&
             Meta.isexpr(ex.args[2], :function)
         rewritten === nothing && (rewritten = copy(ex.args))
-        rewritten[2] = drop_expr(RuntimeGeneratedFunction(mod, mod, rewritten[2]; opaque_closures = false))
+        rewritten[2] = drop_expr(RuntimeGeneratedFunction(mod, mod, copy(rewritten[2]); opaque_closures = false))
     end
     rewritten === nothing && return ex
     result = Expr(ex.head)
