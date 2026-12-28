@@ -907,6 +907,15 @@ end
         )
     end
 
+    @testset "assumption substitution preserves deferred operations" begin
+        @variables x
+        opaque(v) = error("opaque symbolic coefficient was evaluated")
+        c = SymbolicUtils.term(
+            opaque, 2; type = Real, shape = SymbolicUtils.shape(Symbolics.value(x))
+        )
+        @test length(ia_solve(exp(x^4 + x + c) - 2, x)) == 4
+    end
+
     @testset "consecutive calls do not accumulate" begin
         _, first = symbolic_solve(ex, x; return_assumptions = true)
         _, second = symbolic_solve(ex, x; return_assumptions = true)

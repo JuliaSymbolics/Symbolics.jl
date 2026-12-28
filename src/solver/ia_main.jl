@@ -2,6 +2,14 @@ using Symbolics
 
 const SAFE_ALTERNATIVES = Dict(log => slog, sqrt => ssqrt, cbrt => scbrt)
 
+const ASSUMPTION_FOLD_OPERATIONS = (
+    +, -, *, /, ^, !=, isinteger, ssqrt, scbrt, slog, exp, log, acos,
+)
+
+function assumption_substitute_filter(ex)
+    return !iscall(ex) || any(isequal(operation(ex)), ASSUMPTION_FOLD_OPERATIONS)
+end
+
 function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, periodic_roots = true)
     rhs = Vector{Any}([0])
     original_lhs = deepcopy(lhs)
@@ -52,7 +60,14 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
             resolved_assumptions = Any[]
             for j in eachindex(rhs)
                 for condition in local_assumptions
-                    resolved = SymbolicUtils.unwrap_const(substitute(condition, Dict(new_var => rhs[j]), fold = Val(true)))
+                    resolved = SymbolicUtils.unwrap_const(
+                        substitute(
+                            condition,
+                            Dict(new_var => rhs[j]);
+                            fold = Val(true),
+                            filterer = assumption_substitute_filter
+                        )
+                    )
                     isequal(resolved, true) && continue
                     if !any(c -> isequal(c, resolved), resolved_assumptions)
                         push!(resolved_assumptions, resolved)
