@@ -158,7 +158,10 @@ expand_derivatives(Differential(time)(pos(s, v))) # v
 ```
 
 The hook is used for every `Differential(time)`, including `jacobian(..., [time])`,
-so define it only where this is intended.
+so define it only where this is intended. Mixed derivatives need not commute.
+For hooked expressions, Hessians preserve the order
+`H[i, j] = Differential(vars[i])(Differential(vars[j])(expr))` rather than
+assuming symmetry; their sparsity is computed from the first derivatives.
 
 ```@docs
 Symbolics.total_derivative

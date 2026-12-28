@@ -32,7 +32,11 @@ pos(s, v) = s
 @register_derivative pos(s, v) 2 Symbolics.SConst(0)
 arrfun(w::AbstractVector) = sum(w)
 @register_symbolic arrfun(w::AbstractVector)
-
+@register_array_symbolic hookarray(s, v) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
 hook_derivative(ex, var) = Symbolics.derivative(ex, var)
 @generated function hook_gate_in_generator(::Type{T}) where {T}
     Symbolics.has_hooks()
@@ -53,6 +57,7 @@ end
     @test isequal(expand_derivatives(Dt(pos(s, v))), v)
     @test isequal(expand_derivatives(expr), cos(pos(s, v)) * v)
     @test isequal(Symbolics.jacobian([pos(s, v)], [time]), reshape([v], 1, 1))
+    @test isequal(Symbolics.jacobian([pos(s, v)], [unwrap(time)]), reshape([unwrap(v)], 1, 1))
     @test isequal(Symbolics.jacobian([pos(s, v)], [s, v]), [1 0])
     @test isequal(Matrix(Symbolics.sparsejacobian([pos(s, v)], [time, s])), Symbolics.jacobian([pos(s, v)], [time, s]))
     @test Symbolics.jacobian_sparsity([pos(s, v)], [time, s, v]) == [true true true]
@@ -63,6 +68,29 @@ end
     @test iszero(Base.invoke_in_world(world_before_hook, hook_derivative, pos(s, v), time))
     @test hook_gate_in_generator(Int)
     @test all(fetch.([Threads.@spawn(isequal(hook_derivative(pos(s, v), time), v)) for _ in 1:8]))
+    @test isequal(expand_derivatives(Dt(pos(pos(s, v), v))), v)
+    @test isequal(Symbolics.gradient(pos(s, v), [time, s, v]), [v, 1, 0])
+    @test isequal(expand_derivatives(Differential(v)(Dt(pos(s, v)))), 1)
+    @test iszero(expand_derivatives(Dt(Differential(v)(pos(s, v)))))
+    @test isequal(expand_derivatives(Dt(Dt(pos(s, time^2)))), 2time)
+    expected_hessian = [0 0; 1 0]
+    @test isequal(Symbolics.hessian(pos(s, v), [time, v]), expected_hessian)
+    @test isequal(Matrix(Symbolics.sparsehessian(pos(s, v), [time, v])), expected_hessian)
+    @test isequal(Matrix(Symbolics.sparsehessian(pos(s, v), [v, time])), [0 1; 0 0])
+    @test Symbolics.hessian_sparsity(pos(s, v), [time, v]) == Bool[0 0; 1 1]
+    @test Symbolics.hessian_sparsity(pos(s, v), [time, v]; full = false) == Bool[0 0; 1 1]
+    shared = [sin(pos(s, v)), cos(pos(s, v)), pos(s, v)^2]
+    @test isequal(Symbolics.dstar_jacobian(shared, [time, s, v]), Symbolics.jacobian(shared, [time, s, v]))
+    @test isequal(Matrix(Symbolics.dstar_sparsejacobian(shared, [time, s, v])), Symbolics.jacobian(shared, [time, s, v]))
+    @test isequal(Symbolics.dstar_derivative(pos(s, v), time), v)
+    @eval Symbolics.total_derivative(::typeof(hookarray), args, D) = isequal(D.x, unwrap(time)) ? [args[1], args[2]] : nothing
+    @test isequal(expand_derivatives(Dt(hookarray(s, v)[2])), v)
+    @test isequal(Symbolics.jacobian([sin(hookarray(s, v)[2])], [time]), reshape([cos(hookarray(s, v)[2]) * v], 1, 1))
+    @eval Symbolics.total_derivative(::typeof(arrfun), args, D) = isequal(D.x, unwrap(time)) ? args[1][1] : nothing
+    @test isequal(expand_derivatives(Dt(arrfun(w))), w[1])
+    @test isequal(Symbolics.jacobian([arrfun(w)], [time]), reshape([w[1]], 1, 1))
+    @test isequal(Symbolics.dstar_derivative(arrfun(w), time), w[1])
+    @test isequal(Symbolics.dstar_derivative(hookarray(s, v)[2], time), v)
 end
 
 # Derivatives

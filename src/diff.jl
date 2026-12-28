@@ -1145,7 +1145,7 @@ function jacobian(
         (
             v in op_varsets[i] ||
                 (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i])) ||
-                (hooked && ops[i] isa SymbolicT && has_declared_dependence(Differential(v), ops[i]))
+                (hooked && value(ops[i]) isa SymbolicT && has_declared_dependence(Differential(v), value(ops[i])))
         ) || continue
         result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
@@ -1439,11 +1439,13 @@ function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
     vars = map(value, vars)
     first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = false, kwargs...)))
     n = length(vars)
+    hooked = has_hooks()
     H = Array{Num, 2}(undef, (n, n))
     fill!(H, 0)
     for i in 1:n
-        for j in 1:i
-            H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
+        for j in 1:(hooked ? n : i)
+            H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
+            hooked || (H[j, i] = H[i, j])
         end
     end
     return H
@@ -1496,6 +1498,13 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine:
     @assert !(expr isa AbstractArray)
     expr = value(expr)
     u = map(value, vars)
+    hook_pattern = if has_hooks() && expr isa SymbolicT &&
+            any(v -> has_declared_dependence(Differential(v), expr), u)
+        first_derivs = vec(jacobian([expr], u))
+        sparse(transpose(jacobian_sparsity(first_derivs, u)))
+    else
+        nothing
+    end
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
@@ -1509,6 +1518,7 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine:
     lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing
     lp = lp === nothing ? zero(TermCombination) : lp
     S = _sparse(lp, length(u))
+    hook_pattern === nothing || (S = S .| hook_pattern)
     return S = full ? S : tril(S)
 end
 
@@ -1583,7 +1593,7 @@ function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::B
 
     H = sparse(I, J, exprs, length(vars), length(vars))
 
-    if full
+    if full && !has_hooks()
         for (i, j) in zip(I, J)
             j > i && (H[i, j] = H[j, i])
         end
@@ -1605,6 +1615,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
     vars = Symbolics.scalarize(vars)
+    hooked = has_hooks()
 
     exprs = Array{Num}(undef, length(I))
     fill!(exprs, 0)
@@ -1612,7 +1623,7 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     prev_j = 0
     d = nothing
     for (k, (i, j)) in enumerate(zip(I, J))
-        j > i && continue
+        j > i && !hooked && continue
         if j != prev_j
             d = expand_derivatives(Differential(vars[j])(op), false; kwargs...)
         end
