@@ -610,11 +610,11 @@ function frequency_response(
             converted = IdDict{SymbolicT, SymbolicT}()
             exact && any(g -> _float_constants(unwrap(g), unwrap(s), converted) !== unwrap(g), fs) &&
                 throw(
-                    ArgumentError(
-                        "the constants of `G` need a `BigFloat` precision of at least 256 bits \
+                ArgumentError(
+                    "the constants of `G` need a `BigFloat` precision of at least 256 bits \
                         before Julia 1.12"
-                    )
                 )
+            )
             evaluate()
         end
     end
