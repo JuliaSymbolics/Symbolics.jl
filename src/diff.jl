@@ -575,6 +575,7 @@ end
 const HOOKS_STATE = HooksState((0, false))
 
 function has_hooks()::Bool
+    # This checks the latest world; saved worlds do not see hooks deleted since.
     w = Base.get_world_counter()
     # Reflection is forbidden in a generator; conservatively use normal dispatch.
     w == typemax(UInt) && return true
