@@ -6,6 +6,26 @@ using StaticArrays
 using Symbolics: value, unwrap, scalarize, Arr
 using SymbolicUtils: unwrap_const
 
+hookwalk(x) = x
+@register_symbolic hookwalk(x)
+@register_derivative hookwalk(x) 1 Symbolics.COMMON_ONE
+const hook_walk_visits = Ref(0)
+function Symbolics.total_derivative(::typeof(hookwalk), args, D)
+    hook_walk_visits[] += 1
+    return nothing
+end
+
+@testset "Hook dependence walk" begin
+    @variables walk_x
+    ex = walk_x
+    for _ in 1:100
+        ex = hookwalk(ex)
+    end
+    hook_walk_visits[] = 0
+    @test isequal(Symbolics.derivative(ex, walk_x), 1)
+    @test hook_walk_visits[] <= 400
+end
+
 pos(s, v) = s
 @register_symbolic pos(s, v)
 @register_derivative pos(s, v) 1 Symbolics.SConst(1)

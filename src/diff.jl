@@ -588,14 +588,24 @@ function declared_derivative(D::Differential, arg::SymbolicT)
     return der === nothing ? nothing : SConst(unwrap(der))::SymbolicT
 end
 
+# Share dependence results only during one differentiation. Keeping them across
+# calls would retain hook results from a different method world.
+const HOOK_DEPENDENCE_KEY = gensym(:hook_dependence)
+const HookDependenceCache = Dict{Tuple{SymbolicT, SymbolicT}, Bool}
+
 # Whether a hooked call inside `arg` declares a derivative with respect to `D.x`.
-function has_declared_dependence(D::Differential, arg::SymbolicT, visited = Base.IdSet{SymbolicT}())
+function has_declared_dependence(D::Differential, arg::SymbolicT)
+    cache = get(task_local_storage(), HOOK_DEPENDENCE_KEY, nothing)
+    return has_declared_dependence(D, arg, cache === nothing ? HookDependenceCache() : cache::HookDependenceCache)
+end
+
+function has_declared_dependence(D::Differential, arg::SymbolicT, cache::HookDependenceCache)
     iscall(arg) || return false
-    arg in visited && return false
-    push!(visited, arg)
-    f = operation(arg)
-    f === getindex || total_derivative(f, arguments(arg), D) === nothing || return true
-    return any(a -> a isa SymbolicT && has_declared_dependence(D, a, visited), arguments(arg))
+    return get!(cache, (D.x, arg)) do
+        f = operation(arg)
+        f === getindex || total_derivative(f, arguments(arg), D) === nothing || return true
+        return any(a -> a isa SymbolicT && has_declared_dependence(D, a, cache), arguments(arg))
+    end
 end
 
 function derivative_depends_on(D::Differential, arg::SymbolicT)
@@ -666,6 +676,15 @@ function _lower_adjoint_product(arg::SymbolicT)
 end
 
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
+    if has_hooks() && !haskey(task_local_storage(), HOOK_DEPENDENCE_KEY)
+        return task_local_storage(HOOK_DEPENDENCE_KEY, HookDependenceCache()) do
+            _executediff(D, arg; simplify, throw_no_derivative)
+        end
+    end
+    return _executediff(D, arg; simplify, throw_no_derivative)
+end
+
+function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # simplify the final result once; the recursion below runs with `simplify = false`
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
