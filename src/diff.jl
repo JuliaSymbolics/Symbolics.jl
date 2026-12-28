@@ -563,6 +563,8 @@ const HOOKS_STATE = HooksState((0, false))
 
 function has_hooks()::Bool
     w = Base.get_world_counter()
+    # Reflection is forbidden in a generator; conservatively use normal dispatch.
+    w == typemax(UInt) && return true
     st = @atomic :acquire HOOKS_STATE.state
     st[1] == w && return st[2]
     any = length(methods(total_derivative)) > 1

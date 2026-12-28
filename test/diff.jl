@@ -33,12 +33,19 @@ pos(s, v) = s
 arrfun(w::AbstractVector) = sum(w)
 @register_symbolic arrfun(w::AbstractVector)
 
+hook_derivative(ex, var) = Symbolics.derivative(ex, var)
+@generated function hook_gate_in_generator(::Type{T}) where {T}
+    Symbolics.has_hooks()
+    return :(true)
+end
+
 @variables time
 @testset "Total derivative hook" begin
     @variables s v
     Dt = Differential(time)
     expr = Dt(sin(pos(s, v)))
     @test iszero(expand_derivatives(expr))
+    world_before_hook = Base.get_world_counter()
     @eval function Symbolics.total_derivative(::typeof(pos), args, D)
         isequal(D.x, unwrap(time)) || return nothing
         return args[2]
@@ -53,6 +60,9 @@ arrfun(w::AbstractVector) = sum(w)
     @test isequal(Symbolics.derivative(pos(s, v) * s, time), v * s)
     @variables w[1:2]
     @test isequal(Symbolics.jacobian([arrfun(w), pos(s, v)], [time]), reshape([0, v], 2, 1))
+    @test iszero(Base.invoke_in_world(world_before_hook, hook_derivative, pos(s, v), time))
+    @test hook_gate_in_generator(Int)
+    @test all(fetch.([Threads.@spawn(isequal(hook_derivative(pos(s, v), time), v)) for _ in 1:8]))
 end
 
 # Derivatives
