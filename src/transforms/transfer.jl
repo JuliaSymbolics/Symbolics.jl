@@ -22,8 +22,10 @@ the entries of `A`, `B`, `C` and `D`, also those nested in sums, products and in
 powers. Common factors of numerator and denominator, such as
 uncontrollable or unobservable modes, are only cancelled with `simplify = true`, which
 calls `simplify_fractions` on each entry and can be slow. The determinants are expanded
-without division. The cost is polynomial in `nx` if `A` contains no variable other than one,
-as for a numeric `A`; for dense symbolic `A` the cost and the size of the result can grow
+without division. The cost is polynomial in `nx` if `sI - A`, after multiplying each row by
+the common denominator of that row of `A` and `B`, contains at most one variable besides `s`,
+as for numeric `A` and `B`. Otherwise, for example for a dense symbolic `A` or for several
+different symbolic denominators in `B`, the cost and the size of the result can grow
 exponentially with `nx`. Denominators shared by the two sides of a nested division are
 cancelled.
 
@@ -107,10 +109,8 @@ function transfer_function(
         throw(ArgumentError(lazy"`sI - A` is singular for every `$s`"))
     # Rebuilding can apply simplifications which add coefficients, as in
     # `m * sqrt(s)^2 + s == (m + 1) * s`, so they are applied before narrowing
-    function lower(p, narrowed)
-        coefficients = SymbolicUtils.PolyCoeffT[
-            narrowed ? _narrow(c) : c for c in MP.coefficients(p)
-        ]
+    function lower(p)
+        coefficients = SymbolicUtils.PolyCoeffT[_narrow(c) for c in MP.coefficients(p)]
         return Num(SymbolicUtils.from_poly(atoms.expressions, MP.polynomial(coefficients, MP.monomials(p))))
     end
     G = Matrix{Num}(undef, ny, nu)
@@ -120,12 +120,11 @@ function transfer_function(
             F, CD = _clear_denominators([Cf[i:i, :] Df[i:i, j:j]])
             bordered = _Polynomial[M AB[:, nx + 1]; -CD[:, 1:nx] CD[1, nx + 1]]
             num = _determinant(bordered, o)
-            num, den, reduced = _reduce(atoms, num, _times(F[1], detM))
+            num, den = _reduce(atoms, num, _times(F[1], detM))
             # `/` divides the coefficients of a monomial denominator and of the numerator in the
             # arithmetic of their types, which could overflow `Int` after narrowing
             lead = MP.nterms(den) == 1 ? 1 // MP.leading_coefficient(den) : big(1) // 1
-            G[i, j] = iszero(num) ? zero(Num) :
-                lower(num * lead, reduced) / lower(den * lead, reduced)
+            G[i, j] = iszero(num) ? zero(Num) : lower(num * lead) / lower(den * lead)
         end
     end
     return simplify ? map(simplify_fractions, G) : G
@@ -319,19 +318,27 @@ function _denominator_fraction!(atoms, x)
 end
 
 # The fraction `num / den` after putting back the expressions its variables stand for, which
-# can simplify, as in `sqrt(s)^2 == s`, and whether this reached a fixed point. Identities that
+# can simplify, as in `sqrt(s)^2 == s`, repeated until nothing changes. Identities that
 # rebuilding does not apply, such as `exp(s) * exp(-s) == 1`, are not found: no test can
 # decide all of them.
 function _reduce(atoms, num, den)
-    # rebuilding and expanding can expose further terms to cancel; bounded in case it cycles
-    for _ in 1:4
+    # each pass can expose further terms to cancel, such as one level of nested `sqrt`;
+    # nothing guarantees that this ends, so it is bounded
+    for _ in 1:_REDUCTION_LIMIT
         (n, nf), (d, df) = map(p -> _fraction!(atoms, SymbolicUtils.from_poly(atoms.expressions, p)), (num, den))
         n, d = _times(n, _expand(df)), _times(d, _expand(nf))
-        n == num && d == den && return num, den, true
+        n == num && d == den && return num, den
         num, den = n, d
     end
-    return num, den, false
+    throw(
+        ArgumentError(
+            "the expressions could not be simplified in $_REDUCTION_LIMIT passes, so it is \
+            unknown whether a denominator is identically zero"
+        )
+    )
 end
+
+const _REDUCTION_LIMIT = 100
 
 _vanishes(atoms, p) = iszero(p) || iszero(first(_reduce(atoms, p, one(p))))
 
@@ -404,8 +411,9 @@ function _clear_denominators(X::AbstractMatrix)
 end
 
 # Neither algorithm divides. Laplace expansion visits up to `2^n` sets of columns, which suits
-# symbolic matrices, whose determinants can have as many terms. With at most one variable in
-# the leading block, as for a numeric `A`, Berkowitz's algorithm takes polynomial time.
+# symbolic matrices, whose determinants can have as many terms. With at most two variables in
+# the leading block, such as `s` and a parameter in an input denominator, determinants have
+# polynomially many terms, and Berkowitz's algorithm takes polynomial time.
 function _determinant(M::Matrix{_Polynomial}, unit)
     n = size(M, 1)
     variables = Set{SymbolicUtils.PolyVarT}()
@@ -414,7 +422,7 @@ function _determinant(M::Matrix{_Polynomial}, unit)
             d > 0 && push!(variables, v)
         end
     end
-    return length(variables) <= 1 ? _berkowitz(M, unit) : _laplace(M, unit)
+    return length(variables) <= 2 ? _berkowitz(M, unit) : _laplace(M, unit)
 end
 
 # Zero entries are skipped, so sparse matrices stay cheap.
@@ -480,11 +488,11 @@ entries are evaluated this way, as written, without expanding them.
 
 With `exact = true`, the constants of these entries keep their types: `BigInt`,
 `Rational{BigInt}` and `BigFloat` constants make the arithmetic around them `BigFloat`, with a
-precision of at least 256 bits (before Julia 1.12, an `ArgumentError` is thrown instead if the
-precision is lower), and other constants, such as a `Rational{Int}`, are rounded by
+precision of at least 256 bits, and other constants, such as a `Rational{Int}`, are rounded by
 Julia's promotion to `Float64`. With `exact = false`, `BigInt`, rational and `BigFloat`
 constants are rounded to `Float64`, except in exponents and in the arguments of other
-functions. Neither is exact, and rounding can leave no correct digits, or give `NaN`, close to
+functions. Before Julia 1.12, the precision is not raised: an `ArgumentError` is thrown
+instead if it is below 256 bits and such constants remain. Neither is exact, and rounding can leave no correct digits, or give `NaN`, close to
 a pole.
 
 For a grid of many frequencies, `exact = false` is tens of times faster than the exact
@@ -607,18 +615,26 @@ function frequency_response(
         elseif VERSION >= v"1.12"
             setprecision(evaluate, BigFloat, 256)
         else
-            converted = IdDict{SymbolicT, SymbolicT}()
-            exact && any(g -> _float_constants(unwrap(g), unwrap(s), converted) !== unwrap(g), fs) &&
-                throw(
+            seen = Base.IdSet{SymbolicT}()
+            any(g -> _has_wide_constant(unwrap(g), seen), fs) && throw(
                 ArgumentError(
                     "the constants of `G` need a `BigFloat` precision of at least 256 bits \
-                        before Julia 1.12"
+                    before Julia 1.12"
                 )
             )
             evaluate()
         end
     end
     return response
+end
+
+# Whether `x` contains a constant which makes arithmetic with a `ComplexF64` use `BigFloat`
+function _has_wide_constant(x::SymbolicT, seen)
+    SymbolicUtils.isconst(x) &&
+        return unwrap_const(x) isa Union{BigInt, Rational{BigInt}, BigFloat}
+    (!iscall(x) || x in seen) && return false
+    push!(seen, x)
+    return any(a -> _has_wide_constant(a, seen), arguments(x))
 end
 
 # `ω` rounded to `Float64`, independently of the precision of `BigFloat`

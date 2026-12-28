@@ -771,6 +771,36 @@ end
     end
 end
 
+@testset "constants inside functions below 256 bits of `BigFloat`" begin
+    response(g) = setprecision(() -> frequency_response(fill(g, 1, 1), s, [1.0]), BigFloat, 4)
+    inside = exp((big(1) // 3) * s)
+    if VERSION >= v"1.12"
+        @test response(inside) == frequency_response(fill(inside, 1, 1), s, [1.0])
+    else
+        @test_throws "at least 256 bits" response(inside)
+    end
+    # machine-size rationals do not compute in `BigFloat`
+    g = (1 // 3) * exp(s)
+    @test response(g) == frequency_response(fill(g, 1, 1), s, [1.0])
+end
+
+@testset "singular only after many simplifications" begin
+    nested(n) = foldl((q, _) -> sqrt((q + 1) * (q - 1) + 1), 1:n; init = sqrt(s))
+    singular(q) = transfer_function([0 -q; -q (s - 1)], [1, 0], [1, 0], 0, s)
+    @test_throws "singular" singular(nested(4))
+    # no result is returned without reaching the end
+    @test_throws "could not be simplified" singular(nested(Symbolics._REDUCTION_LIMIT + 1))
+end
+
+@testset "one symbolic denominator in `B` does not take exponential time" begin
+    @variables q
+    n = 16
+    stats = @timed transfer_function(ones(Int, n, n), fill(1 / q, n), ones(Int, n), 0, s)
+    @test stats.bytes < 2^30
+    G = substitute(stats.value, Dict(q => 2))
+    @test only(frequency_response(G, s, [1.0])) ≈ n / (2 * (im - n))
+end
+
 @testset "frequencies and matrices with other axes" begin
     w = view([NaN, 1.0, 2.0], Base.IdentityUnitRange(2:3))
     for g in (s, exp(-s)), exact in (true, false)
