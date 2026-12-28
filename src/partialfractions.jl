@@ -23,9 +23,9 @@ end
 """
     partial_frac_decomposition(expr, x)
 
-Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Can't currently handle irrational roots.
+Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Support for irrational roots depends on symbolic simplification; with SymbolicUtils 4.59 or later, a single irreducible quadratic such as `x^2 + 2` is accepted, but not all irrational-root cases are supported.
 
-When leading coefficient of the denominator is not 1, it will be factored out and then put back in at the end, often leading to non-integer coefficients in the result. Will return `nothing` if the expression is not a valid polynomial fraction, or if it has irrational roots.
+When leading coefficient of the denominator is not 1, it will be factored out and then put back in at the end, often leading to non-integer coefficients in the result. Will return `nothing` if the expression is not a valid polynomial fraction, or if its irrational-root case is not supported.
 
 # Examples
 
