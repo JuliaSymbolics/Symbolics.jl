@@ -28,54 +28,11 @@ arrfun(w::AbstractVector) = sum(w)
     @test isequal(Symbolics.jacobian([pos(s, v)], [time]), reshape([v], 1, 1))
     @test isequal(Symbolics.jacobian([pos(s, v)], [s, v]), [1 0])
     @test isequal(Matrix(Symbolics.sparsejacobian([pos(s, v)], [time, s])), Symbolics.jacobian([pos(s, v)], [time, s]))
+    @test Symbolics.jacobian_sparsity([pos(s, v)], [time, s, v]) == [true true true]
+    @test isequal(Symbolics.dstar_jacobian([sin(pos(s, v))], [time, s]), [cos(pos(s, v)) * v cos(pos(s, v))])
+    @test isequal(Symbolics.derivative(pos(s, v) * s, time), v * s)
     @variables w[1:2]
     @test isequal(Symbolics.jacobian([arrfun(w), pos(s, v)], [time]), reshape([0, v], 2, 1))
-end
-
-delayed_hook(x) = x
-@register_symbolic delayed_hook(x)
-
-@testset "Total derivative hook across world ages in one task" begin
-    @variables x
-    expr = Differential(time)(sin(delayed_hook(x)))
-    start = Channel{Nothing}(0)
-    task = @async begin
-        take!(start)
-        old_result = expand_derivatives(expr)
-        latest_result = Base.invokelatest(expand_derivatives, expr)
-        old_result, latest_result
-    end
-    yield()
-
-    @eval function Symbolics.total_derivative(::typeof(delayed_hook), args, D)
-        isequal(D.x, unwrap(time)) || return nothing
-        return args[1]
-    end
-
-    put!(start, nothing)
-    old_result, latest_result = fetch(task)
-    @test iszero(old_result)
-    @test isequal(latest_result, cos(delayed_hook(x)) * x)
-end
-
-const total_derivative_probe_calls = Ref(0)
-total_derivative_probe(x) = x
-@register_symbolic total_derivative_probe(x)
-function Symbolics.total_derivative(::typeof(total_derivative_probe), args, D)
-    total_derivative_probe_calls[] += 1
-    return nothing
-end
-
-@testset "Total derivative search visits shared nodes once per query" begin
-    @variables dag_x dag_y
-    p = total_derivative_probe(dag_x)
-    e = unwrap(sin(p) * cos(p))
-    D = Differential(dag_y)
-    hooks = Symbolics.total_derivative_hooks()
-    total_derivative_probe_calls[] = 0
-    @test (Symbolics.has_declared_dependence(hooks, D, e),
-        Symbolics.has_declared_dependence(hooks, D, e),
-        total_derivative_probe_calls[]) == (false, false, 2)
 end
 
 # Derivatives

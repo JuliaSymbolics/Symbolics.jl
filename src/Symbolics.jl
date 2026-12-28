@@ -660,6 +660,7 @@ include("despecialize.jl")
 
 @public Arr, NAMESPACE_SEPARATOR, VariableDefaultValue, VariableSource
 @public _parse_vars, derivative, dstar_derivative, gradient, jacobian, sparsejacobian, dstar_jacobian, dstar_sparsejacobian, hessian, sparsehessian
+@public total_derivative
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op

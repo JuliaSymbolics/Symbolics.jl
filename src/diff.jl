@@ -453,7 +453,7 @@ end
 function symbolic_callable_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}; kw...)
     partials = Union{Nothing, SymbolicT}[derivative_idx(arg, i) for i in eachindex(inner_args)]
     for (t, a) in zip(partials, inner_args)
-        t === nothing && occursin_info(D.x, a) && return nothing
+        t === nothing && derivative_depends_on(D, a) && return nothing
     end
     summed_args = SymbolicUtils.ArgsT{VartypeT}()
     sizehint!(summed_args, length(inner_args))
@@ -536,6 +536,72 @@ whose derivative is zero contributes nothing, whatever its symtype, so the two a
 alike here.
 """
 _iszero_derivative(x) = _iszero(x) || is_symbolic_zero(x)
+
+"""
+    total_derivative(f, args, D::Differential)
+
+Return the declared total derivative of the call `f(args...)` with respect to `D.x`,
+or `nothing` (the default) to use the chain rule and the registered partial derivatives.
+Specialize it on your own function or callable type. `args` is a read-only collection of
+unwrapped symbolic arguments and `D` is first-order. Return a symbolic expression
+(optionally in `Num`) or a number; derivatives in it are expanded recursively. For an
+array-valued `f`, return the array of derivatives; `f(args...)[i]` uses element `i`.
+
+The hook is consulted by `expand_derivatives` (so `derivative`, `gradient`, `hessian`, ...),
+`jacobian`, `sparsejacobian`, `jacobian_sparsity` and `dstar_jacobian`/`dstar_derivative`
+for every `Differential`, also when it is meant as a partial derivative. Methods should be
+pure, and must not return `D(f(args...))` for the same call (infinite recursion).
+"""
+@inline total_derivative(f, args, D) = nothing
+
+# Whether any `total_derivative` method besides the fallback exists. The answer is
+# recomputed only when the world age changes, so with no hook the cost is one load.
+mutable struct HooksState
+    @atomic state::Tuple{UInt, Bool}
+end
+const HOOKS_STATE = HooksState((0, false))
+
+function has_hooks()::Bool
+    w = Base.get_world_counter()
+    st = @atomic :acquire HOOKS_STATE.state
+    st[1] == w && return st[2]
+    any = length(methods(total_derivative)) > 1
+    @atomic :release HOOKS_STATE.state = (w, any)
+    return any
+end
+
+# The declared derivative of `arg` if it is a hooked call, or an element of an
+# array-valued hooked call. Otherwise `nothing`.
+function declared_derivative(D::Differential, arg::SymbolicT)
+    iscall(arg) || return nothing
+    f = operation(arg)
+    args = arguments(arg)
+    if f === getindex
+        iscall(args[1]) || return nothing
+        der = total_derivative(operation(args[1]), arguments(args[1]), D)
+        der === nothing && return nothing
+        der = unwrap(der)
+        der isa SymbolicT && return der[SymbolicUtils.StableIndex(@view args[2:end])]::SymbolicT
+        return SConst(unwrap(der[map(unwrap_const, @view args[2:end])...]))::SymbolicT
+    end
+    der = total_derivative(f, args, D)
+    return der === nothing ? nothing : SConst(unwrap(der))::SymbolicT
+end
+
+# Whether a hooked call inside `arg` declares a derivative with respect to `D.x`.
+function has_declared_dependence(D::Differential, arg::SymbolicT, visited = Base.IdSet{SymbolicT}())
+    iscall(arg) || return false
+    arg in visited && return false
+    push!(visited, arg)
+    f = operation(arg)
+    f === getindex || total_derivative(f, arguments(arg), D) === nothing || return true
+    return any(a -> a isa SymbolicT && has_declared_dependence(D, a, visited), arguments(arg))
+end
+
+function derivative_depends_on(D::Differential, arg::SymbolicT)
+    has_hooks() && has_declared_dependence(D, arg) && return true
+    return occursin_info(D.x, arg)
+end
 
 """
     executediff(D, arg; simplify=false, occurrences=nothing)
@@ -671,7 +737,12 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         end
         _ => nothing
     end
-    occursin_info(D.x, arg) || return differential_zero(arg)
+    if has_hooks()
+        # A hook may declare a derivative with respect to `D.x` even if `arg` does not contain it.
+        der = declared_derivative(D, arg)
+        der === nothing || return expand_derivatives(der, simplify; throw_no_derivative)::SymbolicT
+    end
+    derivative_depends_on(D, arg) || return differential_zero(arg)
 
     # We can safely assume `arg` is scalar, else `occursin_info` would have errored.
     return @match arg begin
@@ -787,7 +858,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 has_all_partials = true
 
                 for (i, iarg) in enumerate(inner_args)
-                    occursin_info(D.x, iarg) || continue #skip if inner arg doesn't need this var
+                    derivative_depends_on(D, iarg) || continue #skip if inner arg doesn't need this var
                     t2 = executediff(D, iarg; simplify, throw_no_derivative)::SymbolicT
                     _iszero_derivative(t2) && continue
                     t = derivative_idx(arg, i)::Union{Nothing, SymbolicT}
@@ -1045,13 +1116,15 @@ function jacobian(
     end
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
+    hooked = has_hooks()
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
         (
             v in op_varsets[i] ||
-                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
+                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i])) ||
+                (hooked && ops[i] isa SymbolicT && has_declared_dependence(Differential(v), ops[i]))
         ) || continue
         result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
@@ -1265,6 +1338,14 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
     for ii in 1:length(du)
         i[] = ii
         r(du[ii])
+    end
+
+    if has_hooks()  # entries declared by `total_derivative`, matching `jacobian`
+        for (ii, ex) in enumerate(du), (j, v) in enumerate(u)
+            ex isa SymbolicT && v isa SymbolicT && has_declared_dependence(Differential(v), ex) || continue
+            push!(I, ii)
+            push!(J, j)
+        end
     end
 
     return sparse(I, J, true, length(du), length(u))
