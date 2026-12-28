@@ -553,6 +553,19 @@ for every `Differential`, also when it is meant as a partial derivative. Methods
 pure, and must not return `D(f(args...))` for the same call (infinite recursion).
 """
 @inline total_derivative(f, args, D) = nothing
+const TOTAL_DERIVATIVE_FALLBACK = which(total_derivative, (Any, Any, Any))
+
+# D* only needs to try every variable for calls with an applicable hook method.
+# Looking up the method once avoids a nodes-by-variables scan for unrelated hooks.
+function has_specialized_hook(arg::SymbolicT)
+    iscall(arg) || return false
+    f, args = operation(arg), arguments(arg)
+    if f === getindex
+        iscall(args[1]) || return false
+        f, args = operation(args[1]), arguments(args[1])
+    end
+    return which(total_derivative, (typeof(f), typeof(args), Differential)) !== TOTAL_DERIVATIVE_FALLBACK
+end
 
 # Whether any `total_derivative` method besides the fallback exists. The answer is
 # recomputed only when the world age changes, so with no hook the cost is one load.

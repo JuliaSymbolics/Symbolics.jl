@@ -717,7 +717,8 @@ function populate_dergraph!(dg::DerivativeGraph{T}, expr::SymbolicT, root_idx::I
     end
 
     # A hooked call has no local per-argument partials; use its declared derivative.
-    if has_hooks() && any(v -> !isnothing(declared_derivative(Differential(v), expr)), dg.vars)
+    if has_hooks() && has_specialized_hook(expr) &&
+            any(v -> !isnothing(declared_derivative(Differential(v), expr)), dg.vars)
         return _populate_operator_leaf!(dg, expr, root_idx)
     end
     return _populate_node!(dg, expr, root_idx; isleaf)
