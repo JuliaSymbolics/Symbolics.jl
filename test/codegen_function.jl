@@ -6,6 +6,8 @@ using SparseArrays
 using LinearAlgebra
 using RuntimeGeneratedFunctions
 using Serialization
+using StaticArrays: MMatrix, SMatrix
+import ForwardDiff
 
 if VERSION >= v"1.11"
     @test Base.ispublic(Symbolics, :FunctionUnimplementedError)
@@ -557,5 +559,269 @@ end
         oop, _ = Symbolics.codegen_function(ir, xlp^3, [[xlp]]; use_literal_pow = false)
         @test !occursin("literal_pow", string(oop))
         @test @invokelatest(eval(oop)([2])) == 8
+    end
+end
+
+@testset "In-place matrix product" begin
+    # In-place functions for `A * B` from `build_function` and `codegen_function`
+    function matmul_functions(sizeA, sizeB)
+        A = only(@variables A[1:sizeA[1], 1:sizeA[2]])
+        B = length(sizeB) == 1 ? only(@variables B[1:sizeB[1]]) :
+            only(@variables B[1:sizeB[1], 1:sizeB[2]])
+        f! = build_function(A * B, A, B; expression = Val(false))[2]
+        g! = Symbolics.codegen_function(ir, A * B, [A, B])[2]
+        return f!, @RuntimeGeneratedFunction(g!)
+    end
+    function allocations(f!, out, a, b)
+        f!(out, a, b)
+        return @allocated f!(out, a, b)
+    end
+
+    @testset "no allocations, same result: $T $sizeA * $sizeB" for T in (Float32, Float64, ComplexF64),
+            (sizeA, sizeB) in (
+                ((2, 2), (2, 2)), ((3, 3), (3, 3)), ((4, 4), (4, 4)), ((5, 3), (3, 7)),
+                ((32, 32), (32, 32)), ((3, 3), (3,)), ((5, 3), (3,)), ((64, 32), (32,)),
+            )
+        a, b = rand(T, sizeA), rand(T, sizeB)
+        expected = a * b
+        # contiguous views of larger arrays
+        va = view(rand(T, sizeA .+ 2), 2:(sizeA[1] + 1), 2:(sizeA[2] + 1))
+        vb = view(rand(T, sizeB .+ 2), map(n -> 2:(n + 1), sizeB)...)
+        vout = view(zeros(T, size(expected) .+ 2), map(n -> 2:(n + 1), size(expected))...)
+        vexpected = va * vb
+        for f! in matmul_functions(sizeA, sizeB)
+            out = fill(T(NaN), size(expected))
+            @test f!(out, a, b) === out
+            @test isequal(out, expected)
+            f!(vout, va, vb)
+            @test isequal(vout, vexpected)
+            @test allocations(f!, out, a, b) == 0
+            @test allocations(f!, vout, va, vb) == 0
+        end
+    end
+
+    @testset "output aliasing an input" begin
+        for f! in matmul_functions((4, 4), (4, 4))
+            a, b = rand(4, 4), rand(4, 4)
+            expected = a * b
+            for (out, x, y) in (
+                    (x = copy(a); (x, x, b)),
+                    (y = copy(b); (y, a, y)),
+                    (x = copy(a); (reshape(x, 4, 4), x, b)),
+                    (x = copy(a); (view(x, :, :), x, b)),
+                )
+                f!(out, x, y)
+                @test out == expected
+            end
+            # partially overlapping views of one buffer
+            buffer = rand(4, 6)
+            x = view(buffer, :, 1:4)
+            overlapping = x * b
+            f!(view(buffer, :, 3:6), x, b)
+            @test buffer[:, 3:6] == overlapping
+            # distinct `Array`s over the same memory
+            memory = rand(20)
+            GC.@preserve memory begin
+                x = unsafe_wrap(Array, pointer(memory), (4, 4))
+                out = unsafe_wrap(Array, pointer(memory, 5), (4, 4))
+                overlapping = x * b
+                f!(out, x, b)
+                @test out == overlapping
+            end
+        end
+        for f! in matmul_functions((4, 4), (4,))
+            a, x = rand(4, 4), rand(4)
+            expected = a * x
+            f!(x, a, x)
+            @test x == expected
+        end
+    end
+
+    # `mul!` rejects `out === a` even when empty, on Julia 1.10 and 1.11
+    @testset "empty output that is also an input" begin
+        for f! in matmul_functions((4, 4), (4, 4))
+            a = zeros(0, 4)
+            @test f!(a, a, ones(4, 4)) === a
+            b = zeros(4, 0)
+            @test f!(b, ones(4, 4), b) === b
+        end
+    end
+
+    # `build_function` uses `copy!`, which needs matching axes
+    @testset "offset-indexed output view" begin
+        _, g! = matmul_functions((4, 4), (4, 4))
+        a = rand(4, 4)
+        offset = Base.IdentityUnitRange(2:5)
+        buffer = zeros(5, 5)
+        g!(view(buffer, offset, offset), a, a)
+        @test buffer[2:5, 2:5] == a * a
+    end
+
+    @testset "fallback for other arrays and element types" begin
+        # exact in binary: `x * y` can round differently here and in the generated function
+        a, b = [1.0 2.0; 3.0 4.0] ./ 4, [5.0 6.0; 7.0 8.0] ./ 8
+        for f! in matmul_functions((2, 2), (2, 2))
+            for (out, x, y) in (
+                    (zeros(BigFloat, 2, 2), big.(a), big.(b)),
+                    (zeros(Int, 2, 2), [1 2; 3 4], [5 6; 7 8]),
+                    (zeros(Float32, 2, 2), a, b),
+                    (zeros(2, 2), Float32.(a), b),
+                    (zeros(ComplexF64, 2, 2), a, b),
+                    (zeros(ComplexF64, 2, 2), complex.(a, b), b),
+                    (spzeros(2, 2), a, b),
+                    (zeros(2, 2), sparse(a), b),
+                    (zeros(2, 2), a', b),
+                    (zeros(2, 2), a, transpose(b)),
+                    (view(zeros(4, 2), 1:2:3, :), a, b),
+                    (view(zeros(2, 2), :, 2:-1:1), a, b),
+                    (zeros(2, 2), view(a, [2, 1], :), b),
+                    (MMatrix{2, 2}(zeros(2, 2)), SMatrix{2, 2}(a), SMatrix{2, 2}(b)),
+                    (zeros(2, 2), SMatrix{2, 2}(a), b),
+                )
+                f!(out, x, y)
+                @test out == copyto!(similar(out), x * y)
+            end
+            dual = ForwardDiff.Dual.(a, b)
+            out = similar(dual)
+            f!(out, dual, dual)
+            @test out == dual * dual
+            @variables s t
+            symbolic = [s t; t s]
+            out = zeros(Num, 2, 2)
+            f!(out, symbolic, symbolic)
+            @test isequal(out, symbolic * symbolic)
+            @test_throws DimensionMismatch f!(zeros(2, 2), rand(2, 3), rand(2, 2))
+        end
+    end
+
+    # `mul!` has no `zero` for these, where the copy works
+    @testset "union element type" begin
+        T = Union{Float64, ComplexF32}
+        for sizeB in ((4,), (4, 4)), f! in matmul_functions((4, 4), sizeB)
+            a, b = fill!(Matrix{T}(undef, 4, 4), 1.0), fill!(Array{T}(undef, sizeB), 1.0)
+            out = similar(b)
+            f!(out, a, b)
+            @test out == fill(4.0, sizeB)
+        end
+    end
+
+    @testset "differently shaped output" begin
+        f!, g! = matmul_functions((2, 2), (2, 2))
+        a, b = rand(2, 2), rand(2, 2)
+        # `build_function` uses `copy!`, which requires matching axes
+        @test_throws ArgumentError f!(zeros(4, 1), a, b)
+        # `codegen_function` uses `copyto!`, which only requires enough room
+        for out in (zeros(4), zeros(4, 1), zeros(3, 3))
+            g!(out, a, b)
+            @test out[1:4] == vec(a * b)
+        end
+        f!, g! = matmul_functions((3, 3), (3,))
+        a, x = rand(3, 3), rand(3)
+        out = zeros(5)
+        g!(out, a, x)
+        @test out == [a * x; 0; 0]
+        # `copy!` resizes a `Vector`
+        f!(out, a, x)
+        @test out == a * x
+    end
+
+    @testset "longer products" begin
+        @variables A[1:3, 1:3] B[1:3, 1:3] C[1:3, 1:3] x[1:3]
+        a, b, c, v = rand(3, 3), rand(3, 3), rand(3, 3), rand(3)
+        for (expr, args, vals, expected) in (
+                (A * B * C, [A, B, C], (a, b, c), a * b * c),
+                (A * B * x, [A, B, x], (a, b, v), a * b * v),
+                (2 * A * x, [A, x], (a, v), 2 * a * v),
+                ((A + B) * x, [A, B, x], (a, b, v), (a + b) * v),
+            )
+            f! = build_function(expr, args...; expression = Val(false))[2]
+            g! = eval(Symbolics.codegen_function(ir, expr, args)[2])
+            out = similar(expected)
+            f!(out, vals...)
+            @test out ≈ expected
+            out = similar(expected)
+            Base.invokelatest(g!, out, vals...)
+            @test out ≈ expected
+        end
+    end
+
+    @testset "product bound to a name" begin
+        @variables A[1:2, 1:2] B[1:2, 1:2] C[1:2, 1:2]
+        p = A * B
+        a, b, c = [1.0 2.0; 3.0 4.0], [5.0 6.0; 7.0 8.0], [9.0 10.0; 11.0 12.0]
+        build(args...; kw...) = build_function(p, args...; expression = Val(false), kw...)[2]
+        function codegen(args...; kw...)
+            code = Symbolics.codegen_function(ir, p, Any[args...]; kw...)[2]
+            return @RuntimeGeneratedFunction(code)
+        end
+        function check(f!, expected, vals...)
+            out = fill(NaN, 2, 2)
+            f!(out, vals...)
+            @test out == expected
+        end
+        # binds the product to the third argument inside the in-place function
+        function bind_product(f)
+            body = Let([Assignment(unwrap(p), unwrap(C))], f.body, false)
+            return Func(f.args, f.kwargs, body, f.pre)
+        end
+        # binds the factors, which are not arguments of the generated function
+        function bind_factors(f)
+            body = Let(
+                [Assignment(unwrap(A), unwrap(C)), Assignment(unwrap(B), unwrap(C))],
+                f.body, false
+            )
+            return Func(f.args, f.kwargs, body, f.pre)
+        end
+
+        for generate in (build, codegen)
+            # the product is an argument
+            check(generate(p), c, c)
+            check(generate(A, p), c, a, c)
+            # inside a destructured argument
+            check(generate([p]), c, [c])
+            check(generate(A, [p]), c, a, [c])
+            # bound by `wrap_code`
+            check(generate(A, B, C; wrap_code = (identity, bind_product)), c, a, b, c)
+            check(generate(C; wrap_code = (identity, bind_factors)), c * c, c)
+        end
+
+        # bound by a rewrite rule in `states`
+        states = SymbolicUtils.Code.LazyState()
+        states.rewrites[unwrap(p)] = :C
+        check(build(A, B, C; states), c, a, b, c)
+
+        # with common subexpression elimination
+        f! = build(A, B; cse = true)
+        check(f!, a * b, a, b)
+        @test allocations(f!, zeros(2, 2), a, b) == 0
+        check(build(p; cse = true), c, c)
+        check(build([p]; cse = true), c, [c])
+        check(build(A, B, C; cse = true, wrap_code = (identity, bind_product)), c, a, b, c)
+    end
+
+    @testset "temporary used again is kept" begin
+        product = Expr(:(=), :t, Expr(:call, *, :a, :b))
+        reused = Expr(:block, product, Expr(:call, copy!, :out, :t), :t)
+        @test Symbolics.use_mul_into!(copy(reused), copy!) == reused
+    end
+
+    # a splat is one `Expr` argument but any number of factors
+    @testset "splatted operand" begin
+        @variables A[1:2, 1:2] B[1:2, 1:2] Bs
+        states = SymbolicUtils.Code.LazyState()
+        states.rewrites[unwrap(B)] = Expr(:..., :Bs)
+        f! = build_function(A * B, A, Bs; states, expression = Val(false))[2]
+        a, b = [1.0 2.0; 3.0 4.0] ./ 4, [5.0 6.0; 7.0 8.0] ./ 8
+        out = zeros(2, 2)
+        f!(out, a, (b, a))
+        @test out == a * b * a
+
+        product = Expr(:call, *, :a, Expr(:..., :bs))
+        for code in (
+                Expr(:call, copy!, :out, product),
+                Expr(:block, Expr(:(=), :t, product), Expr(:call, copy!, :out, :t), :out),
+            )
+            @test Symbolics.use_mul_into!(copy(code), copy!) == code
+        end
     end
 end
