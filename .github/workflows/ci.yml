@@ -3,6 +3,7 @@ on:
   pull_request:
     branches:
       - master
+      - v8
     paths-ignore:
       - 'docs/**'
   push:
