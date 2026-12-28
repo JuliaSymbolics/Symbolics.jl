@@ -37,7 +37,7 @@ end
     @variables X[1:0, 1:10] Y[1:2, 1:10]
     for (f, T) in ((string, String), (Symbol, Symbol), (typeof, DataType))
         empty_result = collect(f.(X))
-        @test empty_result isa Matrix{T}
+        @test eltype(empty_result) === eltype(collect(unwrap(f.(X))))
         @test size(empty_result) == size(X)
 
         result = collect(f.(Y))

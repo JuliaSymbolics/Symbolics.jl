@@ -250,7 +250,8 @@ Base.isempty(x::Arr) = isempty(unwrap(x))
 function Base.collect(x::Arr{T}) where {T}
     xs = collect(unwrap(x))
     # With no elements, broadcasting wrap cannot discover the wrapper type.
-    if is_wrapper_type(T) && xs isa AbstractArray{<:BasicSymbolic} && isempty(xs) &&
+    if is_wrapper_type(T) && isempty(xs) &&
+            (xs isa AbstractArray{<:BasicSymbolic} || (eltype(xs) === Any && issym(unwrap(x)))) &&
             maybewrap(eltype(symtype(x))) === T
         return similar(xs, T)
     end
