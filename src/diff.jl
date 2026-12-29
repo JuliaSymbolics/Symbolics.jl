@@ -1393,7 +1393,7 @@ julia> Symbolics.hessian_sparsity(expr, vars)
 function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine::Bool = false)
     @assert !(expr isa AbstractArray)
     expr = value(expr)
-    u = map(value, vars)
+    u = map(value, collect(vars))
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
@@ -1454,7 +1454,7 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
+    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(collect(u) .=> 0))))
 end
 
 """
@@ -1473,7 +1473,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::Bool = true, kwargs...)
     op = value(op)
-    vars = map(value, vars)
+    vars = map(value, collect(vars))
     S = hessian_sparsity(op, vars, full = full)
     I, J, _ = findnz(S)
 

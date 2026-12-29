@@ -634,6 +634,24 @@ let
     test_equal.(collect(Symbolics.sparsehessian(ex, a)), fill(2, 2, 2))
 end
 
+@testset "Symbolic array as `vars` in the sparse Hessian functions" begin
+    @variables x[1:3]
+    X = collect(x)
+    f = x[1]^2 * x[2] + x[3]
+    pattern = [true true false; true false false; false false false]
+    reference = [2x[2] 2x[1] 0; 2x[1] 0 0; 0 0 0]
+    for vars in (x, X)
+        @test isequal(collect(Symbolics.hessian_sparsity(f, vars)), pattern)
+        @test isequal(collect(Symbolics.sparsehessian(f, vars)), reference)
+        @test isequal(collect(Symbolics.sparsehessian(f, vars; full = false)), tril(reference))
+        @test !Symbolics.isaffine(f, vars)
+        @test !Symbolics.islinear(f, vars)
+        @test Symbolics.isaffine(x[1] + x[3] + 1, vars)
+        @test Symbolics.islinear(x[1] + x[3], vars)
+        @test !Symbolics.islinear(x[1] + 1, vars)
+    end
+end
+
 # issue #847
 let
     @variables x[1:2] y[1:2]
