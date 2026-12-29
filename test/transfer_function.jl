@@ -801,6 +801,57 @@ end
     @test only(frequency_response(G, s, [1.0])) ≈ n / (2 * (im - n))
 end
 
+@testset "rebuilding roots keeps their constants exact" begin
+    @variables k
+    value(G, at) = Rational{BigInt}(Symbolics.value(substitute(G, Dict(k => 1, s => at))))
+    # the products of the gains are formed by `transfer_function`, not when they are written
+    function cycle(r, n, closing)
+        A = Num[j == i + 1 ? r : (i == n && j == 1) ? closing : 0 for i in 1:n, j in 1:n]
+        return A
+    end
+    unit(i, n) = Num[j == i ? 1 : 0 for j in 1:n]
+    # `r^(n - 1) / s^n`
+    chain(r, n) = only(transfer_function(cycle(r, n, 0), unit(n, n), unit(1, n), 0, s))
+    # `s^(n - 1) / (s^n - r^n)`
+    loop(r, n) = only(transfer_function(cycle(r, n, r), unit(1, n), unit(1, n), 0, s))
+    constants = (
+        1.0e-200, -1.0e-200, 1.0e200, -1.0e200, 5.0e-324, floatmax(Float64), 0.1,
+        typemax(Int), 1 // typemax(Int),
+    )
+    for c in constants, n in (4, 8)
+        r = sqrt(c * k)
+        # `r^n`
+        p = (big(1) * Rational{BigInt}(c))^(n ÷ 2)
+        @test value(chain(r, n + 1), 2) == p // big(2)^(n + 1)
+        @test value(loop(r, n), 1) == 1 // (1 - p)
+    end
+    G = chain(sqrt(1.0e-200 * k), 5)
+    @test only(frequency_response(substitute(fill(G, 1, 1), Dict(k => 1)), s, [1.0e-80])) ≈
+        -1.0im
+    # nested roots
+    @test value(chain(sqrt(sqrt(1.0e-200 * k)), 9), 1) == Rational{BigInt}(1.0e-200)^2
+    # for other forms of a root the constant is taken out of it, in `Float64`, when written
+    for r in ((1.0e-200 * k)^0.25, (1.0e-200 * k)^(1 // 4))
+        @test value(chain(r, 9), 1) == Rational{BigInt}((1.0e-200)^0.25)^8
+    end
+    # a root which stays in the result keeps its constant
+    G = chain(sqrt(1.0e-200 * k), 4)
+    @test only(frequency_response(substitute(fill(G, 1, 1), Dict(k => 1)), s, [1.0e-75])) ≈
+        1.0e0
+end
+
+@testset "substituted frequency grids" begin
+    @variables w
+    G = fill(1 / (s + 1), 1, 1)
+    ws = substitute([w, 2w], Dict(w => 0.5))
+    for exact in (true, false)
+        @test frequency_response(G, s, ws; exact) == frequency_response(G, s, [0.5, 1.0]; exact)
+        @test frequency_response(G, s, [Num(π)]; exact) ==
+            frequency_response(G, s, [π]; exact)
+        @test_throws "is not a number" frequency_response(G, s, [w]; exact)
+    end
+end
+
 @testset "frequencies and matrices with other axes" begin
     w = view([NaN, 1.0, 2.0], Base.IdentityUnitRange(2:3))
     for g in (s, exp(-s)), exact in (true, false)

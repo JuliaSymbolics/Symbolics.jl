@@ -109,9 +109,14 @@ function transfer_function(
         throw(ArgumentError(lazy"`sI - A` is singular for every `$s`"))
     # Rebuilding can apply simplifications which add coefficients, as in
     # `m * sqrt(s)^2 + s == (m + 1) * s`, so they are applied before narrowing
+    narrowed = IdDict{SymbolicT, SymbolicT}()
+    expressions = Dict{SymbolicUtils.PolyVarT, SymbolicT}()
     function lower(p)
+        for (var, x) in atoms.expressions
+            expressions[var] = _map_constants(_narrow_constant, x, narrowed)
+        end
         coefficients = SymbolicUtils.PolyCoeffT[_narrow(c) for c in MP.coefficients(p)]
-        return Num(SymbolicUtils.from_poly(atoms.expressions, MP.polynomial(coefficients, MP.monomials(p))))
+        return Num(SymbolicUtils.from_poly(expressions, MP.polynomial(coefficients, MP.monomials(p))))
     end
     G = Matrix{Num}(undef, ny, nu)
     for j in 1:nu
@@ -176,13 +181,15 @@ const _Polynomial = MP.polynomial_type(SymbolicUtils.PolyVarT, Rational{BigInt})
 const _Factors = Dict{_Polynomial, Int}
 
 # The variables of the polynomials and the subexpressions they stand for, in both directions,
-# and the fractions of the subexpressions lowered so far, as they can be shared
+# the fractions of the subexpressions lowered so far, as they can be shared, and their copies
+# with exact constants
 struct _Atoms
     expressions::Dict{SymbolicUtils.PolyVarT, SymbolicT}
     variables::Dict{SymbolicT, SymbolicUtils.PolyVarT}
     fractions::IdDict{SymbolicT, Tuple{_Polynomial, _Factors}}
+    exact::IdDict{SymbolicT, SymbolicT}
 end
-_Atoms() = _Atoms(Dict(), Dict(), IdDict())
+_Atoms() = _Atoms(Dict(), Dict(), IdDict(), IdDict())
 
 function _atom!(atoms::_Atoms, x::SymbolicT)
     var = SymbolicUtils.basicsymbolic_to_polyvar(atoms.variables, x)
@@ -225,7 +232,58 @@ function _node_fraction!(atoms, x::SymbolicT)
             n isa Integer && return _power(_inverse!(atoms, args[1]), -n)
         end
     end
-    return MP.polynomial(big(1) * _atom!(atoms, x)), _Factors()
+    # putting the variable back can multiply out the constants in `x`, as in
+    # `sqrt(c * k)^4 == c^2 * k^2`, which must not round, underflow or wrap around
+    y = _map_constants(_exact_constant, x, atoms.exact)
+    return MP.polynomial(big(1) * _atom!(atoms, y)), _Factors()
+end
+
+# `x` with `f` applied to the constants in its arithmetic and roots, which are what rebuilding
+# can multiply out. The arguments of other functions are kept, as they could select a method.
+function _map_constants(f, x::SymbolicT, cache::IdDict{SymbolicT, SymbolicT})::SymbolicT
+    return get!(() -> _map_node(f, x, cache), cache, x)
+end
+
+function _map_node(f, x::SymbolicT, cache)
+    if SymbolicUtils.isconst(x)
+        v = unwrap_const(x)
+        w = f(v)
+        return w === v ? x : SymbolicUtils.Const{SymbolicUtils.SymReal}(w)
+    end
+    iscall(x) || return x
+    op, args = operation(x), arguments(x)
+    op in (+, -, *, /, ^, inv, abs, sqrt, cbrt, NaNMath.sqrt) || return x
+    mapped = SymbolicT[
+        op === (^) && i == 2 && SymbolicUtils.isconst(a) ? _exponent(a) :
+            _map_constants(f, a, cache) for (i, a) in enumerate(args)
+    ]
+    all(i -> args[i] === mapped[i], eachindex(mapped)) && return x
+    # other operations could evaluate constant arguments in floating point
+    op in (+, *, /) || op === (^) && !SymbolicUtils.isconst(mapped[1]) ||
+        return SymbolicUtils.term(op, mapped...; type = SymbolicUtils.symtype(x))
+    # applying the operation gives the usual form of sums and products
+    y = op(mapped...)
+    return y isa SymbolicT ? y : SymbolicUtils.Const{SymbolicUtils.SymReal}(y)
+end
+
+function _exact_constant(v)
+    v isa Integer && return BigInt(v)
+    if v isa Union{Rational, AbstractFloat}
+        isfinite(v) || throw(ArgumentError(lazy"the constant $v is not finite"))
+        return _rational(v)
+    end
+    v isa Number && !(v isa AbstractIrrational) &&
+        throw(ArgumentError(lazy"the constant `$v` of type $(typeof(v)) is not supported"))
+    return v
+end
+
+_narrow_constant(v) = v isa Union{BigInt, Rational{BigInt}} ? _narrow(v) : v
+
+# Exponents stay small: an integer is an `Int`, and a fraction a `Rational{Int}` if it fits
+function _exponent(x::SymbolicT)
+    n = _integer_exponent(x)
+    v = n === nothing ? _narrow_constant(_exact_constant(unwrap_const(x))) : n
+    return SymbolicUtils.Const{SymbolicUtils.SymReal}(v)
 end
 
 # If `x` is built from `s` and real constants by `+`, `*`, `/` and integer powers, that is
@@ -546,7 +604,7 @@ function frequency_response(
             `substitute` their values first."
         )
     )
-    exact && !all(isfinite, ωs) &&
+    exact && !all(ω -> isfinite(_number(ω)), ωs) &&
         throw(ArgumentError("`exact = true` needs finite frequencies, got $ωs"))
     cache = IdDict{SymbolicT, _Degrees}()
     degrees = map(g -> _degrees(unwrap(g), unwrap(s), cache), entries)
@@ -574,7 +632,8 @@ function frequency_response(
             num, den = _fraction!(atoms, unwrap(g))
             map(p -> _coefficients(p, x), (num, _expand(den)))
         end
-        for (k, ω) in enumerate(ωs)
+        for (k, grid_value) in enumerate(ωs)
+            ω = _number(grid_value)
             # an irrational frequency, such as `π`, has no exact rational value
             q = _rational(ω isa AbstractIrrational ? Float64(ω) : ω)
             for (i, fraction) in zip(exactly, coefficients)
@@ -602,7 +661,7 @@ function frequency_response(
             for (k, ω) in enumerate(ωs)
                 # `ComplexF64(0, ω)` would round a rational `ω` with the ambient precision of
                 # `BigFloat`
-                evaluate!(view(columns, generated, k), ComplexF64(0, _frequency(ω)))
+                evaluate!(view(columns, generated, k), ComplexF64(0, _frequency(_number(ω))))
             end
             return
         end
@@ -626,6 +685,18 @@ function frequency_response(
         end
     end
     return response
+end
+
+# `substitute` leaves a grid of numbers as a `Vector{Num}`
+_number(ω::Real) = ω
+function _number(ω::Num)
+    x = unwrap(ω)
+    # the form of `Num(π)`
+    iscall(x) && operation(x) === identity && (x = only(arguments(x)))
+    v = unwrap_const(x)
+    v isa Real && !(v isa SymbolicT) ||
+        throw(ArgumentError(lazy"the frequency `$ω` is not a number"))
+    return v
 end
 
 # Whether `x` contains a constant which makes arithmetic with a `ComplexF64` use `BigFloat`
