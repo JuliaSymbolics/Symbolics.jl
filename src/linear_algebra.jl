@@ -9,6 +9,9 @@ function nterms(t::SymbolicT, cache::Base.IdDict{SymbolicT, Int} = Base.IdDict{S
 end
 nterms(t::Num) = nterms(unwrap(t))
 nterms(t::Num, cache) = nterms(unwrap(t), cache)
+function nterms(t::Complex{Num}, cache::Base.IdDict{SymbolicT, Int} = Base.IdDict{SymbolicT, Int}())
+    return nterms(unwrap(real(t)), cache) + nterms(unwrap(imag(t)), cache)
+end
 
 """
     sym_lu(A; check = true)
@@ -259,6 +262,696 @@ function _invl(A::AbstractMatrix{<:RCNum}; laplace = true)
         end
         return inv(lu(A; check = false))
     end
+end
+
+const SymbolicMatrixEltype = Union{RCNum, SymbolicT}
+
+@inline function sum_symbolic_terms(terms::SArgsT)::SymbolicT
+    isempty(terms) && return COMMON_ZERO
+    return SymbolicUtils.add_worker(VartypeT, terms)
+end
+
+@inline function push_complex_product!(
+        re_terms::SArgsT, im_terms::SArgsT,
+        ar::SymbolicT, ai::SymbolicT, br::SymbolicT, bi::SymbolicT,
+    )
+    ar_z = _iszero(ar)
+    ai_z = _iszero(ai)
+    br_z = _iszero(br)
+    bi_z = _iszero(bi)
+    (ar_z || br_z) || push!(re_terms, ar * br)
+    (ai_z || bi_z) || push!(re_terms, -(ai * bi))
+    (ar_z || bi_z) || push!(im_terms, ar * bi)
+    (ai_z || br_z) || push!(im_terms, ai * br)
+    return nothing
+end
+
+function to_symbolic_matrix(A::AbstractMatrix{<:Union{Num, SymbolicT}})
+    rows, cols = axes(A)
+    M = Matrix{SymbolicT}(undef, length(rows), length(cols))
+    @inbounds for (j, cj) in enumerate(cols), (i, ri) in enumerate(rows)
+        M[i, j] = unwrap(A[ri, cj])
+    end
+    return M
+end
+
+function to_complex_num_matrix(A::AbstractMatrix{Complex{Num}})
+    rows, cols = axes(A)
+    M = Matrix{Complex{Num}}(undef, length(rows), length(cols))
+    @inbounds for (j, cj) in enumerate(cols), (i, ri) in enumerate(rows)
+        M[i, j] = A[ri, cj]
+    end
+    return M
+end
+
+function to_complex_symbolic_matrices(A::AbstractMatrix{Complex{Num}})
+    rows, cols = axes(A)
+    m, n = length(rows), length(cols)
+    mat_r = Matrix{SymbolicT}(undef, m, n)
+    mat_i = Matrix{SymbolicT}(undef, m, n)
+    @inbounds for (j, cj) in enumerate(cols), (i, ri) in enumerate(rows)
+        v = A[ri, cj]
+        mat_r[i, j] = unwrap(real(v))
+        mat_i[i, j] = unwrap(imag(v))
+    end
+    return mat_r, mat_i
+end
+
+@inline to_symbolic_scalar(x::SymbolicT)::SymbolicT = x
+@inline to_symbolic_scalar(x::Num)::SymbolicT = unwrap(x)
+@inline to_symbolic_scalar(x::Real)::SymbolicT = SConst(x)
+
+function charpoly_symbolic(mat::Matrix{SymbolicT})::Vector{SymbolicT}
+    n = LinearAlgebra.checksquare(mat)
+    n == 0 && return SymbolicT[COMMON_ONE]
+    n == 1 && return SymbolicT[_iszero(mat[1, 1]) ? COMMON_ZERO : -mat[1, 1], COMMON_ONE]
+
+    # Maintain coefficients in descending degree order [c_m, c_{m-1}, ..., c_0].
+    p = Vector{SymbolicT}(undef, n + 1)
+    new_p = Vector{SymbolicT}(undef, n + 1)
+    tcol = Vector{SymbolicT}(undef, n + 1)
+    v = Vector{SymbolicT}(undef, n - 1)
+    next_v = Vector{SymbolicT}(undef, n - 1)
+    terms = SArgsT()
+
+    p[1] = COMMON_ONE
+    p[2] = _iszero(mat[n, n]) ? COMMON_ZERO : -mat[n, n]
+    tcol[1] = COMMON_ONE
+
+    for k in (n - 1):-1:1
+        m = n - k
+        tcol[2] = _iszero(mat[k, k]) ? COMMON_ZERO : -mat[k, k]
+        @inbounds for i in 1:m
+            v[i] = mat[k + i, k]
+        end
+        for s in 1:m
+            empty!(terms)
+            @inbounds for i in 1:m
+                r_i = mat[k, k + i]
+                vi = v[i]
+                (_iszero(r_i) || _iszero(vi)) && continue
+                push!(terms, r_i * vi)
+            end
+            dot_rv = sum_symbolic_terms(terms)
+            tcol[s + 2] = _iszero(dot_rv) ? COMMON_ZERO : -dot_rv
+            if s < m
+                @inbounds for i in 1:m
+                    empty!(terms)
+                    for j in 1:m
+                        vj = v[j]
+                        _iszero(vj) && continue
+                        m_ij = mat[k + i, k + j]
+                        _iszero(m_ij) && continue
+                        push!(terms, m_ij * vj)
+                    end
+                    next_v[i] = sum_symbolic_terms(terms)
+                end
+                v, next_v = next_v, v
+            end
+        end
+        @inbounds for i in 1:(m + 2)
+            empty!(terms)
+            for j in 1:min(i, m + 1)
+                tij = tcol[i - j + 1]
+                pj = p[j]
+                (_iszero(tij) || _iszero(pj)) && continue
+                push!(terms, tij * pj)
+            end
+            new_p[i] = sum_symbolic_terms(terms)
+        end
+        p, new_p = new_p, p
+    end
+    return reverse!(p)
+end
+
+function charpoly_complex_parts(A::AbstractMatrix{Complex{Num}})::Tuple{Vector{SymbolicT}, Vector{SymbolicT}}
+    n = LinearAlgebra.checksquare(A)
+    n == 0 && return SymbolicT[COMMON_ONE], SymbolicT[COMMON_ZERO]
+    mat_r, mat_i = to_complex_symbolic_matrices(A)
+    if n == 1
+        c0_r = _iszero(mat_r[1, 1]) ? COMMON_ZERO : -mat_r[1, 1]
+        c0_i = _iszero(mat_i[1, 1]) ? COMMON_ZERO : -mat_i[1, 1]
+        return SymbolicT[c0_r, COMMON_ONE], SymbolicT[c0_i, COMMON_ZERO]
+    end
+
+    pr = Vector{SymbolicT}(undef, n + 1)
+    pi = Vector{SymbolicT}(undef, n + 1)
+    new_pr = Vector{SymbolicT}(undef, n + 1)
+    new_pi = Vector{SymbolicT}(undef, n + 1)
+    tcol_r = Vector{SymbolicT}(undef, n + 1)
+    tcol_i = Vector{SymbolicT}(undef, n + 1)
+    vr = Vector{SymbolicT}(undef, n - 1)
+    vi = Vector{SymbolicT}(undef, n - 1)
+    next_vr = Vector{SymbolicT}(undef, n - 1)
+    next_vi = Vector{SymbolicT}(undef, n - 1)
+    re_terms = SArgsT()
+    im_terms = SArgsT()
+
+    pr[1], pi[1] = COMMON_ONE, COMMON_ZERO
+    pr[2] = _iszero(mat_r[n, n]) ? COMMON_ZERO : -mat_r[n, n]
+    pi[2] = _iszero(mat_i[n, n]) ? COMMON_ZERO : -mat_i[n, n]
+    tcol_r[1], tcol_i[1] = COMMON_ONE, COMMON_ZERO
+
+    for k in (n - 1):-1:1
+        m = n - k
+        tcol_r[2] = _iszero(mat_r[k, k]) ? COMMON_ZERO : -mat_r[k, k]
+        tcol_i[2] = _iszero(mat_i[k, k]) ? COMMON_ZERO : -mat_i[k, k]
+        @inbounds for i in 1:m
+            vr[i] = mat_r[k + i, k]
+            vi[i] = mat_i[k + i, k]
+        end
+        for s in 1:m
+            empty!(re_terms)
+            empty!(im_terms)
+            @inbounds for i in 1:m
+                push_complex_product!(
+                    re_terms, im_terms,
+                    mat_r[k, k + i], mat_i[k, k + i],
+                    vr[i], vi[i],
+                )
+            end
+            dot_r = sum_symbolic_terms(re_terms)
+            dot_i = sum_symbolic_terms(im_terms)
+            tcol_r[s + 2] = _iszero(dot_r) ? COMMON_ZERO : -dot_r
+            tcol_i[s + 2] = _iszero(dot_i) ? COMMON_ZERO : -dot_i
+            if s < m
+                @inbounds for i in 1:m
+                    empty!(re_terms)
+                    empty!(im_terms)
+                    for j in 1:m
+                        push_complex_product!(
+                            re_terms, im_terms,
+                            mat_r[k + i, k + j], mat_i[k + i, k + j],
+                            vr[j], vi[j],
+                        )
+                    end
+                    next_vr[i] = sum_symbolic_terms(re_terms)
+                    next_vi[i] = sum_symbolic_terms(im_terms)
+                end
+                vr, next_vr = next_vr, vr
+                vi, next_vi = next_vi, vi
+            end
+        end
+        @inbounds for i in 1:(m + 2)
+            empty!(re_terms)
+            empty!(im_terms)
+            for j in 1:min(i, m + 1)
+                idx = i - j + 1
+                push_complex_product!(
+                    re_terms, im_terms,
+                    tcol_r[idx], tcol_i[idx],
+                    pr[j], pi[j],
+                )
+            end
+            new_pr[i] = sum_symbolic_terms(re_terms)
+            new_pi[i] = sum_symbolic_terms(im_terms)
+        end
+        pr, new_pr = new_pr, pr
+        pi, new_pi = new_pi, pi
+    end
+    return reverse!(pr), reverse!(pi)
+end
+
+function eval_charpoly_symbolic(coeffs::Vector{SymbolicT}, v::SymbolicT)::SymbolicT
+    _iszero(v) && return coeffs[1]
+    terms = SArgsT()
+    @inbounds for k in 0:(length(coeffs) - 1)
+        c = coeffs[k + 1]
+        _iszero(c) && continue
+        if k == 0
+            push!(terms, c)
+        elseif k == 1
+            push!(terms, _isone(c) ? v : c * v)
+        else
+            vk = v^k
+            push!(terms, _isone(c) ? vk : c * vk)
+        end
+    end
+    return sum_symbolic_terms(terms)
+end
+
+function eval_charpoly_complex(
+        coeffs_r::Vector{SymbolicT}, coeffs_i::Vector{SymbolicT},
+        vr::SymbolicT, vi::SymbolicT,
+    )::Complex{Num}
+    if _iszero(vi)
+        return Complex{Num}(
+            Num(eval_charpoly_symbolic(coeffs_r, vr)),
+            Num(eval_charpoly_symbolic(coeffs_i, vr)),
+        )
+    end
+    re_terms = SArgsT()
+    im_terms = SArgsT()
+    tmp_r = SArgsT()
+    tmp_i = SArgsT()
+    pow_r = COMMON_ONE
+    pow_i = COMMON_ZERO
+    n = length(coeffs_r) - 1
+    @inbounds for k in 0:n
+        cr = coeffs_r[k + 1]
+        ci = coeffs_i[k + 1]
+        if !(_iszero(cr) && _iszero(ci))
+            if k == 0
+                _iszero(cr) || push!(re_terms, cr)
+                _iszero(ci) || push!(im_terms, ci)
+            else
+                push_complex_product!(re_terms, im_terms, cr, ci, pow_r, pow_i)
+            end
+        end
+        if k < n
+            if k == 0
+                pow_r, pow_i = vr, vi
+            else
+                empty!(tmp_r)
+                empty!(tmp_i)
+                push_complex_product!(tmp_r, tmp_i, pow_r, pow_i, vr, vi)
+                pow_r = sum_symbolic_terms(tmp_r)
+                pow_i = sum_symbolic_terms(tmp_i)
+            end
+        end
+    end
+    return Complex{Num}(Num(sum_symbolic_terms(re_terms)), Num(sum_symbolic_terms(im_terms)))
+end
+
+"""
+    Symbolics.charpoly(A) -> Vector
+    Symbolics.charpoly(A, var)
+
+Compute the characteristic polynomial ``\\det(\\lambda I - A) = \\sum_{k=0}^{n} c_k \\lambda^k``
+of a square symbolic matrix `A` using the ``O(n^4)`` division-free Samuelson-Berkowitz algorithm.
+
+Because the algorithm performs only additions and multiplications, it requires no divisions and
+makes no nonzero-pivot assumptions. The one-argument form returns the coefficient vector
+`[c_0, c_1, ..., c_n]` in ascending degree order, matching `eltype(A)` (`Vector{Num}`,
+`Vector{Complex{Num}}`, or `Vector{BasicSymbolic}`). The two-argument form evaluates the
+characteristic polynomial at `var`.
+
+# Examples
+
+```jldoctest
+julia> @variables a b λ
+3-element Vector{Num}:
+ a
+ b
+ λ
+
+julia> A = [a b; b -a];
+
+julia> Symbolics.charpoly(A)
+3-element Vector{Num}:
+ -(a^2) - (b^2)
+              0
+              1
+
+julia> Symbolics.charpoly(A, λ)
+-(a^2) - (b^2) + λ^2
+```
+
+See also [`Symbolics.rref`](@ref).
+"""
+function charpoly(A::AbstractMatrix{SymbolicT})
+    LinearAlgebra.checksquare(A)
+    return charpoly_symbolic(to_symbolic_matrix(A))
+end
+
+function charpoly(A::AbstractMatrix{Num})
+    LinearAlgebra.checksquare(A)
+    coeffs = charpoly_symbolic(to_symbolic_matrix(A))
+    out = Vector{Num}(undef, length(coeffs))
+    @inbounds for i in eachindex(coeffs)
+        out[i] = Num(coeffs[i])
+    end
+    return out
+end
+
+function charpoly(A::AbstractMatrix{Complex{Num}})
+    re, im_part = charpoly_complex_parts(A)
+    out = Vector{Complex{Num}}(undef, length(re))
+    @inbounds for i in eachindex(re)
+        out[i] = Complex{Num}(Num(re[i]), Num(im_part[i]))
+    end
+    return out
+end
+
+function charpoly(A::AbstractMatrix{<:SymbolicMatrixEltype})
+    if any(x -> x isa Complex{Num}, A)
+        return charpoly(Complex{Num}.(A))
+    end
+    return charpoly(Num.(A))
+end
+
+function charpoly(A::AbstractMatrix{SymbolicT}, var::SymbolicT)
+    LinearAlgebra.checksquare(A)
+    return eval_charpoly_symbolic(charpoly_symbolic(to_symbolic_matrix(A)), var)
+end
+
+function charpoly(A::AbstractMatrix{SymbolicT}, var::Num)
+    LinearAlgebra.checksquare(A)
+    return Num(eval_charpoly_symbolic(charpoly_symbolic(to_symbolic_matrix(A)), unwrap(var)))
+end
+
+function charpoly(A::AbstractMatrix{SymbolicT}, var::Real)
+    LinearAlgebra.checksquare(A)
+    return eval_charpoly_symbolic(charpoly_symbolic(to_symbolic_matrix(A)), to_symbolic_scalar(var))
+end
+
+function charpoly(A::AbstractMatrix{Num}, var::Union{Real, SymbolicT})
+    LinearAlgebra.checksquare(A)
+    return Num(eval_charpoly_symbolic(charpoly_symbolic(to_symbolic_matrix(A)), to_symbolic_scalar(var)))
+end
+
+function charpoly(A::AbstractMatrix{Complex{Num}}, var::Union{Real, SymbolicT})
+    re, im_part = charpoly_complex_parts(A)
+    v = to_symbolic_scalar(var)
+    return Complex{Num}(Num(eval_charpoly_symbolic(re, v)), Num(eval_charpoly_symbolic(im_part, v)))
+end
+
+function charpoly(A::AbstractMatrix{Complex{Num}}, var::Complex)
+    re, im_part = charpoly_complex_parts(A)
+    return eval_charpoly_complex(re, im_part, to_symbolic_scalar(real(var)), to_symbolic_scalar(imag(var)))
+end
+
+function charpoly(A::AbstractMatrix{<:Union{Num, SymbolicT}}, var::Complex)
+    LinearAlgebra.checksquare(A)
+    re = charpoly_symbolic(to_symbolic_matrix(A))
+    im_part = fill(COMMON_ZERO, length(re))
+    return eval_charpoly_complex(re, im_part, to_symbolic_scalar(real(var)), to_symbolic_scalar(imag(var)))
+end
+
+function charpoly(A::AbstractMatrix{<:SymbolicMatrixEltype}, var::Union{Real, Complex, SymbolicT})
+    if any(x -> x isa Complex{Num}, A)
+        return charpoly(Complex{Num}.(A), var)
+    end
+    return charpoly(Num.(A), var)
+end
+
+@inline is_const_entry(v::SymbolicT)::Bool = SymbolicUtils.isconst(v)
+@inline is_const_entry(v::Complex{Num})::Bool =
+    SymbolicUtils.isconst(unwrap(real(v))) && SymbolicUtils.isconst(unwrap(imag(v)))
+
+function normalize_rref_pivot(v::SymbolicT, cache::Base.IdDict{SymbolicT, Int})::SymbolicT
+    _iszero(v) && return COMMON_ZERO
+    iscall(v) || return v
+    s = SymbolicUtils.simplify_fractions(v)
+    _iszero(s) && return COMMON_ZERO
+    if isadd(s) || isdiv(s) || ismul(s) || ispow(s)
+        e = SymbolicUtils.expand(s)
+        _iszero(e) && return COMMON_ZERO
+        s2 = SymbolicUtils.simplify_fractions(e)
+        _iszero(s2) && return COMMON_ZERO
+        return nterms(s2, cache) < nterms(s, cache) ? s2 : s
+    end
+    return s
+end
+
+@inline normalize_rref_entry(v::SymbolicT, cache::Base.IdDict{SymbolicT, Int})::SymbolicT =
+    normalize_rref_pivot(v, cache)
+
+function normalize_rref_entry(v::Complex{Num}, cache::Base.IdDict{SymbolicT, Int})::Complex{Num}
+    re = normalize_rref_pivot(unwrap(real(v)), cache)
+    im_part = normalize_rref_pivot(unwrap(imag(v)), cache)
+    return Complex{Num}(Num(re), Num(im_part))
+end
+
+function swap_matrix_rows!(M::Matrix{T}, r1::Int, r2::Int) where {T}
+    r1 == r2 && return M
+    @inbounds for j in axes(M, 2)
+        M[r1, j], M[r2, j] = M[r2, j], M[r1, j]
+    end
+    return M
+end
+
+function find_rref_pivot_row!(
+        M::Matrix{T}, start_row::Int, col::Int, zero_val::T, nterms_cache::Base.IdDict{SymbolicT, Int},
+    )::Int where {T <: Union{SymbolicT, Complex{Num}}}
+    nrows = size(M, 1)
+    best_row = 0
+    best_score = typemax(Int)
+    @inbounds for r in start_row:nrows
+        v = M[r, col]
+        if _iszero(v)
+            M[r, col] = zero_val
+            continue
+        end
+        v = normalize_rref_entry(v, nterms_cache)
+        M[r, col] = v
+        _iszero(v) && continue
+        if _isone(v)
+            return r
+        end
+        sc = is_const_entry(v) ? 1 : 1 + nterms(v, nterms_cache)
+        if sc < best_score
+            best_score = sc
+            best_row = r
+        end
+    end
+    return best_row
+end
+
+function rref_work!(
+        M::Matrix{T}, zero_val::T, one_val::T, do_simplify::Bool,
+    )::Tuple{Matrix{T}, Vector{Int}, Vector{T}} where {T <: Union{SymbolicT, Complex{Num}}}
+    nrows, ncols = size(M)
+    nterms_cache = Base.IdDict{SymbolicT, Int}()
+    pivot_cols = Int[]
+    assumed = Vector{T}()
+    row = 1
+    for col in 1:ncols
+        row > nrows && break
+        piv_row = find_rref_pivot_row!(M, row, col, zero_val, nterms_cache)
+        piv_row == 0 && continue
+        swap_matrix_rows!(M, row, piv_row)
+        piv = M[row, col]
+        if !is_const_entry(piv) && !any(Base.Fix1(isequal, piv), assumed)
+            push!(assumed, piv)
+        end
+        if !_isone(piv)
+            M[row, col] = one_val
+            @inbounds for j in (col + 1):ncols
+                v = M[row, j]
+                if _iszero(v)
+                    M[row, j] = zero_val
+                    continue
+                end
+                q = v / piv
+                M[row, j] = do_simplify ? normalize_rref_entry(q, nterms_cache) : q
+            end
+        else
+            M[row, col] = one_val
+        end
+        @inbounds for r in 1:nrows
+            r == row && continue
+            if _iszero(M[r, col])
+                M[r, col] = zero_val
+                continue
+            end
+            factor = M[r, col]
+            M[r, col] = zero_val
+            for j in (col + 1):ncols
+                mrj = M[row, j]
+                _iszero(mrj) && continue
+                val = M[r, j] - factor * mrj
+                M[r, j] = if _iszero(val)
+                    zero_val
+                elseif do_simplify
+                    normalize_rref_entry(val, nterms_cache)
+                else
+                    val
+                end
+            end
+        end
+        push!(pivot_cols, col)
+        row += 1
+    end
+    @inbounds for idx in eachindex(M)
+        v = M[idx]
+        if _iszero(v)
+            M[idx] = zero_val
+        elseif do_simplify && !_isone(v)
+            M[idx] = normalize_rref_entry(v, nterms_cache)
+        end
+    end
+    return M, pivot_cols, assumed
+end
+
+"""
+    Symbolics.rref(A; simplify = false) -> (R, pivot_cols, assumed_nonzero)
+
+Compute the reduced row echelon form `R` of a rectangular symbolic matrix `A` via
+Gauss-Jordan elimination with expression-size pivoting (`nterms`).
+
+Returns a 3-tuple `(R, pivot_cols, assumed_nonzero)`:
+- `R`: the reduced row echelon matrix with the same element type as `A` (`Matrix{Num}`,
+  `Matrix{Complex{Num}}`, or `Matrix{BasicSymbolic}`).
+- `pivot_cols::Vector{Int}`: the 1-based column indices of the pivots.
+- `assumed_nonzero`: deduplicated vector of non-constant symbolic pivots assumed nonzero
+  during elimination.
+
+Because symbolic pivots are treated as generically nonzero, the computed RREF and rank
+hold for parameter values where every expression in `assumed_nonzero` is nonzero; at
+special parameter values where an entry in `assumed_nonzero` vanishes, the matrix rank
+may drop. Constant numeric pivots are preferred over symbolic pivots and are omitted from
+`assumed_nonzero`.
+
+Pass `simplify = true` to apply fraction simplification (`SymbolicUtils.simplify_fractions`)
+to entries of `R`.
+
+`LinearAlgebra.rank(A)` and `LinearAlgebra.nullspace(A)` use `rref` on symbolic matrices
+under the same generic-rank semantics.
+
+# Examples
+
+```jldoctest
+julia> @variables a b
+2-element Vector{Num}:
+ a
+ b
+
+julia> A = [a b; 2a 2b];
+
+julia> R, pivots, assumed = Symbolics.rref(A);
+
+julia> pivots
+1-element Vector{Int64}:
+ 1
+
+julia> assumed
+1-element Vector{Num}:
+ a
+
+julia> R
+2×2 Matrix{Num}:
+ 1  b / a
+ 0      0
+```
+
+See also [`Symbolics.charpoly`](@ref).
+"""
+function rref(A::AbstractMatrix{SymbolicT}; simplify::Bool = false)
+    return rref_work!(to_symbolic_matrix(A), COMMON_ZERO, COMMON_ONE, simplify)
+end
+
+function rref(A::AbstractMatrix{Num}; simplify::Bool = false)
+    M, pivot_cols, assumed_sym = rref_work!(to_symbolic_matrix(A), COMMON_ZERO, COMMON_ONE, simplify)
+    R = Matrix{Num}(undef, size(M))
+    @inbounds for i in eachindex(M)
+        R[i] = Num(M[i])
+    end
+    assumed = Vector{Num}(undef, length(assumed_sym))
+    @inbounds for i in eachindex(assumed_sym)
+        assumed[i] = Num(assumed_sym[i])
+    end
+    return R, pivot_cols, assumed
+end
+
+function rref(A::AbstractMatrix{Complex{Num}}; simplify::Bool = false)
+    zero_val = Complex{Num}(Num(COMMON_ZERO), Num(COMMON_ZERO))
+    one_val = Complex{Num}(Num(COMMON_ONE), Num(COMMON_ZERO))
+    return rref_work!(to_complex_num_matrix(A), zero_val, one_val, simplify)
+end
+
+function rref(A::AbstractMatrix{<:SymbolicMatrixEltype}; simplify::Bool = false)
+    if any(x -> x isa Complex{Num}, A)
+        return rref(Complex{Num}.(A); simplify = simplify)
+    end
+    return rref(Num.(A); simplify = simplify)
+end
+
+function nullspace_from_rref(
+        R::Matrix{T}, pivot_cols::Vector{Int}, ncols::Int, zero_val::T, one_val::T,
+    )::Matrix{T} where {T}
+    npiv = length(pivot_cols)
+    N = fill(zero_val, ncols, ncols - npiv)
+    piv_idx = 1
+    k = 0
+    @inbounds for col in 1:ncols
+        if piv_idx <= npiv && pivot_cols[piv_idx] == col
+            piv_idx += 1
+            continue
+        end
+        k += 1
+        N[col, k] = one_val
+        for row in 1:npiv
+            v = R[row, col]
+            _iszero(v) || (N[pivot_cols[row], k] = -v)
+        end
+    end
+    return N
+end
+
+function symbolic_rank(A::AbstractMatrix{<:Union{Num, SymbolicT}})::Int
+    return length(rref_work!(to_symbolic_matrix(A), COMMON_ZERO, COMMON_ONE, false)[2])
+end
+
+function symbolic_rank(A::AbstractMatrix{Complex{Num}})::Int
+    zero_val = Complex{Num}(Num(COMMON_ZERO), Num(COMMON_ZERO))
+    one_val = Complex{Num}(Num(COMMON_ONE), Num(COMMON_ZERO))
+    return length(rref_work!(to_complex_num_matrix(A), zero_val, one_val, false)[2])
+end
+
+function symbolic_rank(A::AbstractMatrix{<:SymbolicMatrixEltype})::Int
+    return length(rref(A)[2])
+end
+
+@inline function check_exact_tolerance(fname::Symbol, atol::Real, rtol::Real)
+    if !iszero(atol) || !iszero(rtol)
+        throw(
+            ArgumentError(
+                lazy"`$fname` on symbolic matrices is exact and does not support nonzero `atol` or `rtol` tolerances (got `atol = $atol`, `rtol = $rtol`)."
+            )
+        )
+    end
+    return nothing
+end
+
+function LinearAlgebra.rank(A::AbstractMatrix{<:SymbolicMatrixEltype}; atol::Real = 0, rtol::Real = 0)
+    check_exact_tolerance(:rank, atol, rtol)
+    return symbolic_rank(A)
+end
+
+function LinearAlgebra.rank(A::SparseMatrixCSC{<:SymbolicMatrixEltype}; atol::Real = 0, rtol::Real = 0, tol::Real = 0)
+    check_exact_tolerance(:rank, atol, rtol)
+    if !iszero(tol)
+        throw(
+            ArgumentError(
+                lazy"`rank` on symbolic sparse matrices is exact and does not support nonzero `tol` tolerance (got `tol = $tol`)."
+            )
+        )
+    end
+    return symbolic_rank(A)
+end
+
+function LinearAlgebra.nullspace(A::AbstractMatrix{SymbolicT}; atol::Real = 0, rtol::Real = 0)
+    check_exact_tolerance(:nullspace, atol, rtol)
+    R, pivot_cols, _ = rref_work!(to_symbolic_matrix(A), COMMON_ZERO, COMMON_ONE, true)
+    return nullspace_from_rref(R, pivot_cols, size(A, 2), COMMON_ZERO, COMMON_ONE)
+end
+
+function LinearAlgebra.nullspace(A::AbstractMatrix{Num}; atol::Real = 0, rtol::Real = 0)
+    check_exact_tolerance(:nullspace, atol, rtol)
+    R, pivot_cols, _ = rref_work!(to_symbolic_matrix(A), COMMON_ZERO, COMMON_ONE, true)
+    N_sym = nullspace_from_rref(R, pivot_cols, size(A, 2), COMMON_ZERO, COMMON_ONE)
+    N = Matrix{Num}(undef, size(N_sym))
+    @inbounds for i in eachindex(N_sym)
+        N[i] = Num(N_sym[i])
+    end
+    return N
+end
+
+function LinearAlgebra.nullspace(A::AbstractMatrix{Complex{Num}}; atol::Real = 0, rtol::Real = 0)
+    check_exact_tolerance(:nullspace, atol, rtol)
+    zero_val = Complex{Num}(Num(COMMON_ZERO), Num(COMMON_ZERO))
+    one_val = Complex{Num}(Num(COMMON_ONE), Num(COMMON_ZERO))
+    R, pivot_cols, _ = rref_work!(to_complex_num_matrix(A), zero_val, one_val, true)
+    return nullspace_from_rref(R, pivot_cols, size(A, 2), zero_val, one_val)
+end
+
+function LinearAlgebra.nullspace(A::AbstractMatrix{<:SymbolicMatrixEltype}; atol::Real = 0, rtol::Real = 0)
+    check_exact_tolerance(:nullspace, atol, rtol)
+    if any(x -> x isa Complex{Num}, A)
+        return LinearAlgebra.nullspace(Complex{Num}.(A))
+    end
+    return LinearAlgebra.nullspace(Num.(A))
 end
 
 """

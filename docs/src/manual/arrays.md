@@ -222,6 +222,24 @@ with matrix size.
 For a numeric result, substitute into `A` and `b` first, then solve the numeric
 system as shown in [the FAQ on `A \ b`](@ref faq_symbolic_backslash).
 
+## Symbolic Matrix Linear Algebra
+
+Symbolics.jl provides exact symbolic matrix operations on arrays of symbolic
+expressions:
+
+- [`Symbolics.charpoly`](@ref) computes the characteristic polynomial without
+  divisions or pivot assumptions using the Samuelson-Berkowitz algorithm.
+- [`Symbolics.rref`](@ref) computes the reduced row echelon form with
+  expression-size pivoting and reports the symbolic pivots assumed nonzero.
+- `LinearAlgebra.rank` and `LinearAlgebra.nullspace` extend Julia's standard
+  linear algebra functions to symbolic matrices using `rref` under generic-rank
+  semantics.
+
+```@docs
+Symbolics.charpoly
+Symbolics.rref
+```
+
 ## Array API Reference
 
 ```@docs

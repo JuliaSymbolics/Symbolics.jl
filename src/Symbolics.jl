@@ -237,6 +237,7 @@ include("logexpfunctions-lib.jl")
 
 include("linear_algebra.jl")
 export symbolic_linear_solve, solve_for
+@public charpoly, rref
 
 include("groebner_basis.jl")
 export groebner_basis, is_groebner_basis
