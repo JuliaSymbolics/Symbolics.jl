@@ -445,3 +445,48 @@ sx = fill(x, 3)
     @test isequal(substitute(x ~ y, Dict(x => 1, y => 2)), Equation(1, 2))
     @test copysign(1 // 2, x) isa Num
 end
+
+@testset "sum, dot and products of dense Num arrays" begin
+    @variables x[1:4] a
+    X = collect(x)
+    A = [1.0 2.0 0.0 3.0; 0.0 1.0 1.0 0.5]
+    total = X[1] + X[2] + X[3] + X[4]
+    @test isequal(sum(X), total)
+    @test isequal(sum(@view X[1:3]), X[1] + X[2] + X[3])
+    @test isequal(dot(ones(Int, 4), X), total)
+    @test isequal(dot(X, X), sum(X .^ 2))
+    @test isequal(A * X, [1.0X[1] + 2.0X[2] + 3.0X[4], 1.0X[2] + 1.0X[3] + 0.5X[4]])
+    @test isequal(A * [X X], [A * X A * X])
+    @test isequal(A' * [a, 1], [1.0a, 2.0a + 1.0, 1.0, 3.0a + 0.5])
+    @test isequal(sum([X; -X]), 0)
+    # the type and sign of a zero result
+    @test Symbolics.value(dot(Float64[], Num[])) === 0.0
+    @test Symbolics.value(only([0.0;;] * Num[-1])) === 0.0
+    @test_throws DimensionMismatch dot(X, X[1:3])
+    @test_throws DimensionMismatch ones(2, 3) * X
+    # the result is that of term by term addition: the number type of a coefficient that
+    # cancels part of the way through, and the rounding of repeated floating point terms
+    for terms in (
+            [1.0X[1], -1.0X[1], 2X[1]], [X[1] + 1.0, Num(-1.0), Num(2)],
+            [0.1X[1], 0.2X[1], 0.3X[1], X[2]], [2X[1] * X[2], -2.0X[2] * X[1], 3X[1] * X[2]],
+            [X[1] + 1 // 2, X[2] - 1 // 2, X[3] + 1],
+        )
+        @test repr(sum(terms)) == repr(foldl(+, terms))
+    end
+    # `dot` and matrix products start from zero
+    @variables b
+    w = [a * b, a * b, b]
+    for coeffs in ([1.0, 1.0, 1.0], [1.0, 2.0, 0.5])
+        terms = coeffs .* w
+        @test repr(dot(coeffs, w)) == repr(foldl(+, terms; init = Num(0)))
+        @test repr(only([coeffs';] * w)) == repr(foldl(+, terms; init = Num(0)))
+    end
+    # a destination that is also an input
+    y, z = copy(X), copy(X)
+    B = ones(4, 4)
+    generic = invoke(
+        mul!, Tuple{AbstractVector, AbstractVecOrMat, AbstractVector, Number, Number},
+        z, B, z, true, false
+    )
+    @test isequal(mul!(y, B, y), generic)
+end

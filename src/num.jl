@@ -465,6 +465,112 @@ function Base.convert(::Type{Num}, x::BasicSymbolic{VartypeT})
     return Num(x)
 end
 
+# Adding terms to a symbolic sum one at a time copies the sum each time, which is quadratic
+# in its length, so reductions over dense arrays add all their terms at once. Up to two terms
+# go to the generic methods, which also decide the type and sign of a zero result. The generic
+# `dot` and matrix products start from zero, so their terms do too.
+_add_all(terms) = Num(_order_matters(terms) ? foldl(+, terms) : SymbolicUtils.add_worker(VartypeT, terms))
+
+# Whether adding `terms` one at a time can give another result than adding them at once. It
+# cannot if there are no quotients, which combine differently, and coefficients of like terms
+# are exact, of one type and never cancel: a floating point sum depends on the order, and a
+# coefficient that reaches zero, or an inexact one, loses its number type part of the way
+# through.
+function _order_matters(terms)
+    coeffs = Dict{Any, Number}()
+    for term in terms
+        if SymbolicUtils.isdiv(term)
+            return true
+        elseif SymbolicUtils.isconst(term)
+            constant = unwrap_const(term)
+            constant !== 0 && _order_matters!(coeffs, nothing, constant) && return true
+        elseif SymbolicUtils.isadd(term)
+            term.coeff !== 0 && _order_matters!(coeffs, nothing, term.coeff) && return true
+            for (monomial, coeff) in term.dict
+                SymbolicUtils.isdiv(monomial) && return true
+                _is_inexact_one(coeff) && return true
+                _order_matters!(coeffs, _like_term_key(monomial), coeff) && return true
+            end
+        else
+            coeff = SymbolicUtils.ismul(term) ? term.coeff : 1
+            _is_inexact_one(coeff) && return true
+            _order_matters!(coeffs, _like_term_key(term), coeff) && return true
+        end
+    end
+    return false
+end
+
+function _order_matters!(coeffs, key, coeff)
+    previous = get(coeffs, key, nothing)
+    total = coeffs[key] = previous === nothing ? coeff : previous + coeff
+    iszero(total) && return true
+    previous === nothing && return false
+    return !(coeff isa Union{Int, Rational{Int}} && typeof(previous) === typeof(coeff))
+end
+
+_is_inexact_one(coeff) = !(coeff isa Int) && isone(coeff)
+
+# Equal for two terms that differ only in their numeric coefficient.
+function _like_term_key(term)
+    SymbolicUtils.ismul(term) || return term
+    factors = term.dict
+    length(factors) == 1 && isone(first(values(factors))) && return first(keys(factors))
+    return factors
+end
+
+function Base.sum(xs::StridedArray{Num}; dims = :, kw...)
+    dims isa Colon && isempty(kw) && length(xs) > 2 || return sum(identity, xs; dims, kw...)
+    return _add_all(SymbolicT[unwrap(x) for x in xs])
+end
+
+function _dot(x, y)
+    length(x) == length(y) > 2 || return invoke(LinearAlgebra.dot, Tuple{AbstractArray, AbstractArray}, x, y)
+    terms = SymbolicT[COMMON_ZERO]
+    for (a, b) in zip(x, y)
+        push!(terms, unwrap(a * b))
+    end
+    return _add_all(terms)
+end
+LinearAlgebra.dot(x::StridedVector{Num}, y::StridedVector{Num}) = _dot(x, y)
+LinearAlgebra.dot(x::StridedVector{Num}, y::StridedVector{<:Real}) = _dot(x, y)
+LinearAlgebra.dot(x::StridedVector{<:Real}, y::StridedVector{Num}) = _dot(x, y)
+
+const _MaybeAdjStridedMatrix = Union{
+    StridedMatrix{<:Real}, LinearAlgebra.Adjoint{<:Real, <:StridedMatrix},
+    LinearAlgebra.Transpose{<:Real, <:StridedMatrix},
+}
+_root(x) = parent(x) === x ? x : _root(parent(x))
+# Wrong sizes and a destination that shares storage with an input are left to the generic
+# methods.
+function _can_add_all(C, A, B)
+    return size(A, 2) > 2 && size(A, 2) == size(B, 1) && size(C, 1) == size(A, 1) &&
+        size(C, 2) == size(B, 2) && _root(C) !== _root(A) && _root(C) !== _root(B)
+end
+function _mul_num!(C, A, B)
+    terms = fill(COMMON_ZERO, size(A, 2) + 1)
+    for k in axes(B, 2), i in axes(A, 1)
+        for j in axes(A, 2)
+            terms[j + 1] = unwrap(A[i, j] * B[j, k])
+        end
+        C[i, k] = _add_all(terms)
+    end
+    return C
+end
+function LinearAlgebra.mul!(
+        y::StridedVector{Num}, A::_MaybeAdjStridedMatrix, x::StridedVector{<:Real},
+        α::Number, β::Number
+    )
+    isone(α) && iszero(β) && _can_add_all(y, A, x) && return _mul_num!(y, A, x)
+    return invoke(LinearAlgebra.mul!, Tuple{AbstractVector, AbstractVecOrMat, AbstractVector, Number, Number}, y, A, x, α, β)
+end
+function LinearAlgebra.mul!(
+        C::StridedMatrix{Num}, A::_MaybeAdjStridedMatrix, B::_MaybeAdjStridedMatrix,
+        α::Number, β::Number
+    )
+    isone(α) && iszero(β) && _can_add_all(C, A, B) && return _mul_num!(C, A, B)
+    return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix, AbstractVecOrMat, AbstractVecOrMat, Number, Number}, C, A, B, α, β)
+end
+
 function LinearAlgebra.lu(
         x::Union{Adjoint{<:RCNum}, Transpose{<:RCNum}, Array{<:RCNum}}; check = true, kw...
     )
