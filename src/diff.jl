@@ -556,7 +556,52 @@ passed differential and not any other Differentials it encounters.
 - `throw_no_derivative=false`: Whether to throw if a function with unknown
     derivative is encountered.
 """
+function indexed_array_diff(D::Differential, arg::BasicSymbolic{VartypeT}, arr::BasicSymbolic{VartypeT}, simplify::Bool, throw_no_derivative::Bool)::Union{Nothing, SymbolicT}
+    if iscall(arr) && (
+            operation(arr) === ifelse || operation(arr) === ifelse_eager ||
+                operation(arr) === ifelse_branching
+        )
+        cond, iftrue, iffalse = arguments(arr)
+        idxs = map(unwrap_const, @view arguments(arg)[2:end])
+        return executediff(
+            D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
+            simplify, throw_no_derivative
+        )
+    elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
+        slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
+        slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
+        der = map(slice) do a
+            executediff(D, a; simplify, throw_no_derivative)
+        end
+        all(_iszero_derivative, der) && return differential_zero(arg)
+        return SConst(der)[idxs...]
+    end
+    return nothing
+end
+
+function _lower_adjoint_product(arg::SymbolicT)
+    return @match arg begin
+        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 end => begin
+            if isempty(shape)
+                @match args[1] begin
+                    BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
+                        return LinearAlgebra.dot(
+                            collect(args2[1])::Vector{SymbolicT},
+                            collect(args[2])::Vector{SymbolicT}
+                        )
+                    end
+                    _ => nothing
+                end
+            end
+            return nothing
+        end
+        _ => nothing
+    end
+end
+
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
+    # simplify the final result once; the recursion below runs with `simplify = false`
+    simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
     order = floor(Int, D.order)
     if order > 1
@@ -566,18 +611,9 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         return arg
     end
     isequal(arg, D.x) && return COMMON_ONE
+    lowered = _lower_adjoint_product(arg)
+    lowered === nothing || (arg = lowered)
     @match arg begin
-        BSImpl.Term(; f, args, shape) && if f === (*) && length(args) == 2 && isempty(shape) end => begin
-            @match args[1] begin
-                BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
-                    arg = LinearAlgebra.dot(
-                        collect(args2[1])::Vector{SymbolicT},
-                        collect(args[2])::Vector{SymbolicT}
-                    )
-                end
-                _ => nothing
-            end
-        end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.dot end => begin
             arg = LinearAlgebra.dot(
                 collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}
@@ -677,27 +713,8 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === getindex
                 arr = arguments(arg)[1]
-                if iscall(arr) && (
-                        operation(arr) === ifelse || operation(arr) === ifelse_eager ||
-                            operation(arr) === ifelse_branching
-                    )
-                    # Index each branch before differentiating, so the scalar chain rule
-                    # never attempts to differentiate an entire array-valued branch.
-                    cond, iftrue, iffalse = arguments(arr)
-                    idxs = map(unwrap_const, @view arguments(arg)[2:end])
-                    return executediff(
-                        D, operation(arr)(cond, iftrue[idxs...], iffalse[idxs...]);
-                        simplify, throw_no_derivative
-                    )
-                elseif iscall(arr) && operation(arr) === SymbolicUtils.array_literal
-                    slice, idxs = indexed_literal_slice(arr, @view arguments(arg)[2:end])
-                    slice isa AbstractArray || return executediff(D, slice; simplify, throw_no_derivative)
-                    der = map(slice) do a
-                        executediff(D, a; simplify, throw_no_derivative)
-                    end
-                    all(_iszero_derivative, der) && return differential_zero(arg)
-                    return SConst(der)[idxs...]
-                end
+                indexed_der = indexed_array_diff(D, arg, arr, simplify, throw_no_derivative)
+                indexed_der === nothing || return indexed_der
                 inner_args = arguments(arguments(arg)[1])
                 idx = SymbolicUtils.StableIndex(@views arguments(arg)[2:end])
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
@@ -767,6 +784,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
             else
                 inner_args = arguments(arg)
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                has_all_partials = true
 
                 for (i, iarg) in enumerate(inner_args)
                     occursin_info(D.x, iarg) || continue #skip if inner arg doesn't need this var
@@ -775,13 +793,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     t = derivative_idx(arg, i)::Union{Nothing, SymbolicT}
                     if t === nothing
                         throw_no_derivative && throw(DerivativeNotDefinedError(arg, i))
-                        t = D(arg)
+                        has_all_partials = false
+                        continue # `occursin_info` still has to reject later array arguments
                     end
                     if !_isone(t2)
                         t = t * t2
                     end
                     push!(summed_args, t)
                 end
+                # `D(arg)` is the whole derivative, so it cannot stand in for one partial
+                has_all_partials || return D(arg)
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             end
         end
@@ -1068,24 +1089,29 @@ function _augment_with_call_args!(vs)
     return union!(vs, extra, nested)
 end
 
-function jacobian(ops, vars; simplify = false, kwargs...)
+# shared input normalization for `jacobian`-family entry points: scalarize and
+# unwrap to `Vector{SymbolicT}` (suboptimal for `Arr`, but prevents wrong
+# results — an `Arr` from a symbolic function would fail on unknown size)
+function _normalize_jacobian_args(ops, vars)
     ops = vec(scalarize(ops))
     ops isa Vector || (ops = collect(ops))
     if ops isa Vector{Num}
         ops = unwrap.(ops)::Vector{SymbolicT}
-    elseif ops isa Vector{SymbolicT}
-    else
+    elseif !(ops isa Vector{SymbolicT})
         ops = ops::Vector{eltype(ops)}
     end
-    # Suboptimal, but prevents wrong results on Arr for now. Arr resulting from a symbolic function will fail on this due to unknown size.
     vars = vec(scalarize(vars))
     vars isa Vector || (vars = collect(vars))
     if vars isa Vector{Num}
         vars = unwrap.(vars)::Vector{SymbolicT}
-    elseif vars isa Vector{SymbolicT}
-    else
+    elseif !(vars isa Vector{SymbolicT})
         error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
     end
+    return ops, vars
+end
+
+function jacobian(ops, vars; simplify = false, kwargs...)
+    ops, vars = _normalize_jacobian_args(ops, vars)
     _res = jacobian(ops, vars; simplify = simplify, scalarize = Val(false), kwargs...)
     res = similar(_res, Num)
     map!(Num, res, _res)
@@ -1309,7 +1335,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
     vars = map(value, vars)
-    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = simplify, kwargs...)))
+    first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = false, kwargs...)))
     n = length(vars)
     H = Array{Num, 2}(undef, (n, n))
     fill!(H, 0)
@@ -2092,7 +2118,7 @@ its `E = true` variant and expanding the `Differential`s this produces. Vector
 results (`Grad`, `Curl`) are wrapped as an `array_literal` so expansion stays a
 single `SymbolicT`.
 """
-function executediff(op::LazyVectorOperator, arg::SymbolicT; simplify = false, throw_no_derivative = false)
+function executediff(op::LazyVectorOperator, arg::SymbolicT; simplify = false, throw_no_derivative = false)::SymbolicT
     res = _expanded_der_op(op)(arg)
     res isa AbstractVector || return expand_derivatives(res, simplify; throw_no_derivative)
     for i in eachindex(res)

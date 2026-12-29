@@ -225,5 +225,5 @@ Constraint satisfaction integrates naturally with other symbolic computation fea
 - [SymbolicSMT.jl Repository](https://github.com/JuliaSymbolics/SymbolicSMT.jl)
 - [Z3 Theorem Prover](https://github.com/Z3Prover/z3)
 - [Satisfiability.jl](https://github.com/dpsanders/SatisfiabilityInterface.jl) - Alternative SAT interface for Julia
-- [SMT-LIB Standard](http://smtlib.cs.uiowa.edu/) - Standard format for SMT solvers
+- [SMT-LIB Standard](https://smt-lib.org/language.shtml) - Standard format for SMT solvers
 

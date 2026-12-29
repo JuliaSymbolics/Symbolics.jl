@@ -77,6 +77,12 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Differentiation Test" begin
             include("diff.jl")
         end
+        @safetestset "D* differentiation Test" begin
+            include("derivativegraph.jl")
+        end
+        @safetestset "Benchmark suite" begin
+            include("benchmark_suite.jl")
+        end
         @safetestset "Utils Test" begin
             include("utils.jl")
         end
@@ -174,6 +180,9 @@ if GROUP == "All" || GROUP == "Core"
         end
         @safetestset "Laplace transform test" begin
             include("laplace.jl")
+        end
+        @safetestset "Distributions Test" begin
+            include("distributions.jl")
         end
         @safetestset "Partial Fraction Decomposition Test" begin
             include("partialfractions.jl")
