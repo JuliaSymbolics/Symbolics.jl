@@ -164,11 +164,11 @@ sum_counter(A, x) = sum(A) + x
 
     # negative controls: still rejected
     for expr in (
-        sum_counter(Mp * use_argument(u[1], p), u[2]),
-        sum_counter(Mp * err_partial_arr(u[1], p), u[2]),
-        sum_counter(Mp * ignore_counter(u[2], u[1]), u[2]),
-        Mp * ignore_counter(u[1], p) + Mp * u[1],
-    )
+            sum_counter(Mp * use_argument(u[1], p), u[2]),
+            sum_counter(Mp * err_partial_arr(u[1], p), u[2]),
+            sum_counter(Mp * ignore_counter(u[2], u[1]), u[2]),
+            Mp * ignore_counter(u[1], p) + Mp * u[1],
+        )
         @test_throws ArgumentError Symbolics.jacobian([expr], collect(u))
         @test_throws ArgumentError Symbolics.sparsejacobian([expr], collect(u))
         @test_throws ArgumentError Symbolics.jacobian_sparsity([expr], collect(u))
@@ -210,10 +210,10 @@ end
     @variables p
     ucol = collect(u)
     for ex in (
-        Symbolics.scalarize(Mdep * u),
-        [unwrap(2 * Mp) / unwrap(u[1])],
-        [Mdep * u[1]],
-    )
+            Symbolics.scalarize(Mdep * u),
+            [unwrap(2 * Mp) / unwrap(u[1])],
+            [Mdep * u[1]],
+        )
         @test_throws ArgumentError Symbolics.jacobian(ex, ucol)
         @test_throws ArgumentError Symbolics.sparsejacobian(ex, ucol)
         @test_throws ArgumentError Symbolics.jacobian_sparsity(ex, ucol)
@@ -294,7 +294,7 @@ end
 function check_entry(expr, var, expected)
     J = Symbolics.jacobian([expr], [var])
     @test isequal(J[1, 1], expected)
-    @test isequal(Symbolics.sparsejacobian([expr], [var])[1, 1], expected)
+    return @test isequal(Symbolics.sparsejacobian([expr], [var])[1, 1], expected)
 end
 
 @testset "the integration variable of an integral is bound" begin
@@ -304,8 +304,8 @@ end
     check_entry(I(I(Mp * x)) + x, x, 1)
     @test Symbolics.jacobian_sparsity([I(Mp * x)], [x]) == sparse([1], [1], true, 1, 1)
     # negative controls: the integrand or a limit depends on the variable
-    Iy = Integral(x in Symbolics.DomainSets.ClosedInterval(0, y))
-    for ex in (I(Mp * y), I(Mp * x * y), Iy(Mp * x))
+    Iv = Integral(x in Symbolics.DomainSets.ClosedInterval(0, y))
+    for ex in (I(Mp * y), I(Mp * x * y), Iv(Mp * x))
         @test_throws ArgumentError Symbolics.jacobian([ex], [y])
         @test_throws ArgumentError Symbolics.sparsejacobian([ex], [y])
         @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], [y])
@@ -321,9 +321,9 @@ constant_kernel(z) = 2
 
 @testset "strict mode skips arguments whose derivative is zero" begin
     for ex in (
-        outer_arr(constant_kernel(x))[1], outer_arr(ifelse(x > 0, 1, 2))[1],
-        bar([constant_kernel(x), y])[1],
-    )
+            outer_arr(constant_kernel(x))[1], outer_arr(ifelse(x > 0, 1, 2))[1],
+            bar([constant_kernel(x), y])[1],
+        )
         @test iszero(Num(expand_derivatives(Differential(x)(ex); throw_no_derivative = true)))
         @test iszero(Symbolics.jacobian([ex], [x]; throw_no_derivative = true)[1, 1])
         @test iszero(Symbolics.sparsejacobian([ex], [x]; throw_no_derivative = true)[1, 1])
@@ -453,10 +453,10 @@ end
 @testset "opaque coefficients behind conditionals, elementary functions and integrals" begin
     I01 = Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))
     for ex in (
-        ifelse(x > 0, 2Mp, 3Mp) * y, max(2Mp, 3Mp) * y, min(2Mp, 3Mp) * y,
-        y / ifelse(x > 0, 2Mp, 3Mp), (1 + ifelse(x > 0, 2Mp, 1)) * y,
-        sin(2Mp) * y, I01(Mp * x) * y,
-    )
+            ifelse(x > 0, 2Mp, 3Mp) * y, max(2Mp, 3Mp) * y, min(2Mp, 3Mp) * y,
+            y / ifelse(x > 0, 2Mp, 3Mp), (1 + ifelse(x > 0, 2Mp, 1)) * y,
+            sin(2Mp) * y, I01(Mp * x) * y,
+        )
         @test_throws ArgumentError Symbolics.jacobian([ex], [y])
         @test_throws ArgumentError Symbolics.sparsejacobian([ex], [y])
         @test_throws ArgumentError Symbolics.jacobian_sparsity([ex], [y])
@@ -523,9 +523,9 @@ zero_scalar_partial(z) = [1, 2]
 
 @testset "a registered zero partial of an array call" begin
     for ex in (
-        zero_partial(u)[1], zero_partial(u[1:4])[1], zero_row(u)[1],
-        zero_scalar_partial(no_rule(u[1]))[1],
-    )
+            zero_partial(u)[1], zero_partial(u[1:4])[1], zero_row(u)[1],
+            zero_scalar_partial(no_rule(u[1]))[1],
+        )
         for strict in (false, true)
             J = Symbolics.jacobian([ex], collect(u); throw_no_derivative = strict)
             @test all(iszero, J)
@@ -618,7 +618,8 @@ end
     check_entry(y * p + ifelse(x > 0, [a, b], [b, a])[1], y, p)
     # `jacobian` cannot scalarize a symbolic index, so only the pattern is checked
     @test_throws ArgumentError Symbolics.jacobian_sparsity(
-        [y * ifelse(x > 0, [a, b], [b, a])[unwrap(k)]], [y])
+        [y * ifelse(x > 0, [a, b], [b, a])[unwrap(k)]], [y]
+    )
     @test Symbolics.jacobian_sparsity([y * ifelse(x > 0, [p, 1], [1, p])[unwrap(k)]], [y])[1, 1]
 end
 
@@ -669,7 +670,8 @@ total(z::AbstractVector) = sum(z)
         @test isequal(Symbolics.jacobian([ex], [u[1]])[1, 1], d)
         @test isequal(Symbolics.sparsejacobian([ex], [u[1]])[1, 1], d)
         @test_throws Symbolics.DerivativeNotDefinedError Symbolics.derivative(
-            ex, u[1]; throw_no_derivative = true)
+            ex, u[1]; throw_no_derivative = true
+        )
         # the partial of the first output is zero, so it needs no tangent
         @test iszero(Symbolics.jacobian([constant_first(a)[1]], [u[1]])[1, 1])
     end
@@ -677,4 +679,106 @@ total(z::AbstractVector) = sum(z)
     other = constant_first(total(u[2:3]) + u[1])[2]
     @test iszero(Symbolics.jacobian([constant_first(total(u[2:3]))[2]], [u[1]])[1, 1])
     @test is_derivative(unwrap(Symbolics.derivative(other, u[1])))
+end
+
+@testset "an element of a registered call with a sibling output as a variable" begin
+    for q in (u[1], x)
+        r = constant_first(q)
+        ex = Mp * r[1] + y
+        for vars in ([q, y], [q, y, r[2]], [r[2], y])
+            expected = [isequal(v, y) for v in vars]
+            J = Symbolics.jacobian([ex], vars; throw_no_derivative = true)
+            @test isequal(vec(J), Num.(Int.(expected)))
+            @test findall(!iszero, vec(Symbolics.sparsejacobian([ex], vars))) == findall(expected)
+            # the structural pattern is conservative, so only the dependence is checked
+            @test Symbolics.jacobian_sparsity([ex], vars)[1, findfirst(isequal(y), vars)]
+        end
+        # a row which does depend on a variable is still rejected, never zero
+        for (e, vars) in (
+                (Mp * r[2] + y, [q, y, r[1]]),
+                (Mp * r[1] + y, [y, r[1]]),
+                (Mp * r[2], [r[2]]),
+            )
+            @test_throws ArgumentError Symbolics.jacobian([e], vars)
+            @test_throws ArgumentError Symbolics.sparsejacobian([e], vars)
+            @test_throws ArgumentError Symbolics.jacobian_sparsity([e], vars)
+        end
+    end
+end
+
+# fresh symbols for every size, so that no cache holds an answer for them
+function integral_pattern_bytes(name, n)
+    v = only(@variables $name[1:n])
+    fixed = Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))
+    ops = [fixed(sin(t * w)) for w in collect(v)]
+    vars = collect(v)
+    bytes = @allocated P = Symbolics.jacobian_sparsity(ops, vars)
+    @test P == sparse(1:n, 1:n, true)
+    return bytes
+end
+
+@testset "fixed-bound integrals do not copy the variables per row" begin
+    integral_pattern_bytes(:warmup_int, 4)
+    small = integral_pattern_bytes(:small_int, 256)
+    large = integral_pattern_bytes(:large_int, 1024)
+    # linear growth is 4x, a copy of the variables per row is 16x
+    @test large < 8 * small
+    # a bound variable which is also a differentiation variable stays bound
+    fixed = Integral(t in Symbolics.DomainSets.ClosedInterval(0, 1))
+    @test iszero(Symbolics.jacobian([fixed(Mp * t)], [t])[1, 1])
+    @test_throws ArgumentError Symbolics.jacobian([fixed(Mp * t * x) + fixed(Mp * t * y)], [t, y])
+end
+
+@testset "variables which appear only in integral limits" begin
+    @variables a[1:2] b c
+    moving = Integral(t in Symbolics.DomainSets.ClosedInterval(0, a[1]))
+    scalar_limit = Integral(t in Symbolics.DomainSets.ClosedInterval(0, b))
+    cases = (
+        (moving(t), [a[1], a[2]]), (foo(moving(t))[1], [a[1], a[2]]), (sin(moving(t)) + x, [a[1], a[2]]),
+        (scalar_limit(t), [b, c]), (foo(scalar_limit(t))[1], [b, c]),
+    )
+    for (ex, vars) in cases
+        d = Symbolics.derivative(ex, vars[1])
+        @test !iszero(d)
+        J = Symbolics.jacobian([ex], vars)
+        @test isequal(J[1, 1], d) && iszero(J[1, 2])
+        Jsp = Symbolics.sparsejacobian([ex], vars)
+        @test isequal(Jsp[1, 1], d) && iszero(Jsp[1, 2])
+        @test Symbolics.jacobian_sparsity([ex], vars)[1, :] == [true, false]
+    end
+end
+
+@register_array_symbolic pair(a::AbstractVector, b::AbstractVector) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+pair(a::AbstractVector, b::AbstractVector) = [sum(a), sum(b)]
+
+@testset "the shortcut for calls on literal ranges agrees with the full occurrence walk" begin
+    @variables a[1:6] b[1:6] A[1:3, 1:3] w(t)[1:6] q(a)[1:4]
+    calls = (
+        takeslice(a[2:4]), pair(a[1:2], a[4:5]), pair(a[1:2], b[3:4]), pair(b[1:2], b[3:4]),
+        mix(a[1], a[3:4]), pair(2a[1:2], a[4:5]), takeslice(A[1:2, 2]), takeslice(w[2:4]),
+        pair(a[1:2], w[4:5]), takeslice(q[1:2]),
+    )
+    elements = (collect(a)..., collect(b)..., collect(w)..., q[1], q[3], A[1, 2], A[3, 3], x)
+    shortcut = 0
+    for call in calls, x in elements
+        arr, v = unwrap(call), unwrap(x)
+        Symbolics.is_scalar_indexed(v) || continue
+        sliced = Symbolics._occurs_in_slices(v, arr)
+        sliced === nothing && continue
+        shortcut += 1
+        @test sliced == Symbolics._occurs_in(v, arr)
+    end
+    # the shortcut was exercised, and its positive answers are not dropped
+    @test shortcut > 100
+    @test Symbolics._occurs_in_slices(unwrap(w[3]), unwrap(takeslice(w[2:4])))
+    # a variable inside the parameters of a dependent array is left to the full walk
+    @test Symbolics._occurs_in_slices(unwrap(a[1]), unwrap(takeslice(q[1:2]))) === nothing
+    @test Symbolics.occursin_info(unwrap(a[1]), unwrap(takeslice(q[1:2])[1]))
+    @test Symbolics._occurs_in_slices(unwrap(a[3]), unwrap(takeslice(a[2:4])))
+    @test is_derivative(unwrap(Symbolics.jacobian([takeslice(a[2:4])[2]], [a[3]])[1, 1]))
+    @test iszero(Symbolics.jacobian([takeslice(a[2:4])[2]], [a[5]])[1, 1])
 end

@@ -298,6 +298,34 @@ function _occurs_in(x::SymbolicT, expr::SymbolicT, visited::Union{Nothing, Base.
     return false
 end
 
+# `_occurs_in(x, arr)` for the common call whose arguments are all literal ranges of array
+# variables, such as `f(a[1:n])` or `f(u(t)[1:n])`, without walking them. `nothing` for any
+# other call. This is asked for every output and variable pair of a Jacobian.
+function _occurs_in_slices(x::SymbolicT, arr::SymbolicT)
+    xargs = arguments(x)
+    parent = xargs[1]
+    length(xargs) == 2 && _is_plain_array_variable(parent) || return nothing
+    k = unwrap_const(xargs[2])
+    k isa Int || return nothing
+    found = false
+    for a in arguments(arr)
+        iscall(a) && operation(a) === getindex || return nothing
+        args = arguments(a)
+        length(args) == 2 && _is_plain_array_variable(args[1]) || return nothing
+        range = unwrap_const(args[2])
+        range isa UnitRange{Int} || return nothing
+        found |= k in range && isequal(args[1], parent)
+    end
+    return found
+end
+
+# An array symbol, or a dependent array of scalar symbols such as `u(t)`: no element of
+# another array can occur inside it, unlike `u(p)` for an array `p`.
+_is_plain_array_variable(x::SymbolicT) =
+    issym(x) || (iscall(x) && operation(x) isa SymbolicT && all(_is_scalar_symbol, arguments(x)))
+
+_is_scalar_symbol(x::SymbolicT) = issym(x) && !SymbolicUtils.is_array_shape(shape(x))
+
 _is_array_variable(x::SymbolicT) = issym(x) || (iscall(x) && operation(x) isa SymbolicT)
 
 # `idx` is a literal index like the `Const`-wrapped `2` in `arr[2]` or `1:2` in
@@ -405,9 +433,13 @@ function _occursin_info(x::BasicSymbolic{VartypeT}, expr::BasicSymbolic{VartypeT
             # `f(.., arr, ..)[k]` depends on every element of `arr`
             # a distinct literal element of the same array does not depend on `x`
             _literal_access_elements(expr) === () && isequal(arr, arguments(x)[1]) && return false
-            return iscall(arr) && _occurs_in(x, arr)
+            iscall(arr) || return false
+            sliced = _occurs_in_slices(x, arr)
+            return sliced === nothing ? _occurs_in(x, arr) : sliced
         end
-        return SymbolicUtils.query(isequal(x), expr)
+        # `query` does not look into the limits of an integral
+        return SymbolicUtils.query(isequal(x), expr) ||
+            (recursive_hasoperator(Integral, expr) && _occurs_in(x, expr))
     end
 
     op = operation(expr)
@@ -1259,13 +1291,15 @@ struct _DependencyScope
     arrset::Set{SymbolicT}
     checked::Dict{SymbolicT, Union{Bool, _Rejection}}
     pruned::Dict{SymbolicT, Bool}
+    integrands::Dict{Tuple{SymbolicT, Bool}, _DependencyScope}
 end
 
 function _dependency_scope!(scopes, varset::Set{SymbolicT})
     return get!(scopes, varset) do
         arrset = Set{SymbolicT}(arguments(v)[1] for v in varset if is_scalar_indexed(v))
         _DependencyScope(
-            varset, arrset, Dict{SymbolicT, Union{Bool, _Rejection}}(), Dict{SymbolicT, Bool}()
+            varset, arrset, Dict{SymbolicT, Union{Bool, _Rejection}}(), Dict{SymbolicT, Bool}(),
+            Dict{Tuple{SymbolicT, Bool}, _DependencyScope}()
         )
     end
 end
@@ -1275,14 +1309,21 @@ end
 # integration variable by `executediff`, which then depends on them too.
 function _integral_scope(ex::SymbolicT, scope::_DependencyScope, scopes, limits_depend::Bool)
     bound = operation(ex).domain.variables
-    varset = if limits_depend
-        union(scope.varset, (bound,))
-    else
-        filter(scope.varset) do v
-            !isequal(v, bound) && !(is_scalar_indexed(v) && isequal(arguments(v)[1], bound))
+    # most bound variables are not differentiation variables, and the scope is unchanged
+    unchanged = limits_depend ? bound in scope.varset :
+        !(bound in scope.varset || bound in scope.arrset)
+    unchanged && return scope
+    # building the set of variables is linear in their number, so do it once
+    return get!(scope.integrands, (bound, limits_depend)) do
+        varset = if limits_depend
+            union(scope.varset, (bound,))
+        else
+            filter(scope.varset) do v
+                !isequal(v, bound) && !(is_scalar_indexed(v) && isequal(arguments(v)[1], bound))
+            end
         end
+        _dependency_scope!(scopes, varset)
     end
-    return _dependency_scope!(scopes, varset)
 end
 
 function _integral_limits(ex::SymbolicT)
@@ -1324,7 +1365,7 @@ function _depends_pruned(ex::SymbolicT, scope::_DependencyScope, scopes)
             inner = _integral_scope(ex, scope, scopes, limits_depend)
             return limits_depend || _depends_pruned(args[1], inner, scopes)
         end
-        if op === getindex && args[1] in scope.arrset
+        if op === getindex && args[1] in scope.arrset && !_is_indexed_output(ex)
             elems = _literal_access_elements(ex)
             if elems !== nothing
                 return any(a -> _depends_pruned(a, scope, scopes), _indexee_args(ex)) ||
@@ -1334,7 +1375,7 @@ function _depends_pruned(ex::SymbolicT, scope::_DependencyScope, scopes)
         if _is_indexed_literal(ex)
             return any(a -> a isa SymbolicT && _depends_pruned(a, scope, scopes), _selected_literal(ex))
         end
-        if _is_indexed_call(ex, scope.arrset)
+        if _is_indexed_call(ex, scope.arrset) || _is_indexed_output(ex)
             arr = args[1]
             return any(enumerate(arguments(arr))) do (k, a)
                 !_is_zero_partial_at(arr, k, ex) && _depends_pruned(a, scope, scopes)
@@ -1360,8 +1401,15 @@ function _is_indexed_literal(ex::SymbolicT)
 end
 
 _selected_literal(ex::SymbolicT) =
-    (slice = indexed_literal_slice(arguments(ex)[1], @view arguments(ex)[2:end])[1];
-     slice isa AbstractArray ? slice : (slice,))
+    (
+    slice = indexed_literal_slice(arguments(ex)[1], @view arguments(ex)[2:end])[1];
+    slice isa AbstractArray ? slice : (slice,)
+)
+
+# Whether `ex` is a single element of a registered call, which `executediff` chains through
+# its partials even if another element of the call is a differentiation variable.
+_is_indexed_output(ex::SymbolicT) =
+    !SymbolicUtils.is_array_shape(shape(ex)) && _is_indexed_call(ex, ())
 
 # Whether `ex` is an element of a registered call chained through its partials by
 # `executediff`. Dependent variables, and arrays with an element in `arrset`, are read as
@@ -1438,7 +1486,7 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
             return res isa Bool ? depends | res : res
         end
         # a literal access `arr[k]` or `arr[1:2]` depends on `arr` only through `varset`
-        if op === getindex && args[1] in scope.arrset
+        if op === getindex && args[1] in scope.arrset && !_is_indexed_output(ex)
             elems = _literal_access_elements(ex)
             if elems !== nothing
                 for a in Iterators.flatten((_indexee_args(ex), elems))
@@ -1461,7 +1509,7 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
         end
         # The arguments of an indexed call are read here, so that their partials can be
         # consulted for the selected element alone.
-        indexed_call = _is_indexed_call(ex, scope.arrset)
+        indexed_call = _is_indexed_call(ex, scope.arrset) || _is_indexed_output(ex)
         call = indexed_call ? args[1] : ex
         is_call = indexed_call || !(op in (+, -, *, /, ^, getindex))
         conditional = _is_conditional(op)
@@ -1472,9 +1520,9 @@ function _depends_checking_array_symbols(ex::SymbolicT, scope::_DependencyScope,
             res = _depends_checking_array_symbols(a, scope, scopes, carry)
             if res isa Bool
                 depends |= res
-            # An argument whose registered partial is zero contributes nothing to the
-            # derivative (as in `executediff`), so a rejection inside it is dropped. The
-            # partial is only consulted once a rejection happens.
+                # An argument whose registered partial is zero contributes nothing to the
+                # derivative (as in `executediff`), so a rejection inside it is dropped. The
+                # partial is only consulted once a rejection happens.
             elseif !(is_call && (indexed_call ? _is_zero_partial_at(call, k, ex) : _is_zero_partial(ex, k)))
                 return res
             end
@@ -1521,15 +1569,18 @@ function jacobian(
     _check_no_array_symbol_operands(ops, vars)
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
+    limit_varsets = map(_limit_variables, ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
-        (
-            v in op_varsets[i] ||
-                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
-        ) || continue
-        result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
+        if _has_variable(op_varsets[i], v)
+            result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
+        elseif _has_variable(limit_varsets[i], v)
+            der = executediff(Differential(v), ops[i]; simplify, kwargs...)
+            # a limit which does not move leaves an unfolded integral of zero
+            _vanishes(der) || (result[i, j] = der)
+        end
     end
     return result
 end
@@ -1563,6 +1614,32 @@ function _augment_with_call_args!(vs)
         append!(extra, args)
     end
     return union!(vs, extra, nested)
+end
+
+# `arr[k]` also occurs when the lazy array `arr` is in the variable set.
+_has_variable(vs, v::SymbolicT) = v in vs || (is_scalar_indexed(v) && arguments(v)[1] in vs)
+
+# The variables in the limits of the integrals in `ex`. Limits are part of the operator, not
+# arguments of the term, so `search_variables` does not report them.
+function _limit_variables(ex)
+    vs = Set{SymbolicT}()
+    ex isa SymbolicT && recursive_hasoperator(Integral, ex) && _add_limit_variables!(vs, ex)
+    return vs
+end
+
+function _add_limit_variables!(vs, ex::SymbolicT, visited = Base.IdSet{SymbolicT}())
+    iscall(ex) && !(ex in visited) || return vs
+    push!(visited, ex)
+    if _is_interval_integral(operation(ex))
+        for limit in _integral_limits(ex)
+            union!(vs, _augment_with_call_args!(SymbolicUtils.search_variables(limit)))
+            _add_limit_variables!(vs, limit, visited)
+        end
+    end
+    for a in arguments(ex)
+        a isa SymbolicT && _add_limit_variables!(vs, a, visited)
+    end
+    return vs
 end
 
 # shared input normalization for `jacobian`-family entry points: scalarize and
@@ -1723,6 +1800,8 @@ function _sparsity_pattern(du, u)
             end
             # if `x` is e.g. `arr[1:2]`, also visit `arr[1]` and `arr[2]` (only the latter are in `vars`)
             elems === nothing || foreach(r, elems)
+            # the limits of an integral are not among its arguments
+            _is_interval_integral(operation(x)) && foreach(r, _integral_limits(x))
         end
         j = get(dict, x, -1)
         if j != -1
