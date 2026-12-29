@@ -27,6 +27,32 @@ is_derivative
 The following functions are not exported and thus must be accessed in a namespaced
 way, i.e. `Symbolics.jacobian`.
 
+### [Choosing a Differentiation Function](@id choosing_differentiation)
+
+Symbolics provides three families of high-level differentiation routines:
+
+- **Standard holomorphic differentiation** ([`Symbolics.derivative`](@ref),
+  [`Symbolics.gradient`](@ref), [`Symbolics.jacobian`](@ref),
+  [`Symbolics.sparsejacobian`](@ref), [`Symbolics.hessian`](@ref),
+  [`Symbolics.sparsehessian`](@ref)): expands [`Differential`](@ref) terms with standard
+  chain rules. Differentiates real expressions and holomorphic functions of complex
+  variables. Non-holomorphic operations (`conj`, `real`, `imag`, `abs`, `abs2`, `angle`,
+  `hypot`, `sign`) differentiate with respect to real variables and stay unevaluated (or
+  throw `DerivativeNotDefinedError` when `throw_no_derivative = true`) with respect to
+  complex variables.
+- **DAG-factored holomorphic differentiation** ([`Symbolics.dstar_derivative`](@ref),
+  [`Symbolics.dstar_jacobian`](@ref)): uses the D* derivative-graph algorithm to factor
+  shared paths in large, heavily shared expression DAGs. Uses the same holomorphic
+  derivative rules as `Symbolics.derivative` and `Symbolics.jacobian`.
+- **Wirtinger (CR-calculus) differentiation** ([`Symbolics.wirtinger_derivative`](@ref),
+  [`Symbolics.wirtinger_gradient`](@ref), [`Symbolics.wirtinger_jacobian`](@ref),
+  [`Symbolics.sparse_wirtinger_jacobian`](@ref), [`Symbolics.wirtinger_hessian`](@ref)):
+  explicitly computes paired ``(\partial / \partial z, \partial / \partial \bar{z})``
+  derivatives (and the four-block second-order Hessian) for non-holomorphic complex
+  expressions and mixed real/complex variable vectors. Use this for real-valued
+  Hamiltonians, energies, loss functions, or Nambu/Bogoliubov linearizations over complex
+  variables.
+
 ```@docs
 Symbolics.derivative
 Symbolics.jacobian
@@ -38,6 +64,11 @@ Symbolics.gradient
 Symbolics.hessian
 Symbolics.sparsehessian
 Symbolics.sparsehessian_vals
+Symbolics.wirtinger_derivative
+Symbolics.wirtinger_gradient
+Symbolics.wirtinger_jacobian
+Symbolics.sparse_wirtinger_jacobian
+Symbolics.wirtinger_hessian
 Symbolics.get_differential_vars
 Symbolics.substitute_in_deriv
 Symbolics.substitute_in_deriv_and_depvar

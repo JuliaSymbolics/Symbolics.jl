@@ -55,7 +55,7 @@ function Symbolics.sympy_to_symbolics(sympy_expr, vars)
     elseif sympy_expr == -SymPy.oo
         return -Inf
     end
-    dict = Dict{Symbol, Any}()
+    dict = Dict{Symbol, Any}(:I => im, :conjugate => conj, :re => real, :im => imag)
     for v in vars
         dict[Symbol(v)] = v
     end
