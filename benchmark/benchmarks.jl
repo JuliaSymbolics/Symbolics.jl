@@ -138,8 +138,109 @@ const _Dp = Differential(p)
 const SUITE_AD = SUITE["AD"] = BenchmarkGroup()
 
 for depth in (3, 5, 7, 9, 11)
-    expr = _Dp(_random_expr(Xoshiro(42), _ad_atoms, depth))
-    SUITE_AD["expand_derivatives/depth=$depth"] = @benchmarkable expand_derivatives($expr)
+    expr = _random_expr(Xoshiro(42), _ad_atoms, depth)
+    SUITE_AD["expand_derivatives/depth=$depth"] = @benchmarkable expand_derivatives($(_Dp(expr)))
+    # absent when the suite is run against a base revision predating D*
+    isdefined(Symbolics, :dstar_derivative) &&
+        (SUITE_AD["dstar_derivative/depth=$depth"] = @benchmarkable Symbolics.dstar_derivative($expr, $p))
+end
+
+# ── symbolic AD: dstar_jacobian vs jacobian ───────────────────────────────────
+
+@variables dx dy dz dw shx shy shz
+
+# shared subexpression chain: p=x+y, q=x-y, r=pq, s=p/q, t=r+s, u=rs
+_dj_p = dx + dy; _dj_q = dx - dy; _dj_r = _dj_p * _dj_q; _dj_s = _dj_p / _dj_q
+_dj_t = _dj_r + _dj_s; _dj_u = _dj_r * _dj_s
+
+include("spherical_harmonics.jl")
+
+const SUITE_DJ = SUITE["dstar_jacobian"] = BenchmarkGroup()
+
+# "sparse"/"mixed": roots contain subtrees with no vars — edges into them can
+# never reach a requested var, exercising D*'s dead-edge handling
+const _DJ_WORKLOADS = [
+    ("simple", unwrap.([sin(dx) * dx^2 + dx]), unwrap.([dx])),
+    ("shared", unwrap.([(dx^2 + dy^2)^2, (dx^2 + dy^2)^2 * dy]), unwrap.([dx, dy])),
+    ("pq", unwrap.([_dj_t, _dj_u, _dj_t * _dj_u]), unwrap.([dx, dy])),
+    (
+        "sparse", unwrap.(
+            [
+                dx * (dy^3 + sin(dy) + cos(dy * dz)) + dx * (dz^2 + exp(dz * dw)) + sin(dx) * (dy + dz),
+                dx * log(dy + dz) + dx^2 * (dw + dy),
+            ]
+        ), unwrap.([dx]),
+    ),
+    ("mixed", unwrap.([dx^2 + sin(dz), dy * cos(dz), dx * dy]), unwrap.([dx, dy])),
+    ("sh4", unwrap.(spherical_harmonics(4, shx, shy, shz)), unwrap.([shx, shy, shz])),
+    ("sh5", unwrap.(spherical_harmonics(5, shx, shy, shz)), unwrap.([shx, shy, shz])),
+    ("sh8", unwrap.(spherical_harmonics(8, shx, shy, shz)), unwrap.([shx, shy, shz])),
+]
+
+for (name, roots, vars) in _DJ_WORKLOADS
+    # absent when the suite is run against a base revision predating D*
+    isdefined(Symbolics, :dstar_jacobian) &&
+        (SUITE_DJ["$name/dstar"] = @benchmarkable Symbolics.dstar_jacobian($roots, $vars))
+    SUITE_DJ["$name/jacobian"] = @benchmarkable Symbolics.jacobian($roots, $vars)
+end
+
+if isdefined(Symbolics, :_dstar_active_guard) && isdefined(Symbolics, :_DStarBranch)
+    let op_then = Symbolics._DStarBranch(Symbolics.ifelse_branching, true)
+        for width in (256, 512)
+            active_sum = SymbolicUtils.add_worker(
+                Symbolics.VartypeT,
+                Symbolics.SymbolicT[
+                    Symbolics._dstar_branch(op_then, unwrap(dx > i), unwrap(dy + i * dz)) for i in 1:width
+                ]
+            )
+            SUITE_DJ["active_guard/width=$width/dstar"] = @benchmarkable Symbolics._dstar_active_guard($active_sum)
+        end
+    end
+end
+
+if isdefined(Symbolics, :dstar_jacobian)
+    let
+        n = 384
+        @variables ss_w[1:n]
+        xs = collect(ss_w)
+        ss_p = +(xs...)
+        ss_roots = unwrap.([cos(sin(ss_p) + i) for i in 1:n])
+        ss_vars = unwrap.(xs)
+        SUITE_DJ["shared_sum_384/dstar"] = @benchmarkable Symbolics.dstar_jacobian($ss_roots, $ss_vars)
+    end
+end
+
+if isdefined(Symbolics, :dstar_sparsejacobian)
+    let
+        # 2D Brusselator PDE (8×8 grid, 128 state vars, sparse stencil)
+        @variables br_u[1:8, 1:8] br_v[1:8, 1:8]
+        uc, vc = collect(br_u), collect(br_v)
+        br_vars = unwrap.(vcat(vec(uc), vec(vc)))
+        alpha = 0.02 * 64.0
+        du = Vector{Num}(undef, 64)
+        dv = Vector{Num}(undef, 64)
+        for j in 1:8, i in 1:8
+            k = i + (j - 1) * 8
+            lap_u = uc[mod1(i + 1, 8), j] + uc[mod1(i - 1, 8), j] + uc[i, mod1(j + 1, 8)] + uc[i, mod1(j - 1, 8)] - 4uc[i, j]
+            lap_v = vc[mod1(i + 1, 8), j] + vc[mod1(i - 1, 8), j] + vc[i, mod1(j + 1, 8)] + vc[i, mod1(j - 1, 8)] - 4vc[i, j]
+            u2v = uc[i, j]^2 * vc[i, j]
+            du[k] = 3.4 + u2v - 2.0 * uc[i, j] + alpha * lap_u
+            dv[k] = uc[i, j] - u2v + alpha * lap_v
+        end
+        br_eqs = unwrap.(vcat(du, dv))
+        SUITE_DJ["brusselator_2d_8/dstar_sparse"] = @benchmarkable Symbolics.dstar_sparsejacobian($br_eqs, $br_vars)
+        SUITE_DJ["brusselator_2d_8/sparsejacobian"] = @benchmarkable Symbolics.sparsejacobian($br_eqs, $br_vars)
+
+        # 1D finite-volume PDE with shared nonlinear interface fluxes (64 cells)
+        @variables fv_u[1:64]
+        fv_vars = collect(fv_u)
+        flux(uL, uR) = exp(0.5 * (uL + uR)) * (uR - uL) + 0.25 * (uL^2 + uR^2)
+        F = [flux(fv_vars[i], fv_vars[mod1(i + 1, 64)]) for i in 1:64]
+        fv_eqs = unwrap.([-64.0 * (F[i] - F[mod1(i - 1, 64)]) for i in 1:64])
+        fv_vars_u = unwrap.(fv_vars)
+        SUITE_DJ["fv1d_64/dstar_sparse"] = @benchmarkable Symbolics.dstar_sparsejacobian($fv_eqs, $fv_vars_u)
+        SUITE_DJ["fv1d_64/sparsejacobian"] = @benchmarkable Symbolics.sparsejacobian($fv_eqs, $fv_vars_u)
+    end
 end
 
 # ── linear_expansion ──────────────────────────────────────────────────────────
