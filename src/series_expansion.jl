@@ -243,7 +243,7 @@ function _float_exponents(c, isfloat, delta::TruncatedSeries, order::Rational{In
         return es
     end
     exps = keys(delta.coeffs)
-    float_exps = [e for (e, v) in delta.coeffs if v isa AbstractFloat]
+    float_exps = [e for (e, v) in delta.coeffs if _has_float(v)]
     # the exponents of `delta^k`, and those of its terms with a float factor
     all_k, float_k = Set([0 // 1]), Set{Rational{Int}}()
     found = Set{Rational{Int}}()
@@ -254,22 +254,50 @@ function _float_exponents(c, isfloat, delta::TruncatedSeries, order::Rational{In
     return found
 end
 
-# `_compose` for real numbers `c(k)`, in exact arithmetic, so `delta^k` cannot overflow before it
-# is scaled by `c(k) = 1/k!`, as in `exp(100.0x)`. Only the exponents in `_float_exponents` are
-# converted to `Float64`. `isfloat(k)` defaults to `c(k) isa AbstractFloat`.
-function _compose_exact(c, delta::TruncatedSeries, order::Rational{Int}; isfloat = nothing)
-    cs = values(delta.coeffs)
-    floats = any(v -> v isa AbstractFloat, cs) ||
+# `f` applied to the numbers of the sums, products and quotients in `u`, as the `100.0` of
+# `100.0a`; numbers inside other calls, such as an exponent, are kept
+function _map_numbers(f, u)
+    u isa Number && return f(u)
+    u isa SymbolicT || return u
+    SymbolicUtils.isconst(u) && return _map_numbers(f, unwrap_const(u))
+    op = iscall(u) ? operation(u) : nothing
+    op in (+, *, /) || return u
+    args = map(a -> wrap(_map_numbers(f, a)), arguments(u))
+    return unwrap(op === (+) ? sum(args) : op === (*) ? prod(args) : args[1] / args[2])
+end
+_exact_number(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : v
+_float_number(v) = v isa _Exact ? Float64(v) : v
+
+# `scale * Σ_k c(k) * delta^k`, in exact arithmetic, so `delta^k` cannot overflow before it is
+# scaled by `c(k) = 1/k!`, as in `exp(100.0x)`, or by `scale`, as in `0.01*sqrt(1 + 10^4x^2)`.
+# Floats, also those in symbolic coefficients as `100.0a`, are converted to exact rationals, and
+# only the exponents that a float reaches (`_float_exponents`) are rounded to `Float64`.
+# `isfloat(k)` defaults to whether `c(k)` holds a float.
+function _compose_exact(
+        c, delta::TruncatedSeries, order::Rational{Int}; isfloat = nothing, scale = 1
+    )
+    floats = any(_has_float, values(delta.coeffs)) || _has_float(scale) ||
         (isfloat !== nothing && any(isfloat, 1:_compose_terms(delta, order)))
     rounded = isfloat === nothing ? c : (k -> isfloat(k) ? _float_coeff(c(k)) : c(k))
-    (floats && all(v -> v isa _Real, cs)) || return _compose(rounded, delta, order)
-    isfloat = something(isfloat, k -> c(k) isa AbstractFloat)
-    exact(v) = v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : v
+    if !floats
+        s = _compose(rounded, delta, order)
+        return isone(scale) ? s : _series_scale(scale, s)
+    end
+    isfloat = something(isfloat, k -> _has_float(c(k)))
+    exact(v) = _map_numbers(_exact_number, v)
+    ed = TruncatedSeries(SeriesDict(e => exact(v) for (e, v) in delta.coeffs), delta.order)
     # the constant term `c(0)` does not depend on `delta`
-    s = _compose(k -> k == 0 ? 0 : exact(c(k)), _exact_float_increments(delta), order)
-    fe = _float_exponents(c, isfloat, delta, order)
-    d = SeriesDict(e => (e in fe ? _float_coeff(v) : v) for (e, v) in s.coeffs)
-    return _series_monomial(rounded(0), 0, order) + TruncatedSeries(d, s.order, s.var, s.x0)
+    s = _series_monomial(exact(rounded(0)), 0, order) + _compose(k -> k == 0 ? 0 : exact(c(k)), ed, order)
+    # a float `scale` reaches every exponent
+    fe = _has_float(scale) ? keys(s.coeffs) : _float_exponents(c, isfloat, delta, order)
+    float0 = _has_float(rounded(0)) || _has_float(scale)
+    sc = exact(scale)
+    d = SeriesDict()
+    for (e, v) in s.coeffs
+        v = _ts_mul(sc, v)
+        d[e] = e in fe || (iszero(e) && float0) ? _ts_coeff(_map_numbers(_float_number, v)) : v
+    end
+    return TruncatedSeries(_ts_clean(d, order), order)
 end
 
 function _split_const(f, arg, x, order::Rational{Int})
@@ -409,7 +437,10 @@ function _nseries_sum(args, x, order::Rational{Int})
             push!(get!(() -> SeriesCoeff[], terms, e), c)
         end
     end
-    d = SeriesDict(e => _sum_coeffs(cs) for (e, cs) in terms if e < o)
+    d = SeriesDict()
+    for (e, cs) in terms
+        e < o && (d[e] = _sum_coeffs(cs))
+    end
     return TruncatedSeries(_ts_clean(d, o), o)
 end
 
@@ -493,10 +524,13 @@ function _nseries_impl(expr, x, order::Rational{Int})
             if op === clamp && length(args) == 3
                 # equal bounds give a constant, also at a kink of the inner `max`
                 lo, hi = args[2], args[3]
-                (
-                    isequal(lo, hi) || !_series_has_var(lo, ux) && !_series_has_var(hi, ux) &&
+                if isequal(lo, hi) || !_series_has_var(lo, ux) && !_series_has_var(hi, ux) &&
                         _certified_sign(wrap(lo) - wrap(hi)) === 0
-                ) && return _nseries(hi, x, order)
+                    # the argument is still expanded, so its domain is checked
+                    _nseries(args[1], x, order)
+                    s = _nseries(hi, x, order)
+                    return _has_float(lo) || _has_float(hi) ? _series_float(s) : s
+                end
                 lo_bound = Symbolics.term(max, args[1], args[2])
                 return _nseries(Symbolics.term(min, lo_bound, args[3]), x, order)
             end
@@ -772,8 +806,15 @@ function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int}; real_root
     _check_real_pow(scale_sign, q, e0, base, x)
     scale = _pow_const(negative_root ? -c0 : c0, q; coefficient_sign = scale_sign)
     g = _unit_tail(base_s, e0, c0, rel)
+    scale = negative_root ? -scale : scale
+    # a float scale is applied before rounding, as `0.01` in `sqrt(0.0001 + x^2)`, whose terms
+    # `binomial(1//2, k) * 10^4k` overflow `Float64` by themselves
+    if _has_float(scale)
+        acc = _compose_exact(k -> _binom_coeff(q, k), g, rel; scale)
+        return _series_shift(acc, e0 * q, order)
+    end
     acc = _compose_exact(k -> _binom_coeff(q, k), g, rel)
-    return _series_shift(_series_scale(negative_root ? -scale : scale, acc), e0 * q, order)
+    return _series_shift(_series_scale(scale, acc), e0 * q, order)
 end
 
 """
@@ -875,14 +916,22 @@ end
 function _nseries_exp_base(op, arg, x, order::Rational{Int})
     b = op === exp2 ? 2 : 10
     c0, delta = _split_const(op, arg, x, order)
-    s = _compose_exact(_exp_coeff, _series_scale(Symbolics.term(log, b), delta), order)
-    if any(v -> v isa AbstractFloat, values(delta.coeffs))
+    held(d) = _compose_exact(_exp_coeff, _series_scale(Symbolics.term(log, b), d), order)
+    if any(_has_float, values(delta.coeffs))
         sf = _compose_exact(_exp_coeff, _series_scale(log(Float64(b)), delta), order)
-        d = copy(s.coeffs)
-        for e in _float_exponents(_exp_coeff, _ -> false, delta, order)
-            haskey(sf.coeffs, e) ? (d[e] = sf.coeffs[e]) : delete!(d, e)
+        # the held `log(b)` is not needed when a float reaches every term, as in `exp2(100.0x)`
+        if all(_has_float, values(delta.coeffs))
+            s = sf
+        else
+            fe = _float_exponents(_exp_coeff, _ -> false, delta, order)
+            d = copy(held(delta).coeffs)
+            for e in fe
+                haskey(sf.coeffs, e) ? (d[e] = sf.coeffs[e]) : delete!(d, e)
+            end
+            s = TruncatedSeries(_ts_clean(d, order), order)
         end
-        s = TruncatedSeries(_ts_clean(d, order), order)
+    else
+        s = held(delta)
     end
     _iszero(c0) && return s
     p = c0 isa _Exact ? something(_exact_arith(^, (b, c0)), Symbolics.term(^, b, c0)) :
@@ -1023,15 +1072,43 @@ function _taylor_derivs(f, y, c0, K::Int)
     # not 0, as `1.0 + big(0)` is a `BigFloat`
     c0 = c0 isa _Exact && !iszero(c0) ? big(c0) : c0
     at_c0 = SymbolicUtils.Substituter{false}(y => c0, symdiff_substitute_filter)
-    # folding evaluates an integral over `0 .. 0`; only for integrals, as it rounds exact values
-    fold = _has_integral(unwrap(f))
+    # `substitute` does not enter the limits of an integral, so integrals are handled apart
+    integrals = _has_integral(unwrap(f))
     ds = Vector{Union{Number, SymbolicT}}(undef, K + 1)
     cur = expand_derivatives(f)
     for k in 0:K
         k > 0 && (cur = expand_derivatives(D(cur)))
-        ds[k + 1] = value(fold ? substitute_in_deriv(cur, y => c0; fold = Val(true)) : at_c0(cur))
+        ds[k + 1] = value(integrals ? _subst_integrals(cur, y, c0, at_c0) : at_c0(cur))
     end
     return ds
+end
+
+"""
+    _subst_integrals(ex, y, c, sub)
+
+`ex` with `y` replaced by `c`, also in the limits of an `Integral`, which `substitute` does not
+enter. An integral over equal limits, or of `0`, is `0`; its integrand is left unchanged when
+`y` is the integration variable. Subtrees without an integral are substituted by `sub`, and
+subtrees without `y` are kept as they are.
+"""
+function _subst_integrals(ex, y, c, sub)
+    u = unwrap(ex)
+    u isa SymbolicT || return u
+    _series_has_var(u, y) || return u
+    _has_integral(u) || return unwrap(sub(u))
+    op, args = operation(u), arguments(u)
+    if op isa Integral && op.domain.domain isa IntervalSets.AbstractInterval
+        v = op.domain.variables
+        lo, hi = map(IntervalSets.endpoints(op.domain.domain)) do t
+            _fold_exact_numeric(_subst_integrals(t, y, c, sub))
+        end
+        arg = isequal(v, y) ? only(args) : _subst_integrals(only(args), y, c, sub)
+        (_iszero(arg) || _certified_sign(wrap(hi) - wrap(lo)) === 0) && return 0
+        integral = Integral(VarDomainPairing(v, IntervalSets.ClosedInterval(wrap(lo), wrap(hi))))
+        return unwrap(integral(wrap(arg)))
+    end
+    new = map(a -> (b = _subst_integrals(a, y, c, sub); b isa Number ? SConst(b) : b), args)
+    return maketerm(typeof(u), op, new, metadata(u))
 end
 
 _is_finite_coeff(c::Number) = isfinite(c)
@@ -1408,7 +1485,7 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
         r === nothing || return _nseries(r(arg), x, order)
         foreach(c -> _check_finite(c, "$(g)($(arg))", x), cs)
     end
-    all(c -> c isa _Real, cs) || return _compose(k -> cs[k + 1], delta, order)
+    all(c -> c isa _Real, cs) || return _compose_exact(k -> cs[k + 1], delta, order)
     # a float derivative is divided by `k!` exactly, as `cosh(0.5)/180!` underflows `Float64`
     isfloat(k) = cs[k + 1] isa AbstractFloat
     folded = [isfloat(k) ? _fold_exact_numeric(ds[k + 1]) : nothing for k in 0:K]
@@ -1742,17 +1819,17 @@ function expand_series(expr, x, order; x0 = 0)
         throw(ArgumentError("the expansion variable must be a variable, got $x"))
     v0 = value(x0)
     # a center such as a ForwardDiff dual number, through which the series is not differentiated
-    v0 isa Number && !(v0 isa Union{_Real, AbstractIrrational, Complex}) &&
+    v0 isa Number && (v0 isa Bool || !(v0 isa Union{_Real, AbstractIrrational, Complex})) &&
         throw(ArgumentError(lazy"the expansion point must be a real number or a symbolic constant, got a $(typeof(v0))"))
     _series_has_var(x0, xu) && throw(ArgumentError("the expansion point $x0 depends on $x"))
     _has_differential(e) && (e = expand_derivatives(e))
     if !_iszero(unwrap(x0))
         _closed_const(unwrap(x0))
         # subtrees without `x` are kept; rebuilding them evaluates a held `10^20` in `Int`
-        e = substitute(
-            e, xu => xu + unwrap(x0);
-            filterer = t -> symdiff_substitute_filter(t) && _series_has_var(t, xu)
+        shift = SymbolicUtils.Substituter{false}(
+            xu => xu + unwrap(x0), t -> symdiff_substitute_filter(t) && _series_has_var(t, xu)
         )
+        e = _subst_integrals(e, xu, xu + unwrap(x0), shift)
     end
     tls = task_local_storage()
     own = !haskey(tls, _SERIES_CACHE)

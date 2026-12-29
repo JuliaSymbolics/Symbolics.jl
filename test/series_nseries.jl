@@ -929,12 +929,54 @@ end
 
 @testset "integrals with x in a limit or as their own variable" begin
     @variables t e
-    s = expand_series(Integral(t in (0, e))(t^2), e, 5)
-    @test get(s.coeffs, 3 // 1, 0) == 1 // 3
+    I = Integral(t in (0, e))
+    # `e` is put into the limits, so no coefficient holds `e`
+    @test expand_series(I(t^2), e, 5).coeffs == Dict(3 // 1 => 1 // 3)
+    @test expand_series(I(e * t), e, 5).coeffs == Dict(3 // 1 => 1 // 2)
+    @test expand_series(Integral(t in (e, 2e))(t), e, 4).coeffs == Dict(2 // 1 => 3 // 2)
+    @test expand_series(1 / I(t^2), e, 0).coeffs == Dict(-3 // 1 => 3)
+    s = expand_series(I(t^2), e, 5; x0 = 1)
+    @test s.coeffs[1 // 1] == 1 && s.coeffs[2 // 1] == 1 && s.coeffs[3 // 1] == 1 // 3
+    @test isequal(s.coeffs[0 // 1], value(Integral(t in (0, 1))(t^2)))
+    # exact values are not rounded
+    @test expand_series(I(exp(t)), e, 4).coeffs == Dict(1 // 1 => 1, 2 // 1 => 1 // 2, 3 // 1 => 1 // 6)
+    s = expand_series(I(log(Num(2)) + t), e, 4)
+    @test isequal(s.coeffs[1 // 1], value(log(Num(2)))) && s.coeffs[2 // 1] == 1 // 2
     # `t` is bound by the integral, so it is a constant in `t`
     g = Integral(t in (0, 1))(t)
     h = expand_series(g, t, 3)
     @test collect(keys(h.coeffs)) == [0 // 1] && isequal(h.coeffs[0 // 1], value(g))
+end
+
+@testset "clamp at equal bounds, Bool centers and sums without Core.Box" begin
+    @test expand_series(clamp(1 + x, 1.0, 1), x, 3).coeffs[0 // 1] === 1.0
+    @test expand_series(clamp(1 + x, 1, 1.0), x, 3).coeffs[0 // 1] === 1.0
+    @test_throws ArgumentError expand_series(clamp(sqrt(-1 + x), 1, 1), x, 3)
+    @test_throws ArgumentError expand_series(sin(x), x, 2; x0 = true)
+    args = Symbolics.arguments(value(x + x^2))
+    T = Tuple{typeof(args), Symbolics.SymbolicT, Rational{Int}}
+    @test !occursin("Core.Box", string(only(code_typed(Symbolics._nseries_sum, T))[1]))
+end
+
+@testset "float factors in symbolic coefficients are composed exactly" begin
+    # `100.0a` is expanded as `100a` and rounded at the end, so `(100.0a)^160` does not overflow
+    ref(k) = Float64(big(100)^k / factorial(big(k)))
+    for (f, g, k) in (
+            (exp(100.0a * x), exp(100.0x), 160), (exp2(100.0a * x), exp2(100.0x), 160),
+            (cosh(100.0a * x), cosh(100.0x), 160), (hypot(0.01, a * x), hypot(0.01, x), 156),
+        )
+        c = expand_series(f, x, k + 1).coeffs[k // 1]
+        c1 = Symbolics.value(substitute(Num(c), a => 1))
+        @test isfinite(c1) && isapprox(c1, expand_series(g, x, k + 1).coeffs[k // 1]; rtol = 1.0e-12)
+    end
+    @test isapprox(Symbolics.value(substitute(Num(expand_series(exp(100.0a * x), x, 161).coeffs[160 // 1]), a => 1)), ref(160); rtol = 1.0e-12)
+    # a symbolic center with a float increment
+    c = expand_series(cosh(1 + 100.0x), x, 161).coeffs[160 // 1]
+    @test isapprox(fval(c), Float64(cosh(big(1)) * big(100)^160 / factorial(big(160))); rtol = 1.0e-12)
+    @test isapprox(
+        fval(expand_series(cosh(1 + 100.0x), x, 181).coeffs[180 // 1]),
+        Float64(cosh(big(1)) * big(100)^180 / factorial(big(180))); rtol = 1.0e-12
+    )
 end
 
 @testset "arithmetic held by Symbolics.term" begin
