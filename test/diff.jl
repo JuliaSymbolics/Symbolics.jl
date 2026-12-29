@@ -2202,11 +2202,16 @@ end
 end
 
 @testset "gradient, jacobian and hessian of a sum" begin
-    @variables x[1:4] z[0:3] a
+    @variables t x[1:4] z[0:3] a b w[1:9] u(t)[1:3]
+    @register_symbolic opaque_of_array(v::AbstractVector)
     X = collect(x)
+    D = Differential(t)
+    # enough addends for a sum to be grouped, none of them containing a variable of interest
+    padding = sum(sin, collect(w))
     # Four variables, all in `f`: with fewer, the addends are not grouped by variable.
-    f = a * X[1]^2 + X[1] * X[2] + sin(X[3]) + X[4]^3 - 3
+    f = a * X[1]^2 + X[1] * X[2] + sin(X[3]) + X[4]^3 - 3 + padding
     onebyone = [Symbolics.derivative(f, v) for v in X]
+    @test Symbolics._grouped_gradient(Symbolics.unwrap(f), X) !== nothing
     @test isequal(Symbolics.gradient(f, X), onebyone)
     @test isequal(Symbolics.jacobian([f, X[4] - f], X), permutedims([onebyone [0, 0, 0, 1] - onebyone]))
     @test isequal(Symbolics.hessian(f, X), [Symbolics.derivative(g, v) for g in onebyone, v in X])
@@ -2217,7 +2222,43 @@ end
     @test isequal(Symbolics.gradient(f, x[2:3]), onebyone[2:3])
     @test isequal(Symbolics.jacobian([f], X[2:3]), permutedims(onebyone[2:3]))
     @test isequal(Symbolics.hessian(f, X[2:3]), Symbolics.hessian(f, X)[2:3, 2:3])
-    g = Symbolics.gradient(z[0]^2 + z[1] * z[2], z)
+    g = Symbolics.gradient(z[0]^2 + z[1] * z[2] + padding, z)
     @test g isa Vector{Num}
     @test isequal(g, [2z[0], z[2], z[1], 0])
+
+    # terms through which containment does not decide the derivative, and terms that have it
+    U = collect(u)
+    integral = Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))
+    # unlike `gradient`, `jacobian` does not expand the derivatives in its argument first
+    row(op, vs; kw...) = permutedims([Num(Symbolics.executediff(Differential(v), Symbolics.unwrap(op); kw...)) for v in vs])
+    vars = [a, b, X[1], X[2]]
+    for term in (
+            opaque_of_array(x), opaque_of_array([a, b]), sum(x .^ 2), X' * X, sin.(x)[2],
+            integral(t * b), D(a * t) * b, D(U[1] * a), Differential(a)(sin(a * b)) + b, u[1] * a,
+        )
+        op = term + a^2 + padding
+        # some of these cannot be differentiated, which grouping must not turn into a zero
+        ref = try
+            [Symbolics.derivative(op, v) for v in vars]
+        catch err
+            err
+        end
+        if ref isa Exception
+            @test_throws typeof(ref) Symbolics.gradient(op, vars)
+        else
+            @test isequal(Symbolics.gradient(op, vars), ref)
+            @test isequal(Symbolics.jacobian([op], vars), row(op, vars))
+        end
+    end
+    # `simplify` applies to the whole derivative, not to each addend
+    s = X[1] * b * D(a) + X[1] * X[2] * D(a) + 2 * X[1] * D(a) * a + a^2 + b^2 + padding
+    ref = [Symbolics.derivative(s, v; simplify = true) for v in vars]
+    @test isequal(Symbolics.gradient(s, vars; simplify = true), ref)
+    @test isequal(Symbolics.jacobian([s], vars; simplify = true), row(s, vars; simplify = true))
+
+    for (op, vs) in ((D(U[1])^2 + U[1] * U[2] + t * U[3] + D(U[2]) + padding, [D(U[1]), U[1], U[2], t]),)
+        ref = [Symbolics.derivative(op, v) for v in vs]
+        @test isequal(Symbolics.gradient(op, vs), ref)
+        @test isequal(Symbolics.jacobian([op], vs), row(op, vs))
+    end
 end

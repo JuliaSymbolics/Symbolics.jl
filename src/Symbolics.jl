@@ -744,10 +744,10 @@ include("despecialize.jl")
         # substitute(ex, rules1)
         substitute(ex, rules1; fold = fold1)
         linear_expansion(ex, y)
-        # more variables than `GROUP_ADDENDS_ABOVE`, to reach the code that groups addends
-        ex4 = ex + q[1] * q[2]
-        gradient(ex4, [x, y, q[1], q[2]])
-        jacobian([ex4, x * y], [x, y, q[1], q[2]])
+        # enough addends and variables to reach the code that groups addends by variable
+        ex9 = q[1]^2 + q[2]^2 + q[3]^2 + q[4]^2 + q[5]^2 + q[1] * q[2] + q[2] * q[3] + q[3] * q[4] + q[4] * q[5]
+        gradient(ex9, [q[1], q[2], q[3], q[4]])
+        jacobian([ex9, x * y], [q[1], q[2], q[3], q[4]])
         build_function(ex, [x, y]; expression = Val{false})
         # substitute(ex, rules2; fold = fold1)
         # substitute(ex, rules2)

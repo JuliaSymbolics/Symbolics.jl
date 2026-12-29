@@ -810,7 +810,15 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         end
         BSImpl.AddMul(; coeff, dict, variant) => begin
             if variant == SymbolicUtils.AddMulVariant.ADD
-                return _sum_derivatives(D, arguments(arg); simplify, throw_no_derivative)
+                # not `_sum_derivatives`, which allocates once more for each addend
+                inner_args = arguments(arg)
+                summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                for iarg in inner_args
+                    t2 = executediff(D, iarg; simplify, throw_no_derivative)
+                    _iszero_derivative(t2) && continue
+                    push!(summed_args, t2)
+                end
+                return SymbolicUtils.add_worker(VartypeT, summed_args)
             else
                 # Do the `add_with_div` trick where we write to `inner_args` to avoid
                 # copying the array but restore its state after.
@@ -852,15 +860,17 @@ end
 executediff(D::Differential, arg::Num; kw...) = executediff(D, unwrap(arg); kw...)
 executediff(D::Differential, arg::Number; kw...) = COMMON_ZERO
 
-# The derivative of the sum of `addends`
+# The derivative of the sum of `addends`. As in `executediff`, `simplify` applies once, to the
+# whole result.
 function _sum_derivatives(D::Differential, addends; simplify = false, throw_no_derivative = false)
     summed_args = SArgsT()
     for a in addends
-        der = executediff(D, a; simplify, throw_no_derivative)
+        der = executediff(D, a; throw_no_derivative)
         _iszero_derivative(der) && continue
         push!(summed_args, der)
     end
-    return SymbolicUtils.add_worker(VartypeT, summed_args)
+    der = SymbolicUtils.add_worker(VartypeT, summed_args)
+    return simplify ? SymbolicUtils.simplify(der) : der
 end
 
 """
@@ -1028,12 +1038,25 @@ an array of variable expressions.
 
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
-function gradient(O, vars::AbstractVector; simplify=false, kwargs...)
-    if length(vars) > GROUP_ADDENDS_ABOVE
-        addends = _addends_by_var(expand_derivatives(unwrap(O), false; kwargs...), vars)
-        addends === nothing || return Num[Num(_sum_derivatives(Differential(vars[vi]), addends[unwrap(vars[vi])]; simplify, kwargs...)) for vi in eachindex(vars)]
+function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
+    if length(vars) > GROUP_ADDENDS_ABOVE && _has_many_addends(unwrap(O))
+        grouped = _grouped_gradient(unwrap(O), vars; simplify, kwargs...)
+        grouped === nothing || return grouped
     end
     return Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)), simplify; kwargs...)) for vi in eachindex(vars)]
+end
+
+# Returns `nothing` if the addends of `op` cannot be grouped by variable. `vars` may be a
+# symbolic array, which has to be indexed with `eachindex` to build a `Vector`.
+function _grouped_gradient(op, vars; simplify = false, throw_no_derivative = false)
+    addends = _addends_by_var(
+        expand_derivatives(op, false; throw_no_derivative), [unwrap(vars[i]) for i in eachindex(vars)]
+    )
+    addends === nothing && return nothing
+    return Num[
+        Num(_sum_derivatives(Differential(vars[i]), addends[unwrap(vars[i])]; simplify, throw_no_derivative))
+            for i in eachindex(vars)
+    ]
 end
 
 """
@@ -1060,20 +1083,11 @@ function jacobian(
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
-    grouping = length(vars) > GROUP_ADDENDS_ABOVE
-    js = grouping ? Int[] : eachindex(vars) # when grouping, the variables that occur in the row
     for i in eachindex(ops)
-        addends = nothing
-        if grouping
-            empty!(js)
-            for j in eachindex(vars)
-                _occurs_in(vars[j], op_varsets[i]) && push!(js, j)
-            end
-            length(js) > GROUP_ADDENDS_ABOVE && (addends = _addends_by_var(unwrap(ops[i]), view(vars, js)))
-        end
-        for j in js
+        addends = length(vars) > GROUP_ADDENDS_ABOVE ? _row_addends(unwrap(ops[i]), vars, op_varsets[i]) : nothing
+        for j in eachindex(vars)
             v = vars[j]
-            grouping || _occurs_in(v, op_varsets[i]) || continue
+            _occurs_in(v, op_varsets[i]) || continue
             result[i, j] = if addends === nothing
                 executediff(Differential(v), ops[i]; simplify, kwargs...)
             else
@@ -1086,6 +1100,14 @@ end
 
 # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
 _occurs_in(v, varset) = v in varset || (is_scalar_indexed(v) && (arguments(v)[1] in varset))
+
+# The addends of the row `op` of a Jacobian by the variable they contain, or `nothing` if the
+# row is differentiated whole.
+function _row_addends(op, vars, varset)
+    _has_many_addends(op) || return nothing
+    columns = filter(v -> _occurs_in(v, varset), vars)
+    return length(columns) > GROUP_ADDENDS_ABOVE ? _addends_by_var(op, columns) : nothing
+end
 
 function _augment_with_call_args!(vs)
     extra = SymbolicT[]
@@ -1558,6 +1580,8 @@ end
 # a few large addends would be walked for nothing.
 const _MAX_UNGROUPED_ADDENDS = 8
 
+_has_many_addends(x) = x isa SymbolicT && SU.isadd(x) && length(arguments(x)) > _MAX_UNGROUPED_ADDENDS
+
 # Bounds the storage for each subexpression, so that grouping stays linear in the size of the
 # objective. A term with more variables than this is too dense for grouping to pay off.
 const _MAX_DEPENDENCIES = 32
@@ -1652,7 +1676,7 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     # grouping the addends walks the whole objective, which only pays off over several columns
     addends = nothing
     x = value(op)
-    if x isa SymbolicT && SU.isadd(x) && length(arguments(x)) > _MAX_UNGROUPED_ADDENDS
+    if _has_many_addends(x)
         columns = unique(j for (i, j) in zip(I, J) if j <= i)
         if length(columns) > 1
             addends = _grouped_addends(x, [unwrap(vars[j]) for j in columns]; kwargs...)
