@@ -8,11 +8,11 @@ basic_symbolic_wrapper = getfield(parentmodule(basic_symbolic), nameof(basic_sym
 const QUALIFIED_ACCESS_IGNORE = (
     :BlasInt, :Cartesian, :Experimental, :ParseError, :ReshapedArray,
     :Unknown, :acos, :acosh, :alignment, :asin, :atanh, :checknonsingular,
-    :cos, :decompose, :diffrule, :diffrules, :eval, :getdoc, :log, :log10, :log1p,
-    :log2, :max, :min, :nocolor, :power_by_squaring, :register_error_hint,
-    :AbstractCompressedVector, :AbstractSparseMatrixCSC, :AbstractTriangular,
-    :Slice, :StaticArray, :TwicePrecision, :TypedEndpointsInterval,
-    :sin, :sqrt, :striplines, :tan,
+    :cos, :decompose, :diffrule, :diffrules, :eval, :getdoc, :lgamma, :log,
+    :log10, :log1p, :log2, :max, :min, :nocolor, :pow, :power_by_squaring,
+    :register_error_hint, :AbstractCompressedVector, :AbstractSparseMatrixCSC,
+    :AbstractTriangular, :Slice, :StaticArray, :TwicePrecision,
+    :TypedEndpointsInterval, :sin, :sqrt, :striplines, :tan,
     # Public on Julia 1.12+; ExplicitImports exception only needed on 1.11.
     (VERSION < v"1.12" ? (:map, :parse, :require_one_based_indexing, :reverse) : ())...,
 )

@@ -25,7 +25,7 @@ for f in SymbolicUtils.monadic
     # The polygamma and trigamma functions seem to be missing rules in ForwardDiff.
     # The abs rule uses conditionals and cannot be used with Symbolics.Num.
     # acsc, asech, NanMath.log2 and NaNMath.log10 are tested separately
-    if f ∈ (abs, SF.polygamma, SF.trigamma, acsc, acsch, asech, NaNMath.log2, NaNMath.log10, sign, signbit, factorial, expinti, sinint)
+    if f ∈ (abs, hypot, cis, cispi, SF.polygamma, SF.trigamma, acsc, acsch, asech, NaNMath.log2, NaNMath.log10, sign, signbit, factorial, expinti, sinint)
         continue
     end
 
@@ -38,7 +38,7 @@ for f in SymbolicUtils.monadic
 end
 
 # These are evaluated numerically. For some reason isequal evaluates to false for the symbolic expressions.
-for f in (acsc, asech, NaNMath.log2, NaNMath.log10)
+for f in (acsc, asech, NaNMath.log2, NaNMath.log10, cis, cispi)
     fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, 1.0)
@@ -61,7 +61,7 @@ for f in SymbolicUtils.basic_diadic
 end
 
 for f in SymbolicUtils.diadic
-    if f ∈ (max, min, NaNMath.atanh, mod, rem, copysign, besselj, bessely, besseli, besselk)
+    if f ∈ (max, min, NaNMath.atanh, mod, rem, copysign, besselj, bessely, besseli, besselk, SF.hankelh1, SF.hankelh2)
         continue
     end
 
@@ -71,6 +71,59 @@ for f in SymbolicUtils.diadic
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
     @test isequal(fd, sym)
+end
+
+@testset "hankelh1 and hankelh2 with ForwardDiff" begin
+    @variables n::Real z::Complex
+    hankel_ambs = filter(
+        a -> a[1].name in (:hankelh1, :hankelh2),
+        Test.detect_ambiguities(Symbolics, ForwardDiff, SF),
+    )
+    @test isempty(hankel_ambs)
+
+    for f in (SF.hankelh1, SF.hankelh2)
+        h = f(0, x)
+        @test h isa CNum
+        @test SymbolicUtils.symtype(h) <: Complex
+        @test !isreal(h)
+
+        ref_val = f(0, 1.5)
+        ref_der = ForwardDiff.derivative(t -> f(0, t), 1.5)
+
+        sym_der = Symbolics.derivative(h, x)
+        @test sym_der isa CNum
+        @test Symbolics.value(substitute(sym_der, Dict(x => 1.5); fold = Val(true))) ≈ ref_der
+
+        d = f(0, ForwardDiff.Dual(x, one(x)))
+        @test d isa Complex{<:ForwardDiff.Dual}
+        @test Symbolics.value(substitute(ForwardDiff.value(real(d)), Dict(x => 1.5); fold = Val(true))) ≈ real(ref_val)
+        @test Symbolics.value(substitute(ForwardDiff.value(imag(d)), Dict(x => 1.5); fold = Val(true))) ≈ imag(ref_val)
+        @test Symbolics.value(substitute(ForwardDiff.partials(real(d), 1), Dict(x => 1.5); fold = Val(true))) ≈ real(ref_der)
+        @test Symbolics.value(substitute(ForwardDiff.partials(imag(d), 1), Dict(x => 1.5); fold = Val(true))) ≈ imag(ref_der)
+
+        fd_sym = ForwardDiff.derivative(t -> f(0, t), x)
+        @test fd_sym isa Complex{Num}
+        @test Symbolics.value(substitute(real(fd_sym), Dict(x => 1.5); fold = Val(true))) ≈ real(ref_der)
+        @test Symbolics.value(substitute(imag(fd_sym), Dict(x => 1.5); fold = Val(true))) ≈ imag(ref_der)
+
+        for nu in (0.0, 1 // 2, n)
+            @test f(nu, ForwardDiff.Dual(x, one(x))) isa Complex{<:ForwardDiff.Dual}
+        end
+
+        fd_num_dual = ForwardDiff.derivative(t -> f(x, t), 1.5)
+        @test fd_num_dual isa Complex{Num}
+        @test Symbolics.value(substitute(real(fd_num_dual), Dict(x => 0.0); fold = Val(true))) ≈ real(ref_der)
+        @test Symbolics.value(substitute(imag(fd_num_dual), Dict(x => 0.0); fold = Val(true))) ≈ imag(ref_der)
+
+        @test ForwardDiff.derivative(t -> f(t, x), 1.5) isa Complex{Num}
+        @test ForwardDiff.derivative(t -> f(z, t), 1.5) isa Complex{Num}
+        @test ForwardDiff.derivative(t -> f(t, z), 1.5) isa Complex{Num}
+
+        fd2 = ForwardDiff.derivative(t -> ForwardDiff.derivative(s -> f(0, t + s), x), x)
+        ref_der2 = ForwardDiff.derivative(t -> ForwardDiff.derivative(s -> f(0, t + s), 1.5), 1.5)
+        @test Symbolics.value(substitute(real(fd2), Dict(x => 1.5); fold = Val(true))) ≈ real(ref_der2)
+        @test Symbolics.value(substitute(imag(fd2), Dict(x => 1.5); fold = Val(true))) ≈ imag(ref_der2)
+    end
 end
 
 for f in (NaNMath.atanh,)
@@ -197,4 +250,35 @@ end
     @variables y
     @test iszero(ForwardDiff.derivative(floor, y))
     @test iszero(ForwardDiff.derivative(ceil, y))
+end
+
+@testset "CNum with ForwardDiff.Dual" begin
+    @variables x::Real z::Complex
+    d1 = ForwardDiff.derivative(t -> (x + im) * t, 1.0)
+    @test isequal(d1, Complex(x, Num(1)))
+    d2 = ForwardDiff.derivative(t -> z, 1.0)
+    @test iszero(d2)
+    d3 = ForwardDiff.derivative(t -> z * t + im * t^2, 1.0)
+    @test isequal(real(d3), real(z))
+    @test iszero(simplify(imag(d3) - (imag(z) + 2)))
+    d4 = ForwardDiff.derivative(t -> t / z, 1.0)
+    @test Symbolics.value(substitute(d4, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ inv(1.5 - 0.7im)
+    @test ForwardDiff.derivative(t -> promote(t, z)[1], 1.0) == 1
+    @test isequal(ForwardDiff.derivative(t -> isequal(z, t) ? 0 : t, 0), 1)
+
+    # Complex{<:Dual} mixed with CNum must not trap Dual inside CNum and drop derivatives to 0.
+    d_exp = ForwardDiff.derivative(t -> exp(im * t) + z, 1.0)
+    @test Symbolics.value(substitute(d_exp, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ im * exp(1.0im)
+    d_cis = ForwardDiff.derivative(t -> cis(t) * z, 1.0)
+    @test Symbolics.value(substitute(d_cis, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ im * cis(1.0) * (1.5 - 0.7im)
+    d_sub = ForwardDiff.derivative(t -> z - exp(im * t), 1.0)
+    @test Symbolics.value(substitute(d_sub, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ -im * exp(1.0im)
+    d_div = ForwardDiff.derivative(t -> cis(t) / z, 1.0)
+    @test Symbolics.value(substitute(d_div, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ im * cis(1.0) / (1.5 - 0.7im)
+    d_div2 = ForwardDiff.derivative(t -> z / cis(t), 1.0)
+    @test Symbolics.value(substitute(d_div2, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ -im * (1.5 - 0.7im) / cis(1.0)
+    d_muladd = ForwardDiff.derivative(t -> muladd(z, t, exp(im * t)), 1.0)
+    @test Symbolics.value(substitute(d_muladd, Dict(z => 1.5 - 0.7im); fold = Val(true))) ≈ (1.5 - 0.7im) + im * exp(1.0im)
+    @test ForwardDiff.derivative(t -> promote(exp(im * t), z)[1], 1.0) ≈ im * exp(1.0im)
+    @test isequal(ForwardDiff.derivative(t -> (z != t) ? t : 0, 1.0), 1)
 end

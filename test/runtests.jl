@@ -68,6 +68,18 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Complex" begin
             include("complex.jl")
         end
+        @safetestset "Complex issue regressions" begin
+            include("complex_issue_regressions.jl")
+        end
+        @safetestset "Extended complex regressions" begin
+            include("complex_issue_regressions_extended.jl")
+        end
+        @safetestset "Complex feature surfaces" begin
+            include("complex_surface_regressions.jl")
+        end
+        @safetestset "Historical complex PR regressions" begin
+            include("complex_historical_pr_regressions.jl")
+        end
         @safetestset "Semi-polynomial" begin
             include("semipoly.jl")
         end
