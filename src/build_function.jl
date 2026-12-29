@@ -727,16 +727,17 @@ end
     return Expr(:block, stores..., nothing)
 end
 
-# The array a group would be as one function, from the elements its parts returned. The
-# `ChainRulesCore` extension has its reverse rule.
-@generated function _assemble_parts(::Type{S}, parts::Vararg{Tuple, N}) where {S, N}
+# The array a group would be as one function, from the elements its parts returned
+function _assemble_parts(::Type{S}, parts::Vararg{Tuple, N}) where {S, N}
+    return _plain_parts(parts...) ? _fill_parts(parts...) : _create_parts(S, parts...)
+end
+
+@generated _plain_parts(parts::Tuple...) = all(part -> all(_plain, fieldtypes(part)), parts)
+
+# Only for `Base` numbers: the `ChainRulesCore` extension has the reverse rule of this fill,
+# which would not be that of a `create_array` method for other elements.
+@generated function _fill_parts(parts::Vararg{Tuple, N}) where {N}
     lengths = map(fieldcount, parts)
-    total = sum(lengths)
-    if !all(part -> all(_plain, fieldtypes(part)), parts)
-        # the call the unsplit group makes, with the same arguments
-        elems = [:(parts[$i][$j]) for i in 1:N for j in 1:lengths[i]]
-        return :($(Code.create_array)(S, nothing, Val(1), Val($((total,))), $(elems...)))
-    end
     promotions = map(_PROMOTE_FROM_LEFT ? (1:N) : (N:-1:1)) do i
         :(T = _promote_tuple(T, parts[$i]))
     end
@@ -744,10 +745,17 @@ end
     return quote
         T = Union{}
         $(promotions...)
-        out = Vector{T}(undef, $total)
+        out = Vector{T}(undef, $(sum(lengths)))
         $(fills...)
         return out
     end
+end
+
+# the call the unsplit group makes, with the same arguments
+@generated function _create_parts(::Type{S}, parts::Vararg{Tuple, N}) where {S, N}
+    lengths = map(fieldcount, parts)
+    elems = [:(parts[$i][$j]) for i in 1:N for j in 1:lengths[i]]
+    return :($(Code.create_array)(S, nothing, Val(1), Val($((sum(lengths),))), $(elems...)))
 end
 
 struct Funcall{F, T}

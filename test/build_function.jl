@@ -785,10 +785,11 @@ _vect_value(x) = isodd(x) ? VectA(Int(x)) : VectB(Int(x))
         (repeat([a, b, c, d], 2), (VectA(1), VectB(2), VectA(3), VectB(4))),
         (repeat(_vect_value.([a, b, c, d]), 2), (1.0, 2.0, 3.0, 4.0)),
     )
-    for (exprs, inputs) in cases, expression in (Val(false), Val(true))
+    for (exprs, inputs) in cases, expression in (Val{false}, Val{true})
         split, unsplit = map((1, nothing)) do cutoff
             f = build(exprs, cutoff, expression)
-            f = expression === Val(true) ? eval(f) : f
+            @test (f isa Expr) == (expression === Val{true})
+            f = f isa Expr ? eval(f) : f
             Base.invokelatest(f, inputs...)
         end
         @test typeof(split) == typeof(unsplit) == Vector{AbstractVectValue}
@@ -836,6 +837,41 @@ _build_allocations(form, x, exprs) =
     @test !any(group -> group isa Symbolics.SpawnFetch, top.exprs)
 end
 
+# outputs that `create_array` builds with a method and derivative of their own
+struct Squared <: Real
+    x::Float64
+end
+_to_square(x) = Squared(x)
+@register_symbolic _to_square(x::Real)
+function Symbolics.SymbolicUtils.Code.create_array(
+        ::Type{<:Array}, ::Nothing, ::Val{1}, ::Val{dims}, elems::Squared...
+    ) where {dims}
+    return [elem.x^2 for elem in elems]
+end
+Zygote.@adjoint _to_square(x::Real) = Squared(x), dy -> (dy,)
+Zygote.@adjoint function Symbolics.SymbolicUtils.Code.create_array(
+        A::Type{<:Array}, T::Nothing, nd::Val{1}, d::Val{dims}, elems::Squared...
+    ) where {dims}
+    squares = Symbolics.SymbolicUtils.Code.create_array(A, T, nd, d, elems...)
+    pullback(dy) = (
+        nothing, nothing, nothing, nothing,
+        ntuple(i -> 2 * elems[i].x * dy[i], length(elems))...,
+    )
+    return squares, pullback
+end
+
+@testset "Zygote keeps the derivative of a `create_array` method" begin
+    @variables x
+    for cutoff in (nothing, 1)
+        f = build_function(
+            fill(_to_square(x), 4), x; parallel = Symbolics.ShardedForm(cutoff, 2),
+            expression = Val{false}, iip_config = (true, false)
+        )[1]
+        @test f(3.0) == fill(9.0, 4)
+        @test Zygote.gradient(sum ∘ f, 3.0) == (24.0,)
+    end
+end
+
 @testset "Zygote through out-of-place ShardedForm" begin
     @variables u[1:4]
     exprs = [u[mod1(i, 4)] * i for i in 1:8]
@@ -853,6 +889,20 @@ end
         @test Zygote.gradient(sum ∘ f, input)[1] == expected
         @test Zygote.jacobian(f, input)[1] == Zygote.jacobian(sharded(nothing), input)[1]
         @test ForwardDiff.gradient(sum ∘ f, input) == expected
+    end
+
+    # the same gradient and gradient type as without a cutoff
+    mixed = [u[1], u[2], Num(1), u[3] * u[4], u[1], Num(0), u[2], u[4]]
+    split, unsplit = map((1, nothing)) do cutoff
+        build_function(
+            mixed, collect(u); parallel = Symbolics.ShardedForm(cutoff, 2),
+            expression = Val{false}, iip_config = (true, false)
+        )[1]
+    end
+    for point in (input, Float32.(input), [1, 2, 3, 4])
+        a = Zygote.gradient(sum ∘ split, point)[1]
+        b = Zygote.gradient(sum ∘ unsplit, point)[1]
+        @test typeof(a) == typeof(b) && a == b
     end
 end
 
