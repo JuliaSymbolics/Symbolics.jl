@@ -246,7 +246,13 @@ using SparseArrays
         @test Sn_cplx isa Matrix{CNum}
         @test Symbolics.value.(Sn_cplx) == [1 + 2im 1; 2 3.0]
 
-        @test substitute(sparse([x 1; 2 y]), Dict(x => z)) isa SparseMatrixCSC{CNum}
+        Ssp = sparse([1, 2], [1, 2], [x, y], 3, 4)
+        Ssp_sub = substitute(Ssp, Dict(x => z))
+        @test Ssp_sub isa SparseMatrixCSC{CNum}
+        @test size(Ssp_sub) == (3, 4)
+        I_sp, J_sp, V_sp = findnz(Ssp_sub)
+        @test I_sp == [1, 2] && J_sp == [1, 2]
+        @test isequal(V_sp[1], z) && isequal(V_sp[2], CNum(y))
         @test substitute([Complex(x, y), Complex(y, y)], Dict(x => z)) isa Vector{CNum}
         @test substitute([z 1; 2 w], Dict(z => x, w => y)) isa Matrix{Num}
         @test substitute([z 1; 2 w], Dict(z => x)) isa Matrix{CNum}

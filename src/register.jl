@@ -56,7 +56,7 @@ macro register_symbolic(expr, define_promotion = true, wrap_arrays = true, block
             end
         end
     )
-    fexpr = wrap_func_expr(__module__, inner, wrap_arrays, args_list)
+    fexpr = wrap_func_expr(__module__, inner, wrap_arrays, args_list, true)
 
     if define_promotion
         type_args = [:($name::$Type) for name in argnames]
@@ -203,7 +203,7 @@ function register_array_symbolic(f, ftype, argnames, Ts, ret_type, partial_defs 
             end
         end
     )
-    fexpr = wrap_func_expr(caller, inner, wrap_arrays, args_list)
+    fexpr = wrap_func_expr(caller, inner, wrap_arrays, args_list, true)
 
     if define_promotion
         if promote_nd == -1

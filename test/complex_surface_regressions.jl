@@ -403,6 +403,29 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         fnv = build_function(nv, z, w; expression = Val(false))
         @test fnv(1 + 2im, 3 - 4im) ≈ norm([1 + 2im, 3 - 4im])
 
+        for (p, ref_primal, ref_slope) in (
+                (1, norm([0.5 + im, 2], 1), 0.5 / sqrt(1.25)),
+                (2, norm([0.5 + im, 2], 2), 0.5 / sqrt(5.25)),
+                (3, norm([0.5 + im, 2], 3), (0.5 * abs(0.5 + im)) * (abs(0.5 + im)^3 + 8.0)^(-2 / 3)),
+            )
+            np = norm([x + im, 2], p)
+            @test np isa Num
+            fnp = build_function(np, x; expression = Val(false))
+            @test fnp(0.5) ≈ ref_primal
+            dnp = Symbolics.derivative(np, x)
+            @test dnp isa Num
+            @test !Symbolics.is_derivative(dnp)
+            fdnp = build_function(dnp, x; expression = Val(false))
+            @test fdnp(0.5) ≈ ref_slope
+        end
+        for p_bad in (Inf, 0)
+            nb = norm([x + im, 2], p_bad)
+            @test Symbolics.is_derivative(Symbolics.derivative(nb, x))
+            @test_throws Symbolics.DerivativeNotDefinedError Symbolics.derivative(
+                nb, x; throw_no_derivative = true
+            )
+        end
+
         @test tr(M) isa CNum
         @test logdet(M) isa CNum
         @test opnorm(M) isa Num
@@ -419,11 +442,11 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test _reg_num_fn(x) isa CNum
         @test _reg_num_fn(z) isa CNum
         @test _reg_num_fn(CNum(Complex(x, x))) isa CNum
-        @test which(_reg_num_fn, Tuple{Complex{Num}}).sig !== Tuple{typeof(_reg_num_fn), Complex{Num}}
+        @test _reg_num_fn(Complex(x, x)) isa CNum
         @test SymbolicUtils.symtype(_reg_num_fn(z)) === Complex{Real}
         @test _reg_cplx_fn(z) isa Num
         @test _reg_cplx_fn(CNum(Complex(x, x))) isa Num
-        @test which(_reg_cplx_fn, Tuple{Complex{Num}}).sig !== Tuple{typeof(_reg_cplx_fn), Complex{Num}}
+        @test _reg_cplx_fn(Complex(x, x)) isa Num
 
         for (ex, ref) in (
                 (sqrt(z), sqrt(1.0 + 2.0im)),
@@ -654,13 +677,13 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         S_hess = Symbolics.hessian_sparsity(v -> real(v[1])^2 + imag(v[2])^2, zeros(ComplexF64, 2))
         @test Matrix(S_hess) == Bool[true false; false true]
 
-        # CNum / abstract complex-capable inputs match ComplexF64 sparsity controls
-        # while Real arrays continue to take the real path.
+        # CNum / complex-valued ambiguous inputs match ComplexF64 sparsity controls,
+        # while Real and real-valued/uninitialized Number arrays stay on the real path.
         f_h_cplx(v) = real(v[1]) * imag(v[2])
         ref_h_cplx = Matrix(Symbolics.hessian_sparsity(f_h_cplx, ComplexF64[1, 2]))
         @test ref_h_cplx == Bool[false true; true false]
         @test Matrix(Symbolics.hessian_sparsity(f_h_cplx, CNum[1, 2])) == ref_h_cplx
-        @test Matrix(Symbolics.hessian_sparsity(f_h_cplx, Number[1, 2])) == ref_h_cplx
+        @test Matrix(Symbolics.hessian_sparsity(f_h_cplx, Number[1 + 0im, 2])) == ref_h_cplx
         @test Matrix(
             Symbolics.hessian_sparsity(
                 f_h_cplx, Symbolics.SymbolicScalar[Num(1), CNum(2)]
@@ -669,6 +692,11 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test Matrix(
             Symbolics.ADTypes.hessian_sparsity(
                 f_h_cplx, CNum[1, 2], SymbolicsSparsityDetector()
+            )
+        ) == ref_h_cplx
+        @test Matrix(
+            Symbolics.ADTypes.hessian_sparsity(
+                f_h_cplx, Number[1 + 0im, 2], SymbolicsSparsityDetector()
             )
         ) == ref_h_cplx
 
@@ -682,7 +710,7 @@ _reg_cplx_fn(x::Complex) = abs2(x)
             Symbolics.jacobian_sparsity(f_j_cplx!, CNum[0, 0], CNum[1, 2])
         ) == ref_j_cplx
         @test Matrix(
-            Symbolics.jacobian_sparsity(f_j_cplx!, Number[0, 0], Number[1, 2])
+            Symbolics.jacobian_sparsity(f_j_cplx!, Number[0 + 0im, 0], Number[1 + 0im, 2])
         ) == ref_j_cplx
         @test Matrix(
             Symbolics.jacobian_sparsity(
@@ -707,18 +735,30 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         )
 
         f_j_real!(out, inp) = (out[1] = ifelse(inp[1] > 0, inp[1]^2, inp[2]); out[2] = max(inp[1], inp[2]))
-        for real_arr in (Float64[1, 2], Num[1, 2], Int[1, 2])
+        f_h_real(v) = ifelse(v[1] > 0, v[1] * v[2], v[2]^2)
+        for real_arr in (Float64[1, 2], Num[1, 2], Int[1, 2], Number[1, 2], Vector{Number}(undef, 2))
             @test Matrix(
                 Symbolics.jacobian_sparsity(f_j_real!, similar(real_arr), real_arr)
             ) == Bool[true true; true true]
             @test Matrix(
-                Symbolics.hessian_sparsity(
-                    v -> ifelse(v[1] > 0, v[1] * v[2], v[2]^2), real_arr
-                )
+                Symbolics.hessian_sparsity(f_h_real, real_arr)
             ) == Bool[false true; true true]
         end
+        @test Matrix(
+            Symbolics.ADTypes.jacobian_sparsity(
+                f_j_real!, Number[0, 0], Number[1, 2], SymbolicsSparsityDetector()
+            )
+        ) == Bool[true true; true true]
+        @test Matrix(
+            Symbolics.ADTypes.hessian_sparsity(
+                f_h_real, Number[1, 2], SymbolicsSparsityDetector()
+            )
+        ) == Bool[false true; true true]
 
-        # Cartesian LinearExpander(::Complex{Num}) constructor.
+        # Cartesian LinearExpander(::Complex{Num}) constructor and atomic control.
+        lex_z_unit = Symbolics.LinearExpander(z)
+        a_zu, b_zu, islin_zu = lex_z_unit(z + 1)
+        @test islin_zu && isone(Symbolics.wrap(a_zu)) && isone(Symbolics.wrap(b_zu))
         lex_cart = Symbolics.LinearExpander(cart)
         a_cart, b_cart, islin_cart = lex_cart(cart)
         @test islin_cart && isone(Symbolics.wrap(a_cart)) && iszero(Symbolics.wrap(b_cart))

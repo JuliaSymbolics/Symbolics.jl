@@ -64,6 +64,9 @@ To go the other way, split a `CNum` into its parts:
 typeof(Complex(z)), reim(Complex(z))
 ```
 
+Expansion in a compound coordinate is structural. Use an atomic complex variable if the
+coordinate must be recognized after sums have been flattened.
+
 ## Differentiation
 
 Derivatives are computed on the raw expressions, and the result container is chosen from
@@ -82,7 +85,9 @@ Symbolics.jacobian([x^2, x * y], [x, y])
 Non-holomorphic projections (`real`, `imag`, `conj`, `abs`, `abs2`, `angle`, `hypot`)
 differentiate along real variables (`symtype(var) <: Real`) and stay unevaluated (or throw
 `DerivativeNotDefinedError` when `throw_no_derivative = true`) with respect to complex
-variables.
+variables. Vector norms `norm(v, p)` differentiate for finite nonzero real orders `p`
+(including `p = 1` and `p = 2`), and follow the same unevaluated or strict-error fallback
+for other orders such as `Inf`, `0`, or symbolic `p`.
 
 ## API
 

@@ -623,12 +623,33 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
             )
         end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.norm end => begin
-            add_buffer = SArgsT()
             arr = args[1]
-            for i in SymbolicUtils.stable_eachindex(arr)
-                push!(add_buffer, abs2(arr[i]))
+            idxs = SymbolicUtils.stable_eachindex(arr)
+            isempty(idxs) && return COMMON_ZERO
+            if length(args) == 1 || (SymbolicUtils.isconst(args[2]) && SymbolicUtils.unwrap_const(args[2]) == 2)
+                add_buffer = SArgsT()
+                for i in idxs
+                    push!(add_buffer, abs2(arr[i]))
+                end
+                arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))
+            elseif SymbolicUtils.isconst(args[2]) && SymbolicUtils.unwrap_const(args[2]) == 1
+                add_buffer = SArgsT()
+                for i in idxs
+                    push!(add_buffer, abs(arr[i]))
+                end
+                arg = SymbolicUtils.add_worker(VartypeT, add_buffer)
+            elseif SymbolicUtils.isconst(args[2]) &&
+                    (p_val = SymbolicUtils.unwrap_const(args[2])) isa Real &&
+                    isfinite(p_val) && !iszero(p_val)
+                inv_p = p_val isa Integer ? (1 // p_val) : inv(p_val)
+                add_buffer = SArgsT()
+                for i in idxs
+                    push!(add_buffer, abs(arr[i])^p_val)
+                end
+                arg = SymbolicUtils.add_worker(VartypeT, add_buffer)^inv_p
+            else
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
             end
-            arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))
         end
         BSImpl.ArrayOp(; output_idx) && if isempty(output_idx) end => begin
             # Some sort of `mapreduce`
@@ -1053,7 +1074,17 @@ _diff_raw(x::SymbolicT) = x
 _diff_raw(x) = Const{VartypeT}(unwrap(x))
 _diff_raw(z::Complex{Num}) = unwrap(CNum(z))
 
-is_complex_eltype(::Type{T}) where {T} = T <: Number && !(T <: Real)
+_is_complex_value(x) = x isa Complex || x isa CNum || (x isa SymbolicT && !(symtype(x) <: Real))
+
+function is_complex_sparsity_array(A::AbstractArray)
+    T = eltype(A)
+    (T <: Complex || T <: CNum) && return true
+    T <: Real && return false
+    for i in eachindex(A)
+        isassigned(A, i) && _is_complex_value(A[i]) && return true
+    end
+    return false
+end
 
 """
 $(SIGNATURES)
@@ -1373,10 +1404,10 @@ function jacobian_sparsity(
         f!, output::AbstractArray, input::AbstractArray,
         args...; kwargs...
     )
-    outT = is_complex_eltype(eltype(output)) ? CNum : Num
+    outT = is_complex_sparsity_array(output) ? CNum : Num
     exprs = similar(output, outT)
     fill!(exprs, zero(outT))
-    inT = is_complex_eltype(eltype(input)) ? Complex{Real} : Real
+    inT = is_complex_sparsity_array(input) ? Complex{Real} : Real
     vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     f!(exprs, vars, args...; kwargs...)
     return jacobian_sparsity(exprs, vars)
@@ -1504,7 +1535,7 @@ julia> Symbolics.hessian_sparsity(f, input)
 ```
 """
 function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool = true, kwargs...)
-    inT = is_complex_eltype(eltype(input)) ? Complex{Real} : Real
+    inT = is_complex_sparsity_array(input) ? Complex{Real} : Real
     vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     expr = f(vars, args...; kwargs...)
     return hessian_sparsity(expr, vars, full = full)

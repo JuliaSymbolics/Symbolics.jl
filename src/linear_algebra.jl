@@ -387,6 +387,9 @@ end
 
 Create a `LinearExpander`. If `strict == true`, `ex` occurring in the condition of `ifelse`
 will not be considered linear.
+
+Expansion in a compound coordinate is structural. Use an atomic complex variable if the
+coordinate must be recognized after sums have been flattened.
 """
 function LinearExpander(ex::SymbolicT; strict = false)
     return @match ex begin
