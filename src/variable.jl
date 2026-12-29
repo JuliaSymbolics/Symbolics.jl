@@ -183,29 +183,21 @@ function wrap_call_fastpath(mod, parse_result, sym)
     return Expr(:call, wrapperT, sym)
 end
 
-function handle_nonconcrete_symtype!(parse_result)
-    type = parse_result[:type]
-    if type == :Complex
-        parse_result[:type] = :(Complex{Real})
+function _normalize_complex_type_expr(ex)
+    ex === :Complex && return :(Complex{Real})
+    ex === Complex && return Complex{Real}
+    if Meta.isexpr(ex, :curly) &&
+            ex.args[1] in (:Array, :Vector, :Matrix, :Tuple, :FnType, Array, Vector, Matrix, Tuple, SymbolicUtils.FnType)
+        return Expr(:curly, ex.args[1], map(_normalize_complex_type_expr, @view ex.args[2:end])...)
     end
-    if Meta.isexpr(type, :curly)
-        if type.args[1] in (:Array, :Vector, :Matrix, Array, Vector, Matrix) && type.args[2] == :Complex
-            type.args[2] = :(Complex{Real})
-        end
-        if type.args[1] == :FnType || type.args[1] == SymbolicUtils.FnType
-            if Meta.isexpr(type.args[2], :curly) # Tuple{...}
-                for i in 2:length(type.args[2].args)
-                    if type.args[2].args[i] == :Complex
-                        type.args[2].args[i] = :(Complex{Real})
-                    end
-                end
-            end
-            if type.args[3] == :Complex
-                type.args[3] = :(Complex{Real})
-            end
-            for parse_arg in parse_result[:args]
-                handle_nonconcrete_symtype!(parse_arg)
-            end
+    return ex
+end
+
+function handle_nonconcrete_symtype!(parse_result)
+    parse_result[:type] = _normalize_complex_type_expr(parse_result[:type])
+    if haskey(parse_result, :args)
+        for parse_arg in parse_result[:args]
+            handle_nonconcrete_symtype!(parse_arg)
         end
     end
     return nothing
@@ -388,7 +380,7 @@ function SymbolicIndexingInterface.getname(x::Union{Num, Arr, Complex{Num}})
     return SymbolicIndexingInterface.getname(unwrap(x))
 end
 
-function SymbolicIndexingInterface.symbolic_evaluate(ex::Union{Num, Arr, BasicSymbolic, Equation, Inequality}, d::Dict; kwargs...)
+function SymbolicIndexingInterface.symbolic_evaluate(ex::Union{Num, CNum, Complex{Num}, Arr, BasicSymbolic, Equation, Inequality}, d::Dict; kwargs...)
     val = fixpoint_sub(ex, d; fold = Val(true), kwargs...)
     return _recursive_unwrap(val, Val(true))
 end
@@ -693,7 +685,8 @@ function renamed_metadata(metadata::Union{Nothing, SymbolicUtils.MetadataT}, nam
     error()
 end
 
-rename(x::Union{Num, Arr}, name) = wrap(rename(unwrap(x), name))
+rename(x::Union{Num, CNum, Arr}, name) = wrap(rename(unwrap(x), name))
+rename(x::Complex{Num}, name) = Complex(wrap(rename(unwrap(x), name)))
 
 function rename(x::BasicSymbolic{T}, newname::Symbol) where {T}
     return @match x begin

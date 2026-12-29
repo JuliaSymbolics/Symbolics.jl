@@ -122,20 +122,19 @@ function warn_load_latexify()
     return nothing
 end
 
-export Num
+export Num, CNum
 import MacroTools: splitdef
 include("wrapper-types.jl")
 
 @recompile_invalidations begin
     include("num.jl")
+    include("complex.jl")
 end
 function (s::SymbolicUtils.Substituter)(x::Num)
-    return Num(s(unwrap(x)))
+    return wrap(s(unwrap(x)))
 end
 
-
 include("rewrite-helpers.jl")
-include("complex.jl")
 
 """
     substitute(expr, s; fold=Val(false))
@@ -283,24 +282,27 @@ export partial_frac_decomposition
 # Hacks to make wrappers "nicer"
 const NumberTypes = Union{AbstractFloat, Integer, Complex{<:AbstractFloat}, Complex{<:Integer}}
 (::Type{T})(x::SymbolicUtils.BasicSymbolic) where {T <: NumberTypes} = throw(ArgumentError("Cannot convert Sym to $T since Sym is symbolic and $T is concrete. Use `substitute` to replace the symbolic unwraps."))
-for T in [Num, Complex{Num}]
+for T in (Num, CNum, Complex{Num})
     @eval begin
-        #(::Type{S})(x::$T) where {S<:Union{NumberTypes,AbstractArray}} = S(Symbolics.unwrap(x))::S
-
-        SymbolicUtils.simplify(n::$T; kw...) = $T(SymbolicUtils.simplify(unwrap(n); kw...))
-        SymbolicUtils.simplify_fractions(n::$T; kw...) = $T(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
-        SymbolicUtils.expand(n::$T) = $T(SymbolicUtils.expand(unwrap(n)))
-
         SymbolicUtils.Code.toexpr(x::$T) = SymbolicUtils.Code.toexpr(unwrap(x))
-
         SymbolicUtils.setmetadata(x::$T, t, v) = $T(SymbolicUtils.setmetadata(unwrap(x), t, v))
         SymbolicUtils.getmetadata(x::$T, t) = SymbolicUtils.getmetadata(unwrap(x), t)
         SymbolicUtils.hasmetadata(x::$T, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
-
         Broadcast.broadcastable(x::$T) = x
-        SymbolicUtils.scalarize(x::$T) = $T(scalarize(unwrap(x)))
     end
 end
+for T in (Num, CNum)
+    @eval begin
+        SymbolicUtils.simplify(n::$T; kw...) = wrap(SymbolicUtils.simplify(unwrap(n); kw...))
+        SymbolicUtils.simplify_fractions(n::$T; kw...) = wrap(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
+        SymbolicUtils.expand(n::$T) = wrap(SymbolicUtils.expand(unwrap(n)))
+        SymbolicUtils.scalarize(x::$T) = wrap(SymbolicUtils.scalarize(unwrap(x)))
+    end
+end
+SymbolicUtils.simplify(n::Complex{Num}; kw...) = Complex{Num}(SymbolicUtils.simplify(unwrap(n); kw...))
+SymbolicUtils.simplify_fractions(n::Complex{Num}; kw...) = Complex{Num}(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
+SymbolicUtils.expand(n::Complex{Num}) = Complex{Num}(SymbolicUtils.expand(unwrap(n)))
+SymbolicUtils.scalarize(x::Complex{Num}) = Complex{Num}(scalarize(real(x)), scalarize(imag(x)))
 
 # Symbolic solver
 include("solver/preprocess.jl")
@@ -640,7 +642,6 @@ function __init__()
         end
     end
     SymbolicUtils.hashcons(RootsOf, true)
-    SymbolicUtils.hashcons(IM, true)
     SymbolicUtils.hashcons(COMMON_ONE, true)
     SymbolicUtils.hashcons(COMMON_ZERO, true)
     SymbolicUtils.hashcons(IIP_OUTSYM, true)
@@ -658,7 +659,7 @@ include("distributions.jl")
 
 include("despecialize.jl")
 
-@public Arr, NAMESPACE_SEPARATOR, VariableDefaultValue, VariableSource
+@public Arr, NAMESPACE_SEPARATOR, SymbolicScalar, VariableDefaultValue, VariableSource
 @public _parse_vars, derivative, dstar_derivative, gradient, jacobian, sparsejacobian, dstar_jacobian, hessian, sparsehessian
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander
