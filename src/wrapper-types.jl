@@ -14,7 +14,7 @@ function set_where(subt, supert)
     end
 
     Ts = intersect(supert.args[2:end], Ss)
-    Expr(:where, supert, Ts...)
+    return Expr(:where, supert, Ts...)
 end
 
 function _get_type_name(x::Union{Symbol, Expr})
@@ -91,7 +91,7 @@ macro symbolic_wrap(expr)
     T = _get_type_name(sig.args[1])
     supertype = set_where(sig.args[1], sig.args[2])
 
-    quote
+    return quote
         $expr
 
         Symbolics.has_symwrapper(::Type{<:$supertype}) = true
@@ -111,7 +111,7 @@ Wrap the symbolic or non-symbolic value `x` in the appropriate wrapper type.
 """
 function wrap(x)
     T = SymbolicUtils.symtype(x)
-    Symbolics.has_symwrapper(T) ?
+    return Symbolics.has_symwrapper(T) ?
         Symbolics.wrapper_type(T)(x) : x
 end
 
@@ -153,9 +153,11 @@ function parse_args_list(args_list)
 end
 
 function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
-    @assert expr.head == :function || (expr.head == :(=) &&
-                                       expr.args[1] isa Expr &&
-                                       expr.args[1].head == :call)
+    @assert expr.head == :function || (
+        expr.head == :(=) &&
+            expr.args[1] isa Expr &&
+            expr.args[1].head == :call
+    )
 
     def = splitdef(expr)
 
@@ -171,7 +173,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
     else
         self = :nothing # LOL -- in this case the argument named nothing is passed nothing
     end
-    impl_name = Symbol(fname,"_", hash(string(args)*string(kwargs)))
+    impl_name = Symbol(fname, "_", hash(string(args) * string(kwargs)))
 
     function kwargname(kwarg)
         return if kwarg isa Expr && kwarg.head in (:kw, :(...), :(::))
@@ -205,7 +207,7 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
         # However later while emitting methods we omit the one
         # method where all arguments are (1) since those are
         # expected to be defined outside Symbolics
-        if arg isa Expr && arg.head == :(::)
+        return if arg isa Expr && arg.head == :(::)
             T = Base.eval(mod, arg.args[2])
             if has_symwrapper(T)
                 Ts = Any[T, SymbolicT, wrapper_type(T)]
@@ -264,17 +266,32 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
     signatures = Vector{Any}[]
     if !default_signatures
         for signature in args_list
-            length(signature) == length(args) || throw(ArgumentError(
-                "each argument signature must match the number of positional arguments"))
+            length(signature) == length(args) || throw(
+                ArgumentError(
+                    "each argument signature must match the number of positional arguments"
+                )
+            )
             Ts = Any[T isa Type ? T : Base.eval(mod, T) for T in signature]
-            all(T -> T isa Type, Ts) || throw(ArgumentError(
-                "argument signatures must contain types"))
+            all(T -> T isa Type, Ts) || throw(
+                ArgumentError(
+                    "argument signatures must contain types"
+                )
+            )
             all(i -> any(U -> Ts[i] <: U, types[i]), eachindex(Ts)) ||
                 throw(ArgumentError("argument signatures must use supported argument types"))
-            any(T -> T <: SymbolicT || is_wrapper_type(T) ||
-                (T <: AbstractArray && (T <: AbstractArray{<:SymbolicT} ||
-                    is_wrapped_array_eltype(T))), Ts) || throw(ArgumentError(
-                "each argument signature must include a symbolic argument"))
+            any(
+                T -> T <: SymbolicT || is_wrapper_type(T) ||
+                    (
+                    T <: AbstractArray && (
+                        T <: AbstractArray{<:SymbolicT} ||
+                            is_wrapped_array_eltype(T)
+                    )
+                ), Ts
+            ) || throw(
+                ArgumentError(
+                    "each argument signature must include a symbolic argument"
+                )
+            )
             push!(signatures, Ts)
         end
     end
@@ -414,5 +431,5 @@ macro wrapped(expr, wrap_arrays = true, block = :(begin end))
     if Meta.isexpr(wrap_arrays, :block)
         block, wrap_arrays = wrap_arrays, true
     end
-    esc(wrap_func_expr(__module__, expr, wrap_arrays, registration_signatures(block)))
+    return esc(wrap_func_expr(__module__, expr, wrap_arrays, registration_signatures(block)))
 end

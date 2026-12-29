@@ -100,8 +100,20 @@ end
     @test operation(Symbolics.unwrap(signature_unary(a))) === signature_unary
     @test isequal(signature_wrapped(a, b), a + b)
     @test_throws ArgumentError Symbolics.registration_signatures(:([Num]))
-    @test_throws ArgumentError Symbolics.registration_signatures(:(begin unknown = [] end))
-    @test_throws ArgumentError Symbolics.registration_signatures(:(begin signatures end))
+    @test_throws ArgumentError Symbolics.registration_signatures(
+        :(
+            begin
+                unknown = []
+            end
+        )
+    )
+    @test_throws ArgumentError Symbolics.registration_signatures(
+        :(
+            begin
+                signatures
+            end
+        )
+    )
     legacy = Expr(:block, Expr(:line, 1, :none), :(signatures = [Num]))
     @test Symbolics.registration_signatures(legacy) == :([Num])
     body = :(validate_signature(x::Real, y::Real) = x + y)

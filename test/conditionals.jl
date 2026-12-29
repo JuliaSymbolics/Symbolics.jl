@@ -15,7 +15,7 @@ Symbolics.@register_symbolic boom(v)
 
     # condition must be Bool-typed, branches share type/shape with `ifelse`
     @test symtype(unwrap(ifelse_branching(x > 0, x, y))) ==
-          symtype(unwrap(ifelse(x > 0, x, y)))
+        symtype(unwrap(ifelse(x > 0, x, y)))
 
     # literal condition folds to the taken branch (matches `ifelse`)
     @test isequal(ifelse_branching(true, x, 1 / x), x)
@@ -120,8 +120,11 @@ end
     # the eager call appears verbatim, the branching one as an `if`
     eager_code = build_function(ifelse_eager(x > 0, x, 1 / x), x; expression = Val{true})
     @test occursin("ifelse", string(eager_code))
-    branch_code = string(build_function(
-        ifelse_branching(x > 0, x, 1 / x), x; expression = Val{true}))
+    branch_code = string(
+        build_function(
+            ifelse_branching(x > 0, x, 1 / x), x; expression = Val{true}
+        )
+    )
     @test occursin("if", branch_code)
 end
 

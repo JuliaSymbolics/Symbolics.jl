@@ -54,13 +54,13 @@ function Symbolics.sympy_pythoncall_to_symbolics(sympy_expr, vars)
     # Check for infinity values
     sp = SymPyPythonCall._sympy_
     py_obj = sympy_expr isa SymPyPythonCall.Sym ? sympy_expr.o : sympy_expr
-    
+
     if Bool(SymPyPythonCall.PythonCall.pyeq(py_obj, sp.oo))
         return Inf
     elseif Bool(SymPyPythonCall.PythonCall.pyeq(py_obj, -sp.oo))
         return -Inf
     end
-    
+
     dict = Dict{Symbol, Any}()
     for v in vars
         dict[Symbol(v)] = v
@@ -69,13 +69,13 @@ function Symbolics.sympy_pythoncall_to_symbolics(sympy_expr, vars)
     # Convert Python/SymPy notation to Julia notation
     expr_str = string(sympy_expr)
     expr_str = replace(expr_str, "**" => "^")  # Convert exponentiation
-    Symbolics.parse_expr_to_symbolic(Meta.parse(expr_str), dict)
+    return Symbolics.parse_expr_to_symbolic(Meta.parse(expr_str), dict)
 end
 
 function Symbolics.sympy_pythoncall_linear_solve(A, b)
     A_sympy = map(symbolics_to_sympy_pythoncall, A)
     b_sympy = map(symbolics_to_sympy_pythoncall, b)
-    
+
     # Create equations: Ax = b -> Ax - b = 0
     vars_in_system = unique(vcat(Symbolics.get_variables(A), Symbolics.get_variables(b)))
     equations = []
@@ -84,18 +84,18 @@ function Symbolics.sympy_pythoncall_linear_solve(A, b)
         eq = lhs - b_sympy[i]
         push!(equations, eq)
     end
-    
+
     # Use high-level SymPyPythonCall solve function
     sol_sympy = SymPyPythonCall.solve(equations, [symbolics_to_sympy_pythoncall(v) for v in vars_in_system])
     all_expressions = vcat(vec(A), b)
     vars = Symbolics.get_variables(all_expressions)
-    [sympy_pythoncall_to_symbolics(s, vars) for s in sol_sympy]
+    return [sympy_pythoncall_to_symbolics(s, vars) for s in sol_sympy]
 end
 
 function Symbolics.sympy_pythoncall_algebraic_solve(expr, var)
     expr_sympy = expr isa AbstractVector ? map(symbolics_to_sympy_pythoncall, expr) : symbolics_to_sympy_pythoncall(expr)
     var_sympy = var isa AbstractVector ? map(symbolics_to_sympy_pythoncall, var) : symbolics_to_sympy_pythoncall(var)
-    
+
     # Use high-level SymPyPythonCall solve function
     sol_sympy = SymPyPythonCall.solve(expr_sympy, var_sympy)
     vars = var isa AbstractVector ? var : [var]
@@ -108,7 +108,7 @@ function Symbolics.sympy_pythoncall_integrate(expr, var)
     var_sympy = symbolics_to_sympy_pythoncall(var)
     # Use high-level SymPyPythonCall integrate function
     result_sympy = SymPyPythonCall.integrate(expr_sympy, var_sympy)
-    sympy_pythoncall_to_symbolics(result_sympy, Symbolics.get_variables(expr))
+    return sympy_pythoncall_to_symbolics(result_sympy, Symbolics.get_variables(expr))
 end
 
 function Symbolics.sympy_pythoncall_limit(expr, var, val)
@@ -117,14 +117,14 @@ function Symbolics.sympy_pythoncall_limit(expr, var, val)
     val_sympy = symbolics_to_sympy_pythoncall(val)
     # Use high-level SymPyPythonCall limit function
     result_sympy = SymPyPythonCall.limit(expr_sympy, var_sympy, val_sympy)
-    sympy_pythoncall_to_symbolics(result_sympy, Symbolics.get_variables(expr))
+    return sympy_pythoncall_to_symbolics(result_sympy, Symbolics.get_variables(expr))
 end
 
 function Symbolics.sympy_pythoncall_simplify(expr)
     expr_sympy = symbolics_to_sympy_pythoncall(expr)
     # Use high-level SymPyPythonCall simplify function
     result_sympy = SymPyPythonCall.simplify(expr_sympy)
-    sympy_pythoncall_to_symbolics(result_sympy, Symbolics.get_variables(expr))
+    return sympy_pythoncall_to_symbolics(result_sympy, Symbolics.get_variables(expr))
 end
 
 function Symbolics.sympy_pythoncall_ode_solve(expr, func, var)
@@ -145,7 +145,7 @@ function Symbolics.sympy_pythoncall_ode_solve(expr, func, var)
     push!(parsing_vars, value(var))
     push!(parsing_vars, operation(func_val))
     unwrapped_vars = unique(parsing_vars)
-    sympy_pythoncall_to_symbolics(sol_expr, unwrapped_vars)
+    return sympy_pythoncall_to_symbolics(sol_expr, unwrapped_vars)
 end
 
 end

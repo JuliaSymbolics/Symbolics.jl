@@ -117,14 +117,20 @@ end
 # versions, so no single reference string passes on all of them. Compare the set
 # of additive terms instead of the exact rendered string. (was equation5.txt)
 let
-    body = strip(replace(string(latexify(AA^2 + AA + 1 + X₁)),
-                         "\\begin{equation}" => "", "\\end{equation}" => ""))
-    @test sort(strip.(split(body, " + "))) == sort([
-        "1",
-        "AA\\left( x \\right)",
-        "X_1\\left( x \\right)",
-        "\\left( AA\\left( x \\right) \\right)^{2}",
-    ])
+    body = strip(
+        replace(
+            string(latexify(AA^2 + AA + 1 + X₁)),
+            "\\begin{equation}" => "", "\\end{equation}" => ""
+        )
+    )
+    @test sort(strip.(split(body, " + "))) == sort(
+        [
+            "1",
+            "AA\\left( x \\right)",
+            "X_1\\left( x \\right)",
+            "\\left( AA\\left( x \\right) \\right)^{2}",
+        ]
+    )
 end
 
 @test_reference "latexify_refs/equation_vec1.txt" latexify(
@@ -194,7 +200,7 @@ avg_expr = SU.term(avgf, x + y)
     # Create an expression that indexes a literal vector of symbolic expressions.
     # This mimics what happens in piecewise/ifelse expressions with vector results.
     vec_expr = Symbolics.value.(Symbolics.Num[2kp, 3kp^2, kp + 1])
-    getindex_term = SU.term(getindex, vec_expr, 1; type=SU.SymReal)
+    getindex_term = SU.term(getindex, vec_expr, 1; type = SU.SymReal)
     # This should not throw a MethodError about hasmetadata on Vector
     @test_nowarn latexify(getindex_term)
 end
@@ -305,12 +311,12 @@ end
     @test latexify(foo; env = :raw).s == raw"\mathtt{foo}\left( t \right)"
     @test latexify(foo_bar; env = :raw).s == raw"\mathtt{foo\_bar}\left( t \right)"
     @test latexify(D(foo); env = :raw).s ==
-          raw"\frac{\mathrm{d}\mathtt{foo}\left( t \right)}{\mathrm{d}t}"
+        raw"\frac{\mathrm{d}\mathtt{foo}\left( t \right)}{\mathrm{d}t}"
     @test latexify(foo^2; env = :raw).s ==
-          raw"\left( \mathtt{foo}\left( t \right) \right)^{2}"
+        raw"\left( \mathtt{foo}\left( t \right) \right)^{2}"
     # SymbolicUtils sorts foo before foo_bar, including when foo is negative.
     @test latexify(foo - foo_bar; env = :raw).s ==
-          raw"\mathtt{foo}\left( t \right) - \mathtt{foo\_bar}\left( t \right)"
+        raw"\mathtt{foo}\left( t \right) - \mathtt{foo\_bar}\left( t \right)"
     @test latexify(foo_bar - foo; env = :raw).s ==
-          raw" - \mathtt{foo}\left( t \right) + \mathtt{foo\_bar}\left( t \right)"
+        raw" - \mathtt{foo}\left( t \right) + \mathtt{foo\_bar}\left( t \right)"
 end
