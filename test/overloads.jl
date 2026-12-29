@@ -481,6 +481,22 @@ end
         @test repr(dot(coeffs, w)) == repr(foldl(+, terms; init = Num(0)))
         @test repr(only([coeffs';] * w)) == repr(foldl(+, terms; init = Num(0)))
     end
+    # the check for adding at once never throws where term by term addition does not
+    r = Num.(Rational{Int8}[100, 100, 1])
+    @test isequal(sum(r), sum(identity, r))
+    # large arrays are added pairwise, not from left to right
+    large = fill(Num(0), 2048)
+    large[[1, 2, 1025, 1026]] = Num[0 // 1, typemax(Int) // 2, 1 // 1, -1 // 1]
+    @test isequal(sum(large), sum(identity, large))
+    large = Num[(0.1 + 1.0e-3i) * X[1] for i in 1:2048]
+    @test repr(sum(large)) == repr(sum(identity, large))
+    # numeric products keep their own arithmetic
+    N = transpose(fill(Int8(100), 3, 1))
+    @test isequal(mul!(Vector{Num}(undef, 1), N, ones(Int8, 3)), Num.(N * ones(Int8, 3)))
+    # an empty product needs no memory for the inner dimension
+    P, Q, C = Matrix{Num}(undef, 0, 10^6), Matrix{Num}(undef, 10^6, 0), Matrix{Num}(undef, 0, 0)
+    mul!(C, P, Q)
+    @test (@allocated mul!(C, P, Q)) < 10^5
     # a destination that is also an input
     y, z = copy(X), copy(X)
     B = ones(4, 4)

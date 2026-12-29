@@ -466,16 +466,17 @@ function Base.convert(::Type{Num}, x::BasicSymbolic{VartypeT})
 end
 
 # Adding terms to a symbolic sum one at a time copies the sum each time, which is quadratic
-# in its length, so reductions over dense arrays add all their terms at once. Up to two terms
-# go to the generic methods, which also decide the type and sign of a zero result. The generic
-# `dot` and matrix products start from zero, so their terms do too.
-_add_all(terms) = Num(_order_matters(terms) ? foldl(+, terms) : SymbolicUtils.add_worker(VartypeT, terms))
+# in its length, so reductions over dense arrays add all their terms at once. Where that could
+# give another result they call the generic method instead, as they do for up to two terms,
+# which also decides the type and sign of a zero result. The generic `dot` and matrix products
+# start from zero, so their terms do too.
+_add_all(terms) = _order_matters(terms) ? nothing : Num(SymbolicUtils.add_worker(VartypeT, terms))
 
-# Whether adding `terms` one at a time can give another result than adding them at once. It
-# cannot if there are no quotients, which combine differently, and coefficients of like terms
-# are exact, of one type and never cancel: a floating point sum depends on the order, and a
-# coefficient that reaches zero, or an inexact one, loses its number type part of the way
-# through.
+# Whether adding `terms` one at a time, in whatever order the generic method uses, can give
+# another result than adding them at once. It cannot if there are no quotients, which combine
+# differently, and coefficients of like terms are `Int`s that never cancel: other sums can
+# depend on the order or throw, and a coefficient that reaches zero, or an inexact one, loses
+# its number type part of the way through.
 function _order_matters(terms)
     coeffs = Dict{Any, Number}()
     for term in terms
@@ -502,10 +503,13 @@ end
 
 function _order_matters!(coeffs, key, coeff)
     previous = get(coeffs, key, nothing)
-    total = coeffs[key] = previous === nothing ? coeff : previous + coeff
-    iszero(total) && return true
-    previous === nothing && return false
-    return !(coeff isa Union{Int, Rational{Int}} && typeof(previous) === typeof(coeff))
+    if previous === nothing
+        coeffs[key] = coeff
+        return iszero(coeff)
+    end
+    previous isa Int && coeff isa Int || return true
+    total = coeffs[key] = previous + coeff
+    return iszero(total)
 end
 
 _is_inexact_one(coeff) = !(coeff isa Int) && isone(coeff)
@@ -519,17 +523,23 @@ function _like_term_key(term)
 end
 
 function Base.sum(xs::StridedArray{Num}; dims = :, kw...)
-    dims isa Colon && isempty(kw) && length(xs) > 2 || return sum(identity, xs; dims, kw...)
-    return _add_all(SymbolicT[unwrap(x) for x in xs])
+    if dims isa Colon && isempty(kw) && length(xs) > 2
+        total = _add_all(SymbolicT[unwrap(x) for x in xs])
+        total === nothing || return total
+    end
+    return sum(identity, xs; dims, kw...)
 end
 
 function _dot(x, y)
-    length(x) == length(y) > 2 || return invoke(LinearAlgebra.dot, Tuple{AbstractArray, AbstractArray}, x, y)
-    terms = SymbolicT[COMMON_ZERO]
-    for (a, b) in zip(x, y)
-        push!(terms, unwrap(a * b))
+    if length(x) == length(y) > 2
+        terms = SymbolicT[COMMON_ZERO]
+        for (a, b) in zip(x, y)
+            push!(terms, unwrap(a * b))
+        end
+        total = _add_all(terms)
+        total === nothing || return total
     end
-    return _add_all(terms)
+    return invoke(LinearAlgebra.dot, Tuple{AbstractArray, AbstractArray}, x, y)
 end
 LinearAlgebra.dot(x::StridedVector{Num}, y::StridedVector{Num}) = _dot(x, y)
 LinearAlgebra.dot(x::StridedVector{Num}, y::StridedVector{<:Real}) = _dot(x, y)
@@ -540,11 +550,12 @@ const _MaybeAdjStridedMatrix = Union{
     LinearAlgebra.Transpose{<:Real, <:StridedMatrix},
 }
 _root(x) = parent(x) === x ? x : _root(parent(x))
-# Wrong sizes and a destination that shares storage with an input are left to the generic
-# methods.
+# Numeric products, which have their own arithmetic, empty destinations, wrong sizes and a
+# destination that shares storage with an input are left to the generic methods.
 function _can_add_all(C, A, B)
-    return size(A, 2) > 2 && size(A, 2) == size(B, 1) && size(C, 1) == size(A, 1) &&
-        size(C, 2) == size(B, 2) && _root(C) !== _root(A) && _root(C) !== _root(B)
+    return (eltype(A) === Num || eltype(B) === Num) && !isempty(C) && size(A, 2) > 2 &&
+        size(A, 2) == size(B, 1) && size(C, 1) == size(A, 1) && size(C, 2) == size(B, 2) &&
+        _root(C) !== _root(A) && _root(C) !== _root(B)
 end
 function _mul_num!(C, A, B)
     terms = fill(COMMON_ZERO, size(A, 2) + 1)
@@ -552,22 +563,24 @@ function _mul_num!(C, A, B)
         for j in axes(A, 2)
             terms[j + 1] = unwrap(A[i, j] * B[j, k])
         end
-        C[i, k] = _add_all(terms)
+        total = _add_all(terms)
+        total === nothing && return false
+        C[i, k] = total
     end
-    return C
+    return true
 end
 function LinearAlgebra.mul!(
         y::StridedVector{Num}, A::_MaybeAdjStridedMatrix, x::StridedVector{<:Real},
         α::Number, β::Number
     )
-    isone(α) && iszero(β) && _can_add_all(y, A, x) && return _mul_num!(y, A, x)
+    isone(α) && iszero(β) && _can_add_all(y, A, x) && _mul_num!(y, A, x) && return y
     return invoke(LinearAlgebra.mul!, Tuple{AbstractVector, AbstractVecOrMat, AbstractVector, Number, Number}, y, A, x, α, β)
 end
 function LinearAlgebra.mul!(
         C::StridedMatrix{Num}, A::_MaybeAdjStridedMatrix, B::_MaybeAdjStridedMatrix,
         α::Number, β::Number
     )
-    isone(α) && iszero(β) && _can_add_all(C, A, B) && return _mul_num!(C, A, B)
+    isone(α) && iszero(β) && _can_add_all(C, A, B) && _mul_num!(C, A, B) && return C
     return invoke(LinearAlgebra.mul!, Tuple{AbstractMatrix, AbstractVecOrMat, AbstractVecOrMat, Number, Number}, C, A, B, α, β)
 end
 
