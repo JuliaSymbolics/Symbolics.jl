@@ -7,6 +7,20 @@ let mod = @__MODULE__, expr = :(@register_symbolic benchmark_register_five(a, b,
     SUITE["macroexpand/register_symbolic/5"] = @benchmarkable macroexpand($mod, $expr)
 end
 
+let
+    @variables x
+    scalar = x^2 + sin(x^2)
+    shared = x
+    for _ in 1:7
+        shared = sin(shared) + cos(shared)
+    end
+    dense = [sin(shared + i) for i in 1:40]
+
+    suite = SUITE["build_function"] = BenchmarkGroup()
+    suite["scalar"] = @benchmarkable build_function($scalar, $x; cse = true)
+    suite["shared_dense"] = @benchmarkable build_function($dense, $x; cse = true)
+end
+
 # ── matrix / linear-algebra ───────────────────────────────────────────────────
 
 vars = @variables a, b, c, d, e, f, g, h, i
