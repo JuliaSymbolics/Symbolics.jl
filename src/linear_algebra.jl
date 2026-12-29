@@ -9,11 +9,22 @@ function nterms(t::SymbolicT, cache::Base.IdDict{SymbolicT, Int} = Base.IdDict{S
 end
 nterms(t::Num) = nterms(unwrap(t))
 nterms(t::Num, cache) = nterms(unwrap(t), cache)
+function nterms(t::Complex{Num})
+    return _iszero(imag(t)) ? nterms(real(t)) : nterms(real(t)) + nterms(imag(t))
+end
+function nterms(t::Complex{Num}, cache)
+    return _iszero(imag(t)) ? nterms(real(t), cache) : nterms(real(t), cache) + nterms(imag(t), cache)
+end
+
+@inline is_structural_zero(x) = _iszero(x)
+@inline is_structural_zero(x::Num) = _iszero(unwrap(x))
+@inline is_structural_zero(x::Complex{Num}) = _iszero(unwrap(real(x))) && _iszero(unwrap(imag(x)))
 
 """
     sym_lu(A; check = true)
 
-LU factorization of a matrix of [`Num`](@ref) with soft (expression-size) pivoting.
+LU factorization of a matrix of [`Num`](@ref) or `Complex{Num}` with soft
+(expression-size) pivoting.
 
 At each column `k`, the pivot row is chosen as the eligible entry with the fewest
 symbolic terms (`nterms`). A pivot that is symbolically nonzero can evaluate to zero
@@ -26,11 +37,11 @@ Floating-point evaluation can lose accuracy or range. Laplace expansion costs gr
 factorially with matrix size. For a numeric result, substitute into `A` and `b`
 first and solve the resulting numeric system with backslash.
 """
-function sym_lu(A::AbstractMatrix{Num}; check = true)
+function sym_lu(A::AbstractMatrix{T}; check = true) where {T <: RCNum}
     nterms_cache = Base.IdDict{SymbolicT, Int}()
     SINGULAR = typemax(Int)
     m, n = size(A)
-    F = Matrix{Num}(undef, size(A)...)
+    F = Matrix{T}(undef, size(A)...)
     copyto!(F, A)
     minmn = min(m, n)
     p = Vector{LinearAlgebra.BlasInt}(undef, minmn)
@@ -39,7 +50,7 @@ function sym_lu(A::AbstractMatrix{Num}; check = true)
         kp = k
         amin = SINGULAR
         for i in k:m
-            absi = _iszero(F[i, k]) ? SINGULAR : nterms(F[i, k], nterms_cache)
+            absi = is_structural_zero(F[i, k]) ? SINGULAR : nterms(F[i, k], nterms_cache)
             if absi < amin
                 kp = i
                 amin = absi
@@ -98,7 +109,8 @@ Solve equation(s) `eqs` for a set of variables `vars`.
 Assumes `length(eqs) == length(vars)`
 
 Currently only works if all equations are linear. `check` if the expr is linear
-w.r.t `vars`.
+w.r.t `vars`. Decoupled systems are automatically partitioned into independent
+subsystems before factorization.
 
 # Examples
 ```jldoctest
@@ -148,6 +160,190 @@ symbolic_linear_solve(eq::Equation, var::T; x...) where {T <: AbstractArray} = s
 symbolic_linear_solve(eq::T, var::Num; x...) where {T <: AbstractArray} = first(symbolic_linear_solve(eq, [var]; x...))
 
 
+function union_find_root!(parent::Vector{Int}, index::Int)
+    root = index
+    @inbounds while parent[root] != root
+        root = parent[root]
+    end
+    @inbounds while parent[index] != root
+        next_index = parent[index]
+        parent[index] = root
+        index = next_index
+    end
+    return root
+end
+
+function system_blocks(A::AbstractMatrix)
+    Base.require_one_based_indexing(A)
+    n = LinearAlgebra.checksquare(A)
+    blocks = Tuple{Vector{Int}, Vector{Int}}[]
+    n == 0 && return blocks, true
+    if n == 1
+        is_structural_zero(A[1, 1]) && return blocks, false
+        push!(blocks, ([1], [1]))
+        return blocks, true
+    end
+    parent = Vector{Int}(undef, 2n)
+    @inbounds for i in 1:(2n)
+        parent[i] = i
+    end
+    @inbounds for col in 1:n
+        for row in 1:n
+            is_structural_zero(A[row, col]) && continue
+            row_root = union_find_root!(parent, row)
+            col_root = union_find_root!(parent, n + col)
+            row_root == col_root || (parent[row_root] = col_root)
+        end
+    end
+
+    root_to_block = zeros(Int, 2n)
+    block_rows = Vector{Vector{Int}}()
+    @inbounds for row in 1:n
+        root = union_find_root!(parent, row)
+        block_id = root_to_block[root]
+        if block_id == 0
+            push!(block_rows, Int[row])
+            root_to_block[root] = length(block_rows)
+        else
+            push!(block_rows[block_id], row)
+        end
+    end
+
+    nblocks = length(block_rows)
+    block_cols = [Int[] for _ in 1:nblocks]
+    @inbounds for col in 1:n
+        root = union_find_root!(parent, n + col)
+        block_id = root_to_block[root]
+        block_id == 0 && return blocks, false
+        push!(block_cols[block_id], col)
+    end
+
+    @inbounds for i in 1:nblocks
+        length(block_rows[i]) == length(block_cols[i]) || return blocks, false
+    end
+
+    sizehint!(blocks, nblocks)
+    @inbounds for i in 1:nblocks
+        push!(blocks, (block_rows[i], block_cols[i]))
+    end
+    return blocks, true
+end
+
+function permutation_sign!(visited::BitVector, perm::Vector{Int})
+    n = length(perm)
+    sign = 1
+    @inbounds for i in 1:n
+        visited[i] && continue
+        j = i
+        cycle_len = 0
+        while !visited[j]
+            visited[j] = true
+            j = perm[j]
+            cycle_len += 1
+        end
+        if iseven(cycle_len)
+            sign = -sign
+        end
+    end
+    return sign
+end
+
+function block_permutation_sign(blocks::Vector{Tuple{Vector{Int}, Vector{Int}}}, n::Int)
+    perm = Vector{Int}(undef, n)
+    visited = falses(n)
+    k = 0
+    @inbounds for (br, _) in blocks
+        for r in br
+            k += 1
+            perm[k] = r
+        end
+    end
+    sign = permutation_sign!(visited, perm)
+    k = 0
+    @inbounds for (_, bc) in blocks
+        for c in bc
+            k += 1
+            perm[k] = c
+        end
+    end
+    fill!(visited, false)
+    return sign * permutation_sign!(visited, perm)
+end
+
+@inline function solve_scalar_entry(a::Num, rhs::Num, do_simplify::Bool)
+    _iszero(unwrap(rhs)) && return Num(COMMON_ZERO)
+    val = _isone(unwrap(a)) ? rhs : rhs / a
+    return do_simplify ? SymbolicUtils.simplify_fractions(val) : val
+end
+
+@inline function solve_scalar_entry(a::Num, rhs::SymbolicT, do_simplify::Bool)
+    _iszero(rhs) && return COMMON_ZERO
+    au = unwrap(a)
+    val = _isone(au) ? rhs : rhs / au
+    return do_simplify ? SymbolicUtils.simplify_fractions(val) : val
+end
+
+function solve_blocks(
+        A::AbstractMatrix{Num},
+        b::AbstractVector{T},
+        blocks::Vector{Tuple{Vector{Int}, Vector{Int}}},
+        do_simplify::Bool,
+    ) where {T <: Union{Num, SymbolicT}}
+    n = size(A, 1)
+    sol = Vector{T}(undef, n)
+    for (br, bc) in blocks
+        if length(br) == 1
+            r = @inbounds br[1]
+            c = @inbounds bc[1]
+            a = @inbounds A[r, c]
+            is_structural_zero(a) && throw(SingularException(r))
+            @inbounds sol[c] = solve_scalar_entry(a, b[r], do_simplify)
+        else
+            block_sol = sym_lu(@view(A[br, bc])) \ b[br]
+            if do_simplify
+                map!(SymbolicUtils.simplify_fractions, block_sol, block_sol)
+            end
+            @inbounds for (k, c) in enumerate(bc)
+                sol[c] = block_sol[k]
+            end
+        end
+    end
+    return sol
+end
+
+function solve_blocks(
+        A::AbstractMatrix{Num},
+        b::AbstractMatrix{T},
+        blocks::Vector{Tuple{Vector{Int}, Vector{Int}}},
+        do_simplify::Bool,
+    ) where {T <: Union{Num, SymbolicT}}
+    n = size(A, 1)
+    ncols = size(b, 2)
+    sol = Matrix{T}(undef, n, ncols)
+    for (br, bc) in blocks
+        if length(br) == 1
+            r = @inbounds br[1]
+            c = @inbounds bc[1]
+            a = @inbounds A[r, c]
+            is_structural_zero(a) && throw(SingularException(r))
+            @inbounds for j in 1:ncols
+                sol[c, j] = solve_scalar_entry(a, b[r, j], do_simplify)
+            end
+        else
+            block_sol = sym_lu(@view(A[br, bc])) \ b[br, :]
+            if do_simplify
+                map!(SymbolicUtils.simplify_fractions, block_sol, block_sol)
+            end
+            @inbounds for j in 1:ncols
+                for (k, c) in enumerate(bc)
+                    sol[c, j] = block_sol[k, j]
+                end
+            end
+        end
+    end
+    return sol
+end
+
 function _solve(A::AbstractMatrix{SymbolicT}, b, do_simplify)
     return _solve(Num.(A), b, do_simplify)
 end
@@ -157,6 +353,13 @@ function _solve(A::AbstractMatrix{Num}, b::Union{AbstractArray{Num}, AbstractArr
     end
     for i in eachindex(b)
         b[i] = SymbolicUtils.quick_cancel(b[i])
+    end
+    if size(A, 1) == size(A, 2) > 1 && size(b, 1) == size(A, 1) && (b isa AbstractVector || b isa AbstractMatrix)
+        Base.require_one_based_indexing(A, b)
+        blocks, balanced = system_blocks(A)
+        if balanced && length(blocks) > 1
+            return solve_blocks(A, b, blocks, Bool(do_simplify))
+        end
     end
     sol = sym_lu(A) \ b
     return do_simplify ? SymbolicUtils.simplify_fractions.(sol) : sol
@@ -214,25 +417,87 @@ end
 
 minor(B, j) = @view B[2:end, 1:size(B, 2) .!= j]
 minor(B, i, j) = @view B[1:size(B, 1) .!= i, 1:size(B, 2) .!= j]
-function LinearAlgebra.det(A::AbstractMatrix{<:RCNum}; laplace = true)
-    if laplace
-        n = LinearAlgebra.checksquare(A)
-        if n == 1
-            return A[1, 1]
-        elseif n == 2
-            return A[1, 1] * A[2, 2] - A[1, 2] * A[2, 1]
-        else
-            return sum(
-                (-1)^(1 + j) * A[1, j] * det(minor(A, j), laplace = true)
-                    for j in axes(A, 2)
-            )
-        end
+function det_laplace(A::AbstractMatrix{T})::T where {T <: RCNum}
+    n = size(A, 1)
+    if n == 1
+        return A[1, 1]
+    elseif n == 2
+        return A[1, 1] * A[2, 2] - A[1, 2] * A[2, 1]
     else
-        if istriu(A) || istril(A)
-            return det(UpperTriangular(A))
-        end
-        return det(lu(A; check = false))
+        return sum(
+            (-1)^(1 + j) * A[1, j] * det_laplace(minor(A, j))
+                for j in axes(A, 2)
+        )
     end
+end
+
+det_lu(A::AbstractMatrix{<:RCNum}) = det(sym_lu(A; check = false))
+
+function multiply_block_dets(::Type{Num}, block_dets::Vector{Num}, sign::Int)
+    factors = SArgsT()
+    sizehint!(factors, length(block_dets))
+    for d in block_dets
+        push!(factors, unwrap(d))
+    end
+    res = SymbolicUtils.mul_worker(VartypeT, factors)
+    return sign < 0 ? Num(-res) : Num(res)
+end
+
+function multiply_block_dets(::Type{T}, block_dets::Vector{T}, sign::Int) where {T <: RCNum}
+    acc = block_dets[1]
+    for i in 2:length(block_dets)
+        acc = acc * block_dets[i]
+    end
+    return sign < 0 ? -acc : acc
+end
+
+function det_blocks(
+        A::AbstractMatrix{T},
+        blocks::Vector{Tuple{Vector{Int}, Vector{Int}}},
+        laplace::Bool,
+    ) where {T <: RCNum}
+    block_dets = Vector{T}(undef, length(blocks))
+    for (idx, (br, bc)) in enumerate(blocks)
+        k = length(br)
+        d = if k == 1
+            @inbounds A[br[1], bc[1]]
+        elseif k == 2 && laplace
+            @inbounds A[br[1], bc[1]] * A[br[2], bc[2]] - A[br[1], bc[2]] * A[br[2], bc[1]]
+        else
+            sub = @view A[br, bc]
+            if istriu(sub) || istril(sub)
+                det(UpperTriangular(sub))
+            else
+                laplace ? det_laplace(sub) : det_lu(sub)
+            end
+        end
+        is_structural_zero(d) && return zero(d)
+        @inbounds block_dets[idx] = d
+    end
+    sign = block_permutation_sign(blocks, size(A, 1))
+    return multiply_block_dets(T, block_dets, sign)
+end
+
+function LinearAlgebra.det(A::AbstractMatrix{<:RCNum}; laplace = true)
+    Base.require_one_based_indexing(A)
+    n = LinearAlgebra.checksquare(A)
+    if n == 0
+        return eltype(A) === Complex{Num} ? one(Complex{Num}) : one(Num)
+    elseif n == 1
+        return A[1, 1]
+    elseif istriu(A) || istril(A)
+        return det(UpperTriangular(A))
+    elseif n == 2 && laplace
+        return A[1, 1] * A[2, 2] - A[1, 2] * A[2, 1]
+    end
+    if n > 2
+        blocks, balanced = system_blocks(A)
+        balanced || return zero(A[1, 1])
+        if length(blocks) > 1
+            return det_blocks(A, blocks, Bool(laplace))
+        end
+    end
+    return laplace ? det_laplace(A) : det_lu(A)
 end
 
 Base.inv(A::AbstractMatrix{<:RCNum}; laplace = true) = _invl(A; laplace = laplace)
