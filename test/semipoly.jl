@@ -569,3 +569,27 @@ end
     @test isequal(mapping[x[3]], x[4])
     @test SymbolicUtils._iszero(resid)
 end
+
+@testset "Mixed real/complex array wrapping in semilinear and semiquadratic forms" begin
+    @variables xr::Real yr::Real zc::Complex
+
+    A_real, c_real = semilinear_form([2xr + yr, 3xr + 1], [xr])
+    @test eltype(A_real) === Num
+    @test c_real isa Vector{Num}
+    @test isequal(collect(A_real), Num[2; 3;;])
+    @test isequal(c_real, Num[yr, 1])
+
+    A_mixed, c_mixed = semilinear_form([2xr + yr, im * xr + zc], [xr])
+    @test eltype(A_mixed) === CNum
+    @test c_mixed isa Vector{CNum}
+    @test isequal(collect(A_mixed), CNum[2; im;;])
+    @test isequal(c_mixed, CNum[yr, zc])
+
+    A1, B2, v2, cq = semiquadratic_form([xr^2 + yr, im * xr^2 + zc], [xr])
+    @test eltype(A1) === Num
+    @test eltype(B2) === CNum
+    @test v2 isa Vector{Num}
+    @test cq isa Vector{CNum}
+    @test isequal(collect(B2), CNum[1; im;;])
+    @test isequal(cq, CNum[yr, zc])
+end

@@ -1053,21 +1053,7 @@ _diff_raw(x::SymbolicT) = x
 _diff_raw(x) = Const{VartypeT}(unwrap(x))
 _diff_raw(z::Complex{Num}) = unwrap(CNum(z))
 
-function _wrap_diff_result(A::AbstractArray{SymbolicT})
-    if all(_is_real_symtype, A)
-        out = similar(A, Num)
-        for i in eachindex(A, out)
-            out[i] = Num(A[i], Val(false))
-        end
-        return out
-    else
-        out = similar(A, CNum)
-        for i in eachindex(A, out)
-            out[i] = CNum(A[i], Val(false))
-        end
-        return out
-    end
-end
+is_complex_eltype(::Type{T}) where {T} = T <: Number && !(T <: Real)
 
 """
 $(SIGNATURES)
@@ -1084,7 +1070,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 function derivative(O, var; simplify = false, kwargs...)
     d(o) = expand_derivatives(Differential(var)(_diff_raw(o)), simplify; kwargs...)
     return if O isa AbstractArray
-        _wrap_diff_result(SymbolicT[d(o) for o in O])
+        wrap_symbolic_array(SymbolicT[d(o) for o in O])
     else
         wrap(d(O))
     end
@@ -1109,7 +1095,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
     O = _diff_raw(O)
-    return _wrap_diff_result(SymbolicT[expand_derivatives(Differential(vars[vi])(O), simplify; kwargs...) for vi in eachindex(vars)])
+    return wrap_symbolic_array(SymbolicT[expand_derivatives(Differential(vars[vi])(O), simplify; kwargs...) for vi in eachindex(vars)])
 end
 
 """
@@ -1198,7 +1184,7 @@ end
 function jacobian(ops, vars; simplify = false, kwargs...)
     ops, vars = _normalize_jacobian_args(ops, vars)
     _res = jacobian(ops, vars; simplify = simplify, scalarize = Val(false), kwargs...)
-    return _wrap_diff_result(_res)
+    return wrap_symbolic_array(_res)
 end
 
 function faster_maybe_scalarize!(arg::Vector)
@@ -1255,7 +1241,7 @@ function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::Abstr
     for (i, j) in zip(I, J)
         push!(exprs, expand_derivatives(Differential(vars[j])(_diff_raw(ops[i])), simplify; kwargs...))
     end
-    return _wrap_diff_result(exprs)
+    return wrap_symbolic_array(exprs)
 end
 
 """
@@ -1387,10 +1373,10 @@ function jacobian_sparsity(
         f!, output::AbstractArray, input::AbstractArray,
         args...; kwargs...
     )
-    outT = eltype(output) <: Complex ? CNum : Num
+    outT = is_complex_eltype(eltype(output)) ? CNum : Num
     exprs = similar(output, outT)
     fill!(exprs, zero(outT))
-    inT = eltype(input) <: Complex ? Complex{Real} : Real
+    inT = is_complex_eltype(eltype(input)) ? Complex{Real} : Real
     vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     f!(exprs, vars, args...; kwargs...)
     return jacobian_sparsity(exprs, vars)
@@ -1428,7 +1414,7 @@ function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
             H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
         end
     end
-    return _wrap_diff_result(H)
+    return wrap_symbolic_array(H)
 end
 
 hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
@@ -1518,7 +1504,7 @@ julia> Symbolics.hessian_sparsity(f, input)
 ```
 """
 function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool = true, kwargs...)
-    inT = eltype(input) <: Complex ? Complex{Real} : Real
+    inT = is_complex_eltype(eltype(input)) ? Complex{Real} : Real
     vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     expr = f(vars, args...; kwargs...)
     return hessian_sparsity(expr, vars, full = full)
@@ -1603,7 +1589,7 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
         exprs[k] = expr
         prev_j = j
     end
-    return _wrap_diff_result(exprs)
+    return wrap_symbolic_array(exprs)
 end
 
 #######################################################################################################################

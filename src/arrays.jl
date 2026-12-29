@@ -80,6 +80,18 @@ SymbolicUtils.infer_vartype(::Type{Arr{T, N}}) where {T, N} = VartypeT
 function (s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T, N}
     return wrap(s(unwrap(x)))
 end
+function (s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T <: Union{SymbolicScalar, Complex{Num}}, N}
+    return wrap(s(unwrap(x)))
+end
+function (s::SymbolicUtils.Substituter)(ex::AbstractArray{<:Union{SymbolicScalar, Complex{Num}}})
+    return promote_array_eltype([s(x) for x in ex])
+end
+function (s::SymbolicUtils.Substituter)(ex::SparseArrays.SparseMatrixCSC{<:Union{SymbolicScalar, Complex{Num}}})
+    I, J, V = SparseArrays.findnz(ex)
+    V = s(V)
+    m, n = size(ex)
+    return SparseArrays.sparse(I, J, V, m, n)
+end
 
 maybewrap(T) = has_symwrapper(T) ? wrapper_type(T) : T
 # These methods allow @wrapped methods to be more specific and not overwrite

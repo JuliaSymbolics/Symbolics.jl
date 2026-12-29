@@ -3,6 +3,7 @@ using Symbolics
 using SymbolicUtils
 using SpecialFunctions
 using LinearAlgebra
+using SparseArrays
 
 
 @testset "historical complex issue regressions" begin
@@ -220,5 +221,34 @@ using LinearAlgebra
         @test Symbolics.is_derivative(expand_derivatives(Dz(conj(z))))
         @test Symbolics.is_derivative(expand_derivatives(Dz(real(z))))
         @test Symbolics.is_derivative(expand_derivatives(Dz(imag(z))))
+    end
+
+    @testset "array substitution preserves concrete wrapper eltype for linear solve" begin
+        @variables x::Real y::Real z::Complex w::Complex
+
+        S = substitute([x 1; 2 y], Dict(x => z))
+        @test S isa Matrix{CNum}
+        sol = S \ [1, 2]
+        @test sol isa Vector{CNum}
+        sol_num = Symbolics.value.(substitute(sol, Dict(z => 1 + 2im, y => 3); fold = Val(true)))
+        @test sol_num ≈ [1 + 2im 1; 2 3] \ [1, 2]
+
+        @test substitute([x, y], Dict(x => z)) isa Vector{CNum}
+        @test substitute([x, y], Dict(x => y)) isa Vector{Num}
+        @test substitute([x 1; 2 y], Dict(x => y)) isa Matrix{Num}
+        @test substitute([x 1; 2 y], Dict(x => 1 + 2im)) isa Matrix{CNum}
+
+        Sn_real = substitute([x 1; 2 y], Dict(x => 1.5, y => 3.0); fold = Val(true))
+        @test Sn_real isa Matrix{Num}
+        @test Symbolics.value.(Sn_real) == [1.5 1; 2 3.0]
+
+        Sn_cplx = substitute([x 1; 2 y], Dict(x => 1 + 2im, y => 3.0); fold = Val(true))
+        @test Sn_cplx isa Matrix{CNum}
+        @test Symbolics.value.(Sn_cplx) == [1 + 2im 1; 2 3.0]
+
+        @test substitute(sparse([x 1; 2 y]), Dict(x => z)) isa SparseMatrixCSC{CNum}
+        @test substitute([Complex(x, y), Complex(y, y)], Dict(x => z)) isa Vector{CNum}
+        @test substitute([z 1; 2 w], Dict(z => x, w => y)) isa Matrix{Num}
+        @test substitute([z 1; 2 w], Dict(z => x)) isa Matrix{CNum}
     end
 end

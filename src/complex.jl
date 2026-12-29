@@ -23,6 +23,34 @@ function wrap(x::SymbolicT)
 end
 wrap(x::Complex{Num}) = x
 
+function promote_array_eltype(res::AbstractArray)
+    (isempty(res) || isconcretetype(eltype(res))) && return res
+    T = mapreduce(typeof, promote_type, res)
+    isconcretetype(T) || return res
+    out = similar(res, T)
+    for i in eachindex(res, out)
+        out[i] = convert(T, res[i])
+    end
+    return out
+end
+
+function wrap_symbolic_array(xs::AbstractArray{SymbolicT})
+    if all(_is_real_symtype, xs)
+        out = similar(xs, Num)
+        for i in eachindex(xs, out)
+            out[i] = Num(xs[i], Val(false))
+        end
+        return out
+    elseif all(x -> symtype(x) <: Number, xs)
+        out = similar(xs, CNum)
+        for i in eachindex(xs, out)
+            out[i] = CNum(xs[i], Val(false))
+        end
+        return out
+    end
+    return promote_array_eltype(map(wrap, xs))
+end
+
 wrapper_types(::Type{Number}) = (Num, CNum)
 wrapper_types(::Type{<:Complex}) = (CNum,)
 

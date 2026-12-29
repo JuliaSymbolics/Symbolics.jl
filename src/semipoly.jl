@@ -185,28 +185,6 @@ Returns a tuple of two elements:
 """
 polynomial_coeffs(expr, vars) = semipolynomial_form(expr, vars, Inf)
 
-function _wrap_semipoly_coefficients(xs)
-    isempty(xs) && return similar(xs, Num)
-    if xs isa AbstractArray{SymbolicT}
-        if all(_is_real_symtype, xs)
-            out = similar(xs, Num)
-            for i in eachindex(xs, out)
-                out[i] = Num(xs[i], Val(false))
-            end
-            return out
-        elseif all(x -> symtype(x) <: Number, xs)
-            out = similar(xs, CNum)
-            for i in eachindex(xs, out)
-                out[i] = CNum(xs[i], Val(false))
-            end
-            return out
-        end
-    end
-    ys = wrap.(xs)
-    T = mapreduce(typeof, promote_type, ys)
-    return T.(ys)
-end
-
 """
 $(TYPEDSIGNATURES)
 
@@ -230,7 +208,7 @@ function semilinear_form(exprs::AbstractArray, vars)
         end
     end
 
-    return sparse(I, J, _wrap_semipoly_coefficients(V), length(exprs), length(vars)), _wrap_semipoly_coefficients(nls)
+    return sparse(I, J, wrap_symbolic_array(V), length(exprs), length(vars)), wrap_symbolic_array(nls)
 end
 
 """
@@ -297,9 +275,9 @@ function semiquadratic_form(exprs, vars)
         end
     end
 
-    V1 = _wrap_semipoly_coefficients(V1)
-    V2 = _wrap_semipoly_coefficients(V2)
-    v2_V = _wrap_semipoly_coefficients(v2_V)
+    V1 = wrap_symbolic_array(V1)
+    V2 = wrap_symbolic_array(V2)
+    v2_V = wrap_symbolic_array(v2_V)
 
     #v2 = SparseVector(div(n * (n + 1), 2), v2_I, v2_V) # When it works in the future
     # until then
@@ -310,7 +288,7 @@ function semiquadratic_form(exprs, vars)
         sparse(I1, J1, V1, m, n),
         sparse(I2, J2, V2, m, div(n * (n + 1), 2)),
         v2,
-        _wrap_semipoly_coefficients(nls)
+        wrap_symbolic_array(nls)
     )
 end
 

@@ -654,6 +654,81 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         S_hess = Symbolics.hessian_sparsity(v -> real(v[1])^2 + imag(v[2])^2, zeros(ComplexF64, 2))
         @test Matrix(S_hess) == Bool[true false; false true]
 
+        # CNum / abstract complex-capable inputs match ComplexF64 sparsity controls
+        # while Real arrays continue to take the real path.
+        f_h_cplx(v) = real(v[1]) * imag(v[2])
+        ref_h_cplx = Matrix(Symbolics.hessian_sparsity(f_h_cplx, ComplexF64[1, 2]))
+        @test ref_h_cplx == Bool[false true; true false]
+        @test Matrix(Symbolics.hessian_sparsity(f_h_cplx, CNum[1, 2])) == ref_h_cplx
+        @test Matrix(Symbolics.hessian_sparsity(f_h_cplx, Number[1, 2])) == ref_h_cplx
+        @test Matrix(
+            Symbolics.hessian_sparsity(
+                f_h_cplx, Symbolics.SymbolicScalar[Num(1), CNum(2)]
+            )
+        ) == ref_h_cplx
+        @test Matrix(
+            Symbolics.ADTypes.hessian_sparsity(
+                f_h_cplx, CNum[1, 2], SymbolicsSparsityDetector()
+            )
+        ) == ref_h_cplx
+
+        f_j_cplx!(out, inp) = (out[1] = inp[1]^2 + im * inp[2]; out[2] = abs2(inp[1]))
+        f_j_cplx(inp) = [inp[1]^2 + im * inp[2], abs2(inp[1])]
+        ref_j_cplx = Matrix(
+            Symbolics.jacobian_sparsity(f_j_cplx!, ComplexF64[0, 0], ComplexF64[1, 2])
+        )
+        @test ref_j_cplx == Bool[true true; true false]
+        @test Matrix(
+            Symbolics.jacobian_sparsity(f_j_cplx!, CNum[0, 0], CNum[1, 2])
+        ) == ref_j_cplx
+        @test Matrix(
+            Symbolics.jacobian_sparsity(f_j_cplx!, Number[0, 0], Number[1, 2])
+        ) == ref_j_cplx
+        @test Matrix(
+            Symbolics.jacobian_sparsity(
+                f_j_cplx!,
+                Symbolics.SymbolicScalar[Num(0), CNum(0)],
+                Symbolics.SymbolicScalar[Num(1), CNum(2)],
+            )
+        ) == ref_j_cplx
+        @test Matrix(
+            Symbolics.ADTypes.jacobian_sparsity(
+                f_j_cplx!, CNum[0, 0], CNum[1, 2], SymbolicsSparsityDetector()
+            )
+        ) == ref_j_cplx
+        @test Matrix(
+            Symbolics.ADTypes.jacobian_sparsity(
+                f_j_cplx, CNum[1, 2], SymbolicsSparsityDetector()
+            )
+        ) == Matrix(
+            Symbolics.ADTypes.jacobian_sparsity(
+                f_j_cplx, ComplexF64[1, 2], SymbolicsSparsityDetector()
+            )
+        )
+
+        f_j_real!(out, inp) = (out[1] = ifelse(inp[1] > 0, inp[1]^2, inp[2]); out[2] = max(inp[1], inp[2]))
+        for real_arr in (Float64[1, 2], Num[1, 2], Int[1, 2])
+            @test Matrix(
+                Symbolics.jacobian_sparsity(f_j_real!, similar(real_arr), real_arr)
+            ) == Bool[true true; true true]
+            @test Matrix(
+                Symbolics.hessian_sparsity(
+                    v -> ifelse(v[1] > 0, v[1] * v[2], v[2]^2), real_arr
+                )
+            ) == Bool[false true; true true]
+        end
+
+        # Cartesian LinearExpander(::Complex{Num}) constructor.
+        lex_cart = Symbolics.LinearExpander(cart)
+        a_cart, b_cart, islin_cart = lex_cart(cart)
+        @test islin_cart && isone(Symbolics.wrap(a_cart)) && iszero(Symbolics.wrap(b_cart))
+        a_cart2, b_cart2, islin_cart2 = lex_cart(2 * CNum(cart) + 3)
+        @test islin_cart2 && isequal(Symbolics.wrap(a_cart2), 2) &&
+            isequal(Symbolics.wrap(b_cart2), 3)
+        lex_cz = Symbolics.LinearExpander(Complex(z))
+        a_cz, b_cz, islin_cz = lex_cz(im * z + 1)
+        @test islin_cz && isequal(Symbolics.wrap(a_cz), im) && isequal(Symbolics.wrap(b_cz), 1)
+
         @variables t_dep u_arr(t_dep)[1:3]::Complex f_vec(..)::Vector{Complex}
         @test SymbolicUtils.symtype(unwrap(u_arr)) == Array{Complex{Real}, 1}
         @test SymbolicUtils.symtype(unwrap(f_vec)).parameters[2] == Vector{Complex{Real}}

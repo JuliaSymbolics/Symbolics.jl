@@ -2037,3 +2037,22 @@ end
         @test isequal(He, Hs)
     end
 end
+
+@testset "Mixed real/complex array wrapping in differentiation" begin
+    @variables x::Real y::Real z::Complex
+
+    d_mixed = Symbolics.derivative([x^2, im * x], x)
+    @test d_mixed isa Vector{CNum}
+    @test isequal(d_mixed, CNum[2x, im])
+
+    d_real = Symbolics.derivative([x^2, 3x], x)
+    @test d_real isa Vector{Num}
+    @test isequal(d_real, Num[2x, 3])
+
+    J_mixed = Symbolics.jacobian([x^2 + y, im * x + z], [x, y, z])
+    Js_mixed = Symbolics.sparsejacobian([x^2 + y, im * x + z], [x, y, z])
+    @test J_mixed isa Matrix{CNum}
+    @test Js_mixed isa SparseArrays.SparseMatrixCSC{CNum}
+    @test isequal(collect(Js_mixed), J_mixed)
+    @test isequal(J_mixed, CNum[2x 1 0; im 0 1])
+end

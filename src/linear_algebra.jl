@@ -397,6 +397,7 @@ function LinearExpander(ex::SymbolicT; strict = false)
     end
 end
 LinearExpander(ex::SymbolicScalar; kw...) = LinearExpander(unwrap(ex); kw...)
+LinearExpander(ex::Complex{Num}; kw...) = LinearExpander(unwrap(CNum(ex)); kw...)
 
 @inline function _linear_expansion_predicate(lex::LinearExpander, t::SymbolicT)
     (; x, arr) = lex
