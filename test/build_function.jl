@@ -644,3 +644,41 @@ _allocs(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f(arg
     ta = build_function((x, [(x, y), (y, x)]), x, y; expression = Val(false))
     @test ta(1.0, 2.0) == (1.0, [(1.0, 2.0), (2.0, 1.0)])
 end
+
+@testset "nzmap and build_function on LowerTriangular" begin
+    @variables a b c d
+    L = LowerTriangular([a b; c d])
+    mapped = Symbolics.nzmap(x -> 2x, L)
+    @test mapped isa LowerTriangular
+    @test iszero(mapped[1, 2])
+    @test isequal(Matrix(mapped), [2a 0; 2c 2d])
+
+    vals = [2.0, 99.0, 3.0, 4.0]
+    A_num = [2.0 99.0; 3.0 4.0]
+    expected = LowerTriangular(A_num)
+
+    f_oop, f_iip = build_function(L, [a, b, c, d]; expression = Val(false))
+    @test f_oop(vals) isa LowerTriangular
+    @test f_oop(vals) == expected
+    out = LowerTriangular(zeros(2, 2))
+    f_iip(out, vals)
+    @test out == expected
+
+    # `Transpose(L)` and `reshape(L, 4)` wrap `L` directly and traverse it through
+    # `nzmap(::LowerTriangular)` (unlike eager `transpose(L)` which returns `UpperTriangular`).
+    f_toop, f_tiip = build_function(Transpose(L), [a, b, c, d]; expression = Val(false))
+    expected_t = Transpose(expected)
+    @test f_toop(vals) == expected_t
+    @test Matrix(f_toop(vals)) == [2.0 3.0; 0.0 4.0]
+    out_t = zeros(2, 2)
+    f_tiip(out_t, vals)
+    @test out_t == expected_t
+
+    f_roop, f_riip = build_function(reshape(L, 4), [a, b, c, d]; expression = Val(false))
+    expected_r = reshape(expected, 4)
+    @test f_roop(vals) == expected_r
+    @test f_roop(vals)[3] == 0.0
+    out_r = zeros(4)
+    f_riip(out_r, vals)
+    @test out_r == expected_r
+end

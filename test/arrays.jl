@@ -742,3 +742,189 @@ end
     @test size(C[1:5, 1:4]) == (5, 4)
     @test_nowarn C ~ D
 end
+
+@testset "Complex and mixed Arr linear algebra" begin
+    @variables a b c x[1:2] X[1:2, 1:2]
+    @variables za::Complex zb::Complex zc::Complex zd::Complex z[1:2]::Complex Z[1:2, 1:2]::Complex
+
+    @test z isa Symbolics.Arr{CNum, 1}
+    @test Z isa Symbolics.Arr{CNum, 2}
+
+    # Vector/matrix \ and / for Arr{CNum} and mixed Arr{Num}/Arr{CNum}
+    @test @inferred(z \ z) isa CNum
+    @test @inferred(x \ z) isa CNum
+    @test @inferred(z \ x) isa CNum
+    @test @inferred(z \ Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(x \ Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(z \ X) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(Z \ z) isa Symbolics.Arr{CNum, 1}
+    @test @inferred(X \ z) isa Symbolics.Arr{CNum, 1}
+    @test @inferred(Z \ x) isa Symbolics.Arr{CNum, 1}
+    @test @inferred(Z \ Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(X \ Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(Z \ X) isa Symbolics.Arr{CNum, 2}
+
+    @test @inferred(z / z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(x / z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(z / x) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(Z / Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(X / Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(Z / X) isa Symbolics.Arr{CNum, 2}
+
+    @test @inferred(za / z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(a / z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(za / x) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(a / x) isa Symbolics.Arr{Num, 2}
+
+    # Structured matrix right and left division with CNum and mixed real/complex
+    c_diag = LinearAlgebra.Diagonal(CNum[za, zc])
+    r_diag = LinearAlgebra.Diagonal(Num[a, c])
+    c_upper = LinearAlgebra.UpperTriangular(CNum[za zb; 0 zc])
+    c_lower = LinearAlgebra.LowerTriangular(CNum[za 0; zb zc])
+    c_unit_lower = LinearAlgebra.UnitLowerTriangular(CNum[za 0; zb zc])
+    c_unit_upper = LinearAlgebra.UnitUpperTriangular(CNum[za zb; 0 zc])
+    c_bidiag = LinearAlgebra.Bidiagonal(CNum[za, zc], CNum[zb], :U)
+    c_divisors = (
+        c_diag,
+        c_upper,
+        c_lower,
+        c_unit_lower,
+        c_unit_upper,
+        c_bidiag,
+        adjoint(c_bidiag),
+        transpose(c_bidiag),
+    )
+    for divisor in c_divisors
+        @test @inferred(Z / divisor) isa Symbolics.Arr{CNum, 2}
+        @test @inferred(X / divisor) isa Symbolics.Arr{CNum, 2}
+    end
+    @test @inferred(Z / r_diag) isa Symbolics.Arr{CNum, 2}
+    for divisor in (c_diag, c_upper, c_lower, c_unit_lower, c_unit_upper)
+        @test_throws ArgumentError z / divisor
+    end
+    if isdefined(LinearAlgebra, :UpperHessenberg)
+        c_hess = LinearAlgebra.UpperHessenberg(CNum[za zb; zc zd])
+        for divisor in (c_hess, adjoint(c_hess), transpose(c_hess))
+            @test @inferred(Z / divisor) isa Symbolics.Arr{CNum, 2}
+            @test @inferred(X / divisor) isa Symbolics.Arr{CNum, 2}
+        end
+    end
+
+    @test @inferred(adjoint(CNum[za, zb]) / Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(transpose(CNum[za, zb]) / Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(adjoint(Num[a, b]) / Z) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(transpose(CNum[za, zb]) / X) isa Symbolics.Arr{CNum, 2}
+
+    for matrix in (c_diag, c_upper, c_lower, c_unit_lower, c_bidiag, adjoint(c_bidiag))
+        @test matrix \ z isa Symbolics.Arr{CNum, 1}
+        @test matrix \ Z isa Symbolics.Arr{CNum, 2}
+    end
+    @test LinearAlgebra.Diagonal(SArray{Tuple{2}}((za, zc))) \ z isa Symbolics.Arr{CNum, 1}
+
+    # Adjoint, transpose, exp, inv, det, dot on Arr{CNum}
+    @test @inferred(transpose(z)) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(transpose(Z)) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(adjoint(z)) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(adjoint(Z)) isa Symbolics.Arr{CNum, 2}
+    @test isequal(scalarize(transpose(z)), CNum[z[1] z[2]])
+    @test isequal(scalarize(adjoint(z)), CNum[conj(z[1]) conj(z[2])])
+    @test isequal(scalarize(transpose(Z)), CNum[Z[1, 1] Z[2, 1]; Z[1, 2] Z[2, 2]])
+    @test isequal(scalarize(adjoint(Z)), CNum[conj(Z[1, 1]) conj(Z[2, 1]); conj(Z[1, 2]) conj(Z[2, 2])])
+
+    @test @inferred(exp(Z)) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(exp(CNum[za zb; zc zd])) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(inv(Z)) isa Symbolics.Arr{CNum, 2}
+    @test @inferred(LinearAlgebra.det(Z)) isa CNum
+    @test @inferred(dot(z, z)) isa CNum
+    @test @inferred(dot(x, z)) isa CNum
+
+    # Numerical evaluation against LinearAlgebra references
+    Xv = [1.0 2.0; 3.0 5.0]
+    xv = [2.0, -1.0]
+    av, cv = 2.5, 4.0
+    Zv = [1.0 + 1.0im 2.0 - 1.0im; 3.0 + 0.5im 4.0 - 2.0im]
+    zv = [1.0 + 2.0im, 3.0 - 1.0im]
+    zav, zbv, zcv = 2.0 + 1.0im, 0.5 - 1.5im, 3.0 - 1.0im
+    oop(expr, args...) = build_function(expr, args...; expression = Val{false})[1]
+
+    @test oop(Z / c_diag, Z, za, zc)(Zv, zav, zcv) ≈ Zv / LinearAlgebra.Diagonal([zav, zcv])
+    @test oop(Z / r_diag, Z, a, c)(Zv, av, cv) ≈ Zv / LinearAlgebra.Diagonal([av, cv])
+    @test oop(Z / c_lower, Z, za, zb, zc)(Zv, zav, zbv, zcv) ≈
+        Zv / LinearAlgebra.LowerTriangular([zav 0.0im; zbv zcv])
+    @test oop(X / c_lower, X, za, zb, zc)(Xv, zav, zbv, zcv) ≈
+        Xv / LinearAlgebra.LowerTriangular([zav 0.0im; zbv zcv])
+    @test oop(Z / c_unit_lower, Z, za, zb, zc)(Zv, zav, zbv, zcv) ≈
+        Zv / LinearAlgebra.UnitLowerTriangular([zav 0.0im; zbv zcv])
+    @test oop(Z / adjoint(c_bidiag), Z, za, zb, zc)(Zv, zav, zbv, zcv) ≈
+        Zv / adjoint(LinearAlgebra.Bidiagonal([zav, zcv], [zbv], :U))
+    @test oop(c_lower \ z, z, za, zb, zc)(zv, zav, zbv, zcv) ≈
+        LinearAlgebra.LowerTriangular([zav 0.0im; zbv zcv]) \ zv
+    @test oop(adjoint(CNum[za, zb]) / Z, Z, za, zb)(Zv, zav, zbv) ≈ adjoint([zav, zbv]) / Zv
+    @test oop(transpose(CNum[za, zb]) / Z, Z, za, zb)(Zv, zav, zbv) ≈ transpose([zav, zbv]) / Zv
+    @test build_function(z \ z, z; expression = Val{false})(zv) ≈ zv \ zv
+    @test build_function(x \ z, x, z; expression = Val{false})(xv, zv) ≈ xv \ zv
+
+    # 2-arg normalize on Vector{CNum}, Vector{Num}, and Arr{CNum, 1} (numeric and symbolic p)
+    @variables p
+    for pv in (1, 2)
+        n_vec = normalize([za, zb], pv)
+        @test n_vec isa Symbolics.Arr{CNum, 1}
+        @test operation(unwrap(n_vec)) === normalize
+        @test oop(n_vec, za, zb)(zav, zbv) ≈ normalize([zav, zbv], pv)
+        n_arr = normalize(z, pv)
+        @test n_arr isa Symbolics.Arr{CNum, 1}
+        @test oop(n_arr, z)(zv) ≈ normalize(zv, pv)
+    end
+    n_r_sym = normalize([a, b], p)
+    n_c_sym = normalize([za, zb], p)
+    @test n_r_sym isa Symbolics.Arr{Num, 1}
+    @test n_c_sym isa Symbolics.Arr{CNum, 1}
+    @test operation(unwrap(n_r_sym)) === normalize
+    @test operation(unwrap(n_c_sym)) === normalize
+    @test all(arg -> arg isa SymbolicUtils.BasicSymbolic, SymbolicUtils.arguments(unwrap(n_r_sym)))
+    @test all(arg -> arg isa SymbolicUtils.BasicSymbolic, SymbolicUtils.arguments(unwrap(n_c_sym)))
+    @test oop(n_r_sym, a, b, p)(av, cv, 1) ≈ normalize([av, cv], 1)
+    @test oop(n_c_sym, za, zb, p)(zav, zbv, 1) ≈ normalize([zav, zbv], 1)
+
+    # 3-arg scalar * Arr{T, 2} * Arr{S, 1} on CNum and mixed real/complex Arr
+    @test oop(2 * Z * z, Z, z)(Zv, zv) ≈ 2 * Zv * zv
+    @test oop((1 + im) * Z * z, Z, z)(Zv, zv) ≈ (1 + im) * Zv * zv
+    @test oop(2 * X * z, X, z)(Xv, zv) ≈ 2 * Xv * zv
+    @test oop(2 * Z * x, Z, x)(Zv, xv) ≈ 2 * Zv * xv
+
+    # Mixed dot(Arr, Vector) and dot(Vector, Arr)
+    @test @inferred(dot(z, [za, zb])) isa CNum
+    @test @inferred(dot([za, zb], z)) isa CNum
+    @test @inferred(dot(z, [a, b])) isa CNum
+    @test @inferred(dot([a, b], z)) isa CNum
+    @test @inferred(dot(x, [za, zb])) isa CNum
+    @test @inferred(dot([za, zb], x)) isa CNum
+    @test @inferred(dot(x, [a, b])) isa Num
+    @test @inferred(dot([a, b], x)) isa Num
+    @test @inferred(dot(z, [1.0, 2.0])) isa CNum
+    @test @inferred(dot([1.0, 2.0], z)) isa CNum
+    @test @inferred(dot(x, [1.0 + im, 2.0])) isa CNum
+    @test @inferred(dot([1.0 + im, 2.0], x)) isa CNum
+    @test operation(unwrap(dot(z, [za, zb]))) === dot
+    @test operation(unwrap(dot([za, zb], z))) === dot
+    @test build_function(dot(z, [za, zb]), z, za, zb; expression = Val{false})(zv, zav, zbv) ≈
+        dot(zv, [zav, zbv])
+    @test build_function(dot([za, zb], z), z, za, zb; expression = Val{false})(zv, zav, zbv) ≈
+        dot([zav, zbv], zv)
+
+    # norm on symbolic matrices and with symbolic p
+    for (expr, args, vals, ref) in (
+            (LinearAlgebra.norm([a, b], p), (a, b, p), (av, cv, 1), LinearAlgebra.norm([av, cv], 1)),
+            (LinearAlgebra.norm([za, zb], p), (za, zb, p), (zav, zbv, 1), LinearAlgebra.norm([zav, zbv], 1)),
+            (LinearAlgebra.norm(Num[a b; c a]), (a, b, c), (av, 1.5, cv), LinearAlgebra.norm([av 1.5; cv av])),
+            (LinearAlgebra.norm(Num[a b; c a], p), (a, b, c, p), (av, 1.5, cv, 1), LinearAlgebra.norm([av 1.5; cv av], 1)),
+            (LinearAlgebra.norm(CNum[za zb; zc zd]), (za, zb, zc, zd), (zav, zbv, zcv, 1.0 - 2.0im), LinearAlgebra.norm([zav zbv; zcv 1.0 - 2.0im])),
+            (LinearAlgebra.norm(CNum[za zb; zc zd], p), (za, zb, zc, zd, p), (zav, zbv, zcv, 1.0 - 2.0im, 1), LinearAlgebra.norm([zav zbv; zcv 1.0 - 2.0im], 1)),
+        )
+        @test expr isa Num
+        u = unwrap(expr)
+        @test operation(u) === LinearAlgebra.norm
+        @test all(arg -> arg isa SymbolicUtils.BasicSymbolic, SymbolicUtils.arguments(u))
+        @test build_function(expr, args...; expression = Val{false})(vals...) ≈ ref
+    end
+end

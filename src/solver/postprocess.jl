@@ -151,7 +151,7 @@ function postprocess_root(x)
     math_consts = Set(Any[Base.MathConstants.pi, Base.MathConstants.e])
     while true
         old_x = x
-        x isa Union{Num, BasicSymbolic{VartypeT}} || return x
+        x isa Union{SymbolicScalar, BasicSymbolic{VartypeT}} || return x
         x = unwrap(x)
         contains_math_const = SymbolicUtils.query(in(math_consts) ∘ value, x)
         # contains_math_const = any([Symbolics.n_occurrences(x, c) > 0 for c in math_consts])
