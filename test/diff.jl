@@ -650,22 +650,25 @@ end
         @test Symbolics.islinear(x[1] + x[3], vars)
         @test !Symbolics.islinear(x[1] + 1, vars)
     end
-    # lazy array operations: affine in `x`, or not involving it
+    # lazy array operations keep their empty pattern
     @variables y z[1:3]
     a = [1.0, 2.0, 3.0]
     A = [1.0 2 3; 4 5 6]
     for ex in (
-            sum(x), sum(2 .* x), sum(x .+ 1), a' * x, sum(A * x), sum(view(x, 1:2)),
-            x[1] + sum(x .* 3), z' * z, a' * z, y^2,
+            sum(x), sum(2 .* x), sum(x .+ 1), sum(x .+ x[1]), a' * x, sum(A * x),
+            sum(view(x, 1:2)), x[1] + sum(x .* 3), z' * z, a' * z, y^2,
         )
         @test iszero(Symbolics.hessian_sparsity(ex, x))
         @test Symbolics.isaffine(ex, x)
     end
-    # terms in elements of `x` next to a lazy operation are still found
-    @test isequal(collect(Symbolics.hessian_sparsity(x[1]^2 + sum(2x), x)), [true false false; false false false; false false false])
-    # no all-zero Hessian for a nonlinear lazy operation
-    @test_throws ErrorException Symbolics.sparsehessian(sum(x .^ 2), x)
-    @test_throws ErrorException Symbolics.islinear(sum(x .^ 2), x)
+    # elements of `x` next to a lazy operation that does not mention `x`
+    @test isequal(collect(Symbolics.hessian_sparsity(x[1]^2 + sum(z), x)), [true false false; false false false; false false false])
+    @test iszero(Symbolics.sparsehessian(y^2, x))
+    # no all-zero Hessian where the whole of `x` is mentioned
+    for ex in (dot(x, x), sum(x)^2, sum(x .^ 2), x[1]^2 + sum(2x), prod(x), sum(x[1] .* z .^ 2))
+        @test_throws ArgumentError Symbolics.sparsehessian(ex, x)
+    end
+    @test_throws ArgumentError Symbolics.islinear(sum(x), x)
 end
 
 # issue #847
