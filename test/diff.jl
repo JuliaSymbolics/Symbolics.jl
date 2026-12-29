@@ -672,6 +672,18 @@ end
         @test_throws ArgumentError Symbolics.sparsehessian(ex, x)
     end
     @test_throws ArgumentError Symbolics.islinear(sum(x), x)
+    # an indexed call other than an element of `x` can still hold `x`, and so can a
+    # literal array
+    @variables w(..)[1:3] u(..)[1:3] h(..) k::Int
+    literal = SymbolicUtils.Const{SymbolicUtils.SymReal}(Any[unwrap(sum(x)^2), 1])
+    lit = Symbolics.wrap(literal)
+    for ex in (
+            w(x)[1], w(x)[1]^2, x[1] * w(x)[1], x[1]^2 + w(x)[2], u(w(x)[1])[1]^2,
+            h(w(x)[1]), h(x)^2, u(x[1])[1], x[2]^2 + u(x[1])[1], lit[k],
+        )
+        @test_throws ArgumentError Symbolics.sparsehessian(ex, x)
+        @test_throws ArgumentError Symbolics.islinear(ex, x)
+    end
 end
 
 # issue #847

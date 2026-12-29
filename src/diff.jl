@@ -1378,14 +1378,17 @@ _elements_or_array(expr, vars) = vars
 function _elements_or_array(expr, vars::Arr)
     shape(unwrap(vars)) isa SymbolicUtils.Unknown && return vars
     elements = collect(vars)
-    all(el -> _is_literal_element(unwrap(el)), elements) || return vars
-    arrays = Set{SymbolicT}(arguments(unwrap(el))[1] for el in elements)
+    seeded = Set{SymbolicT}(unwrap(el) for el in elements)
+    all(_is_literal_element, seeded) || return vars
+    arrays = Set{SymbolicT}(arguments(el)[1] for el in seeded)
     seen = IdDict{Any, Bool}()
     function hides(ex)
         iscall(ex) && operation(ex) isa Integral && return true
         return SymbolicUtils.is_array_shape(shape(ex)) && _mentions(ex, arrays, seen)
     end
-    return SymbolicUtils.query(hides, expr; recurse = !_is_literal_element) ? vars : elements
+    # only the elements themselves are skipped: another indexed term, such as
+    # `f(x)[1]`, can hold the whole array
+    return SymbolicUtils.query(hides, expr; recurse = !in(seeded)) ? vars : elements
 end
 
 """
