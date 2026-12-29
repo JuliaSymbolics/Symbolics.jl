@@ -2126,10 +2126,38 @@ end
     Symbolics.sparsehessian_vals(few + padding, [a, b], [1, 2], [1, 2])
     @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 1
 
+    # an objective containing derivatives is found again after its expansion is collected
+    Symbolics.clear_derivative_caches!()
+    derivatives = D(v^2) * a + a^2 + b^2 + padding
+    Symbolics.sparsehessian_vals(derivatives, [a, b], [1, 2], [1, 2])
+    GC.gc()
+    Symbolics.sparsehessian_vals(derivatives, [a, b], [1, 2], [1, 2])
+    @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 1
+
     err = Symbolics.DerivativeNotDefinedError
     @test_throws err Symbolics.sparsehessian_vals(
         opaque_addend(a, b) + c^2 + padding, [a, c], [1, 2], [1, 2]; throw_no_derivative = true
     )
+end
+
+# a derivative rule registered between two calls applies to the second one
+@register_symbolic expanded_later(t)
+@register_symbolic differentiated_later(t)
+@variables t a w[1:9]
+later_d = Differential(t)(expanded_later(t))
+later_sum = later_d * a + a^2 + sum(sin, collect(w))
+later_hessian() = Symbolics.sparsehessian_vals(later_sum, [later_d, a], [2, 2], [1, 2])
+chain_sum = differentiated_later(a) + a^2 + sum(sin, collect(w))
+chain_hessian() = Symbolics.sparsehessian_vals(chain_sum, [a, w[1]], [1, 2], [1, 2])
+@testset "before the derivative rules" begin
+    @test isequal(later_hessian(), [1, 2])
+    @test !isequal(chain_hessian()[1], 8)
+end
+@register_derivative expanded_later(t) 1 2t
+@register_derivative differentiated_later(t) 1 3t^2
+@testset "after the derivative rules" begin
+    @test isequal(later_hessian(), [0, 2])
+    @test isequal(chain_hessian()[1], 2 + 6a)
 end
 
 @testset "`simplify = true` simplifies the derivative" begin

@@ -1495,20 +1495,18 @@ function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::B
     return H
 end
 
-# For a sum `op`, map each variable in `columns` to the addends of `expand_derivatives(op)`
-# that contain it, so that differentiating by it need not visit the whole sum. Returns
+# For an expanded sum `op`, map each variable in `columns` to the addends that contain it, so
+# that differentiating by it need not visit the whole sum. Returns
 # `nothing` if `op` is not a sum, has a term for which containment does not decide whether the
 # derivative is zero, or has a term containing more than `_MAX_DEPENDENCIES` of `columns`.
-function _addends_by_var(op, columns; kwargs...)
-    op isa SymbolicT && SU.isadd(op) || return nothing
+function _addends_by_var(op, columns)
+    op isa SymbolicT && SU.isadd(op) && !SU.is_array_shape(shape(op)) || return nothing
     all(v -> v isa SymbolicT && !SU.is_array_shape(shape(v)), columns) || return nothing
-    expanded = expand_derivatives(op, false; kwargs...)
-    SU.isadd(expanded) && !SU.is_array_shape(shape(expanded)) || return nothing
     slots = Dict{SymbolicT, Int}(v => k for (k, v) in enumerate(columns))
-    haskey(slots, expanded) && return nothing
+    haskey(slots, op) && return nothing
     addends = [SymbolicT[] for _ in columns]
     cache = IdDict{SymbolicT, Vector{Int}}()
-    for term in arguments(expanded)
+    for term in arguments(op)
         symtype(term) <: Number || return nothing
         deps = _dependencies!(cache, slots, term)
         deps === nothing && return nothing
@@ -1519,14 +1517,18 @@ end
 
 # The grouping of `_addends_by_var`, kept between calls like the other analyses that
 # differentiation relies on, so that repeated calls do not walk the objective again. The
-# `limit` is small because every entry is as large as its objective.
-SymbolicUtils.@cache limit = 128 function _cached_addends(op::BasicSymbolic{VartypeT}, columns::Vector{SymbolicT}, throw_no_derivative::Bool)::Union{Nothing, Dict{SymbolicT, Vector{SymbolicT}}}
-    return _addends_by_var(op, columns; throw_no_derivative)
+# `limit` is small because every entry is as large as its objective. `op` is returned so that
+# the entry keeps it alive, and an equal expression built by a later call finds the entry.
+SymbolicUtils.@cache limit = 128 function _cached_addends(op::BasicSymbolic{VartypeT}, columns::Vector{SymbolicT})::Tuple{SymbolicT, Union{Nothing, Dict{SymbolicT, Vector{SymbolicT}}}}
+    return op, _addends_by_var(op, columns)
 end
 
+# The result of `expand_derivatives` depends on the derivative rules registered at the time,
+# so it is computed on every call and only the grouping of its result is cached.
 function _grouped_addends(op, columns; throw_no_derivative::Bool = false)
     all(v -> v isa SymbolicT, columns) || return nothing
-    return _cached_addends(op, Vector{SymbolicT}(columns), throw_no_derivative)
+    expanded = expand_derivatives(op, false; throw_no_derivative)
+    return last(_cached_addends(expanded, Vector{SymbolicT}(columns)))
 end
 
 # A sum with at most this many addends is differentiated whole: grouping could save little, and
