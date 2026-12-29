@@ -864,3 +864,22 @@ end
         @test Nemo.big_primes == cached
     end
 end
+
+@testset "symbolic_solve and Nemo/Groebner extensions on CNum" begin
+    @variables z::Complex w::Complex
+    @test sort_roots(eval.(Symbolics.toexpr.(symbolic_solve(z^2 - 1, z)))) == [-1, 1]
+    @test isequal(Symbolics.unwrap_const(only(symbolic_solve(z, z))), 0)
+
+    roots_im = eval.(Symbolics.toexpr.(symbolic_solve(z^2 + im * z + 1, z)))
+    @test length(roots_im) == 2
+    @test all(r -> isapprox(r^2 + im * r + 1, 0; atol = 1.0e-12), roots_im)
+
+    c_fac, facs = Symbolics.factor_use_nemo(z^2 - 1)
+    @test isone(c_fac)
+    @test length(facs) == 2
+
+    @test Symbolics.is_groebner_basis([z^2 - 1]) isa Bool
+    @test length(Symbolics.groebner_basis([z^2 - 1, w - z])) == 2
+    msols = symbolic_solve([z^2 - 1, w - z], [z, w])
+    @test length(msols) == 2
+end

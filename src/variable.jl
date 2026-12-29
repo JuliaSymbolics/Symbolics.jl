@@ -183,29 +183,21 @@ function wrap_call_fastpath(mod, parse_result, sym)
     return Expr(:call, wrapperT, sym)
 end
 
-function handle_nonconcrete_symtype!(parse_result)
-    type = parse_result[:type]
-    if type == :Complex
-        parse_result[:type] = :(Complex{Real})
+function _normalize_complex_type_expr(ex)
+    ex === :Complex && return :(Complex{Real})
+    ex === Complex && return Complex{Real}
+    if Meta.isexpr(ex, :curly) &&
+            ex.args[1] in (:Array, :Vector, :Matrix, :Tuple, :FnType, Array, Vector, Matrix, Tuple, SymbolicUtils.FnType)
+        return Expr(:curly, ex.args[1], map(_normalize_complex_type_expr, @view ex.args[2:end])...)
     end
-    if Meta.isexpr(type, :curly)
-        if type.args[1] in (:Array, :Vector, :Matrix, Array, Vector, Matrix) && type.args[2] == :Complex
-            type.args[2] = :(Complex{Real})
-        end
-        if type.args[1] == :FnType || type.args[1] == SymbolicUtils.FnType
-            if Meta.isexpr(type.args[2], :curly) # Tuple{...}
-                for i in 2:length(type.args[2].args)
-                    if type.args[2].args[i] == :Complex
-                        type.args[2].args[i] = :(Complex{Real})
-                    end
-                end
-            end
-            if type.args[3] == :Complex
-                type.args[3] = :(Complex{Real})
-            end
-            for parse_arg in parse_result[:args]
-                handle_nonconcrete_symtype!(parse_arg)
-            end
+    return ex
+end
+
+function handle_nonconcrete_symtype!(parse_result)
+    parse_result[:type] = _normalize_complex_type_expr(parse_result[:type])
+    if haskey(parse_result, :args)
+        for parse_arg in parse_result[:args]
+            handle_nonconcrete_symtype!(parse_arg)
         end
     end
     return nothing
@@ -388,10 +380,29 @@ function SymbolicIndexingInterface.getname(x::Union{Num, Arr, Complex{Num}})
     return SymbolicIndexingInterface.getname(unwrap(x))
 end
 
-function SymbolicIndexingInterface.symbolic_evaluate(ex::Union{Num, Arr, BasicSymbolic, Equation, Inequality}, d::Dict; kwargs...)
+function SymbolicIndexingInterface.symbolic_evaluate(ex::Union{Num, CNum, Complex{Num}, Arr, BasicSymbolic, Equation, Inequality}, d::Dict; kwargs...)
     val = fixpoint_sub(ex, d; fold = Val(true), kwargs...)
     return _recursive_unwrap(val, Val(true))
 end
+
+function LinearAlgebra.symmetric(x::BasicSymbolic{VartypeT}, ::Symbol = :U)
+    SymbolicUtils.is_array_shape(shape(x)) && throw(
+        ArgumentError(
+            "LinearAlgebra.symmetric is only defined for scalar BasicSymbolic expressions, not array-shaped symbolics."
+        )
+    )
+    return x
+end
+LinearAlgebra.symmetric_type(::Type{BasicSymbolic{VartypeT}}) = BasicSymbolic{VartypeT}
+function LinearAlgebra.hermitian(x::BasicSymbolic{VartypeT}, ::Symbol = :U)
+    SymbolicUtils.is_array_shape(shape(x)) && throw(
+        ArgumentError(
+            "LinearAlgebra.hermitian is only defined for scalar BasicSymbolic expressions, not array-shaped symbolics."
+        )
+    )
+    return real(x)
+end
+LinearAlgebra.hermitian_type(::Type{BasicSymbolic{VartypeT}}) = BasicSymbolic{VartypeT}
 
 for T in [LinearAlgebra.UpperTriangular, LinearAlgebra.LowerTriangular]
     @eval function _recursive_unwrap(val::$T, ::Val{eval} = Val(false)) where {eval}
@@ -399,8 +410,115 @@ for T in [LinearAlgebra.UpperTriangular, LinearAlgebra.LowerTriangular]
     end
 end
 
-for T in [LinearAlgebra.Symmetric, LinearAlgebra.Hermitian, LinearAlgebra.Diagonal]
+function _recursive_unwrap(val::LinearAlgebra.Diagonal, ::Val{eval} = Val(false)) where {eval}
+    d = _recursive_unwrap(val.diag, Val{eval}())
+    E = eltype(d)
+    if isconcretetype(E) && (E <: Number || E === BasicSymbolic{VartypeT})
+        return LinearAlgebra.Diagonal(d)
+    elseif all(x -> x isa Union{Number, BasicSymbolic{VartypeT}}, d)
+        if !eval && !isempty(d)
+            if any(x -> x isa BasicSymbolic{VartypeT}, d)
+                sd = BasicSymbolic{VartypeT}[x isa BasicSymbolic{VartypeT} ? x : Const{VartypeT}(x) for x in d]
+                return LinearAlgebra.Diagonal(sd)
+            else
+                T = mapreduce(typeof, promote_type, d)
+                return LinearAlgebra.Diagonal(convert(Vector{T}, d))
+            end
+        end
+        n = length(d)
+        M = Matrix{E}(undef, n, n)
+        for j in 1:n, i in 1:n
+            M[i, j] = i == j ? d[i] : 0
+        end
+        return M
+    end
+    return _recursive_unwrap(collect(val), Val{eval}())
+end
+
+function _fill_triangle!(dest::Matrix, vals::Vector{Any}, n::Int, is_upper::Bool, to_sym::Bool = false)
+    idx = 0
+    for j in 1:n
+        irange = is_upper ? (1:j) : (j:n)
+        for i in irange
+            idx += 1
+            v = vals[idx]
+            dest[i, j] = (to_sym && !(v isa BasicSymbolic{VartypeT})) ? Const{VartypeT}(v) : v
+        end
+    end
+    return dest
+end
+
+for T in [LinearAlgebra.Symmetric, LinearAlgebra.Hermitian]
+    is_herm = T === LinearAlgebra.Hermitian
     @eval function _recursive_unwrap(val::$T, ::Val{eval} = Val(false)) where {eval}
+        P = parent(val)
+        uplo = val.uplo
+        is_upper = uplo === 'U'
+        if P isa AbstractSparseArray
+            tri = is_upper ? LinearAlgebra.triu(P) : LinearAlgebra.tril(P)
+            Is, Js, Vs = findnz(tri)
+            new_Vs = Vector{Any}(undef, length(Vs))
+            for k in eachindex(Vs)
+                v = _recursive_unwrap(Vs[k], Val{eval}())
+                new_Vs[k] = ($is_herm && Is[k] == Js[k]) ? real(v) : v
+            end
+            if isempty(new_Vs)
+                E = eltype(P) <: Number ? eltype(P) : BasicSymbolic{VartypeT}
+                return $T(sparse(Is, Js, E[], size(P, 1), size(P, 2)), Symbol(uplo))
+            elseif all(x -> x isa BasicSymbolic{VartypeT}, new_Vs)
+                typed_Vs = BasicSymbolic{VartypeT}[v for v in new_Vs]
+                return $T(sparse(Is, Js, typed_Vs, size(P, 1), size(P, 2)), Symbol(uplo))
+            elseif all(x -> x isa Number, new_Vs)
+                E = mapreduce(typeof, promote_type, new_Vs)
+                return $T(sparse(Is, Js, convert(Vector{E}, new_Vs), size(P, 1), size(P, 2)), Symbol(uplo))
+            elseif !eval && all(x -> x isa Union{Number, BasicSymbolic{VartypeT}}, new_Vs)
+                typed_Vs = BasicSymbolic{VartypeT}[v isa BasicSymbolic{VartypeT} ? v : Const{VartypeT}(v) for v in new_Vs]
+                return $T(sparse(Is, Js, typed_Vs, size(P, 1), size(P, 2)), Symbol(uplo))
+            end
+            return _recursive_unwrap(collect(val), Val{eval}())
+        end
+        n = LinearAlgebra.checksquare(P)
+        if n == 0
+            E = eltype(P) <: Number ? eltype(P) : BasicSymbolic{VartypeT}
+            return $T(Matrix{E}(undef, 0, 0), Symbol(uplo))
+        end
+        # Unwrap only the referenced triangle so `#undef` in the unreferenced triangle is never read,
+        # and drop any imaginary diagonal component for `Hermitian` so OOP and IIP agree.
+        ref_vals = Vector{Any}(undef, (n * (n + 1)) ÷ 2)
+        idx = 0
+        for j in 1:n
+            irange = is_upper ? (1:j) : (j:n)
+            for i in irange
+                idx += 1
+                v = _recursive_unwrap(P[i, j], Val{eval}())
+                ref_vals[idx] = ($is_herm && i == j) ? real(v) : v
+            end
+        end
+        if all(x -> x isa BasicSymbolic{VartypeT}, ref_vals)
+            cleaned = fill(COMMON_ZERO, n, n)
+            return $T(_fill_triangle!(cleaned, ref_vals, n, is_upper), Symbol(uplo))
+        elseif all(x -> x isa Number, ref_vals)
+            E = mapreduce(typeof, promote_type, ref_vals)
+            return $T(_fill_triangle!(zeros(E, n, n), ref_vals, n, is_upper), Symbol(uplo))
+        elseif !eval && all(x -> x isa Union{Number, BasicSymbolic{VartypeT}}, ref_vals)
+            cleaned = fill(COMMON_ZERO, n, n)
+            return $T(_fill_triangle!(cleaned, ref_vals, n, is_upper, true), Symbol(uplo))
+        elseif all(x -> x isa Union{Number, BasicSymbolic{VartypeT}}, ref_vals)
+            M = Matrix{Any}(undef, n, n)
+            idx = 0
+            for j in 1:n
+                irange = is_upper ? (1:j) : (j:n)
+                for i in irange
+                    idx += 1
+                    v = ref_vals[idx]
+                    M[i, j] = v
+                    if i != j
+                        M[j, i] = $is_herm ? conj(v) : v
+                    end
+                end
+            end
+            return M
+        end
         return _recursive_unwrap(collect(val), Val{eval}())
     end
 end
@@ -693,7 +811,8 @@ function renamed_metadata(metadata::Union{Nothing, SymbolicUtils.MetadataT}, nam
     error()
 end
 
-rename(x::Union{Num, Arr}, name) = wrap(rename(unwrap(x), name))
+rename(x::Union{Num, CNum, Arr}, name) = wrap(rename(unwrap(x), name))
+rename(x::Complex{Num}, name) = Complex(wrap(rename(unwrap(x), name)))
 
 function rename(x::BasicSymbolic{T}, newname::Symbol) where {T}
     return @match x begin

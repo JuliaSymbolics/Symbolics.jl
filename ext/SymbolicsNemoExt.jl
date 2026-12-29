@@ -37,9 +37,9 @@ function nemo_crude_evaluate(poly::Nemo.ZZRingElem, varmap)
 end
 
 # factor(x^2*y + b*x*y - a*x - a*b)  ->  (x*y - a)*(x + b)
-function Symbolics.factor_use_nemo(poly::Num)
+function Symbolics.factor_use_nemo(poly::Symbolics.SymbolicScalar)
     Symbolics.check_polynomial(poly)
-    Symbolics.degree(poly) == 0 && return poly, Num[]
+    Symbolics.degree(poly) == 0 && return poly, typeof(poly)[]
     mp_polys, poly_to_bs = Symbolics.symbol_to_poly([poly])
     mp_poly = only(mp_polys)
     vars = collect(Symbolics.get_variables(poly))

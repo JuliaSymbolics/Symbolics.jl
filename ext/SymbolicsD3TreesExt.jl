@@ -17,7 +17,7 @@ function sym_nodelabel(x)
     end
 end
 
-function D3Trees.D3Tree(t::Symbolics.Num; kwargs...)
+function D3Trees.D3Tree(t::Union{Symbolics.Num, Symbolics.CNum}; kwargs...)
     symbolic = Symbolics.unwrap(t)
 
     merged_kwargs = merge(

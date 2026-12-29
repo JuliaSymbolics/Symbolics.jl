@@ -559,3 +559,113 @@ end
         @test @invokelatest(eval(oop)([2])) == 8
     end
 end
+
+@testset "CNum codegen_function, cis lowering, and structured wrappers" begin
+    @variables x y θ ω t φ z::Complex w::Complex
+
+    zv = 1.2 - 0.7im
+    wv = -0.4 + 2.1im
+    xv = 0.8
+    yv = 1.5
+
+    # Scalar CNum with nanmath = true
+    sc_ex = z^2 + im * x + sin(z) + sqrt(z) + conj(w)
+    sc_oop, _ = Symbolics.codegen_function(IRStructure{SymReal}(), sc_ex, [z, w, x]; nanmath = true)
+    @test !occursin("NaNMath", string(sc_oop))
+    f_sc = @RuntimeGeneratedFunction(sc_oop)
+    @test f_sc(zv, wv, xv) ≈ zv^2 + im * xv + sin(zv) + sqrt(zv) + conj(wv)
+
+    # Vector{CNum}, Matrix{CNum}, SparseMatrixCSC{CNum} OOP and IIP
+    vec_ex = CNum[z^2 + im * x, conj(z) + sin(w)]
+    vec_ref = ComplexF64[zv^2 + im * xv, conj(zv) + sin(wv)]
+    voop, viip = Symbolics.codegen_function(IRStructure{SymReal}(), vec_ex, [[z, w], [x]]; nanmath = true)
+    fv, fv! = @RuntimeGeneratedFunction(voop), @RuntimeGeneratedFunction(viip)
+    @test fv([zv, wv], [xv]) ≈ vec_ref
+    out_v = zeros(ComplexF64, 2)
+    fv!(out_v, [zv, wv], [xv])
+    @test out_v ≈ vec_ref
+
+    mat_ex = CNum[z + im * x w^2; conj(w) sin(z) + y]
+    mat_ref = ComplexF64[zv + im * xv wv^2; conj(wv) sin(zv) + yv]
+    moop, miip = Symbolics.codegen_function(IRStructure{SymReal}(), mat_ex, [[z, w], [x, y]]; nanmath = true)
+    fm, fm! = @RuntimeGeneratedFunction(moop), @RuntimeGeneratedFunction(miip)
+    @test fm([zv, wv], [xv, yv]) ≈ mat_ref
+    out_m = zeros(ComplexF64, 2, 2)
+    fm!(out_m, [zv, wv], [xv, yv])
+    @test out_m ≈ mat_ref
+
+    sp_ex = sparse([1, 2], [1, 2], CNum[z^2 + im * x, conj(z) + w], 2, 2)
+    sp_ref = sparse([1, 2], [1, 2], ComplexF64[zv^2 + im * xv, conj(zv) + wv], 2, 2)
+    sp_oop, sp_iip = Symbolics.codegen_function(IRStructure{SymReal}(), sp_ex, [[z, w], x]; nanmath = true)
+    fs, fs! = @RuntimeGeneratedFunction(sp_oop), @RuntimeGeneratedFunction(sp_iip)
+    res_s = fs([zv, wv], xv)
+    @test res_s isa SparseMatrixCSC
+    @test res_s ≈ sp_ref
+    out_s = similar(sp_ref)
+    fill!(nonzeros(out_s), 0.0 + 0.0im)
+    fs!(out_s, [zv, wv], xv)
+    @test out_s ≈ sp_ref
+
+    # exp(im * θ) -> cis(θ) lowering in codegen_function
+    cis_oop, _ = Symbolics.codegen_function(IRStructure{SymReal}(), exp(im * ω * t + im * φ), [ω, t, φ])
+    @test occursin("cis", string(cis_oop))
+    @test !occursin("exp", string(cis_oop))
+    @test (@RuntimeGeneratedFunction(cis_oop))(2.0, 0.5, 0.3) ≈ cis(2.0 * 0.5 + 0.3)
+
+    # Do not rewrite complex exp(z) or exp(im * z)
+    for ex in (exp(z), exp(im * z))
+        oop_c, _ = Symbolics.codegen_function(IRStructure{SymReal}(), ex, [z])
+        @test !occursin("cis", string(oop_c))
+        @test occursin("exp", string(oop_c))
+    end
+
+    # ArrayMaker with complex phase lowering (`BSImpl.ArrayMaker` reconstruction)
+    @variables v[1:3]
+    am_split = SymbolicUtils.ArrayMaker{Symbolics.VartypeT}(
+        [[1:2], [3:3]], [unwrap(exp.(im .* v[1:2])), unwrap(exp.(-im .* v[3:3]))]
+    )
+    am_oop, am_iip = Symbolics.codegen_function(IRStructure{SymReal}(), am_split, [v])
+    @test occursin("cis", string(am_oop))
+    @test !occursin("exp", string(am_oop))
+    f_am, f_am! = @RuntimeGeneratedFunction(am_oop), @RuntimeGeneratedFunction(am_iip)
+    v_val = [0.1, 0.2, 0.3]
+    v_ref = ComplexF64[cis(0.1), cis(0.2), cis(-0.3)]
+    @test f_am(v_val) ≈ v_ref
+    out_am = zeros(ComplexF64, 3)
+    f_am!(out_am, v_val)
+    @test out_am ≈ v_ref
+
+    am_bc = SymbolicUtils.ArrayMaker{Symbolics.VartypeT}([[1:3]], [unwrap(exp.(im .* v))])
+    ambc_oop, ambc_iip = Symbolics.codegen_function(IRStructure{SymReal}(), am_bc, [v])
+    @test occursin("cis", string(ambc_oop))
+    f_ambc, f_ambc! = @RuntimeGeneratedFunction(ambc_oop), @RuntimeGeneratedFunction(ambc_iip)
+    @test f_ambc(v_val) ≈ cis.(v_val)
+    out_ambc = zeros(ComplexF64, 3)
+    f_ambc!(out_ambc, v_val)
+    @test out_ambc ≈ cis.(v_val)
+
+    # Protected compound argument in codegen_function
+    u = im * θ
+    u_oop, _ = Symbolics.codegen_function(IRStructure{SymReal}(), exp(u), [u])
+    @test !occursin("cis", string(u_oop))
+    @test (@RuntimeGeneratedFunction(u_oop))(0.5im) ≈ exp(0.5im)
+
+    # Structured matrix preservation in codegen_function
+    D = Diagonal(CNum[x + im * y, z])
+    H = Hermitian(CNum[x z; w y], :U)
+    S = Symmetric(Num[x θ; y x + y], :L)
+    for (M, args, vals, expected, T) in [
+            (D, [x, y, z], (xv, yv, zv), Diagonal([xv + im * yv, zv]), Diagonal),
+            (H, [x, y, z], (xv, yv, zv), Hermitian([xv zv; 0.0 yv], :U), Hermitian),
+            (S, [x, y], (xv, yv), Symmetric([xv 0.0; yv xv + yv], :L), Symmetric),
+        ]
+        oop_s, iip_s = Symbolics.codegen_function(IRStructure{SymReal}(), M, args)
+        f_s, f_s! = @RuntimeGeneratedFunction(oop_s), @RuntimeGeneratedFunction(iip_s)
+        res = f_s(vals...)
+        @test res isa T
+        @test res == expected
+        out = fill(ComplexF64(NaN), size(expected))
+        f_s!(out, vals...)
+        @test out == expected
+    end
+end

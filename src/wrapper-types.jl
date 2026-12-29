@@ -110,6 +110,7 @@ iswrapped(x) = false
 Wrap the symbolic or non-symbolic value `x` in the appropriate wrapper type.
 """
 function wrap(x)
+    iswrapped(x) && return x
     T = SymbolicUtils.symtype(x)
     return Symbolics.has_symwrapper(T) ?
         Symbolics.wrapper_type(T)(x) : x
@@ -120,6 +121,7 @@ function wraps_type end
 
 has_symwrapper(::Type) = false
 is_wrapper_type(::Type) = false
+wrapper_types(::Type{T}) where {T} = has_symwrapper(T) ? (wrapper_type(T),) : ()
 
 fntype_callable_type(::Type{FnType{A, R, T}}) where {A, R, T} = T
 fntype_callable_type(::Any) = Nothing
@@ -209,25 +211,22 @@ function wrap_func_expr(mod, expr, wrap_arrays = true, args_list = [])
         # expected to be defined outside Symbolics
         return if arg isa Expr && arg.head == :(::)
             T = Base.eval(mod, arg.args[2])
-            if has_symwrapper(T)
-                Ts = Any[T, SymbolicT, wrapper_type(T)]
-            else
-                Ts = Any[T, SymbolicT]
+            Ts = Any[T, SymbolicT]
+            for W in wrapper_types(T)
+                push!(Ts, W)
             end
             if T <: AbstractArray && wrap_arrays
                 eT = eltype(T)
-                if eT == Any
-                    eT = Real
-                end
                 _arr_type_fn = if hasmethod(ndims, Tuple{Type{T}})
                     (elT) -> AbstractArray{S, ndims(T)} where {S <: elT}
                 else
                     (elT) -> AbstractArray{S} where {S <: elT}
                 end
-                if has_symwrapper(eT)
-                    push!(Ts, _arr_type_fn(SymbolicT), _arr_type_fn(wrapper_type(eT)))
-                else
-                    push!(Ts, _arr_type_fn(SymbolicT))
+                push!(Ts, _arr_type_fn(SymbolicT))
+                arr_wrappers = eT == Any ? wrapper_types(Number) : wrapper_types(eT)
+                for W in arr_wrappers
+                    is_wrapper_type(W) || continue
+                    push!(Ts, _arr_type_fn(W))
                 end
             end
             Ts
