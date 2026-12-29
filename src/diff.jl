@@ -770,8 +770,13 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     t2 = executediff(D, b; simplify, throw_no_derivative)
                     push!(summed_args, t1 * t2)
                 end
-                inner = executediff(D, inner_function; simplify, throw_no_derivative)
-                push!(summed_args, f(inner))
+                # the integration variable is bound, so an integrand in `D.x` as the
+                # integration variable does not depend on the outer `D.x`
+                if !isequal(domainvars, D.x)
+                    inner = executediff(D, inner_function; simplify, throw_no_derivative)
+                    push!(summed_args, f(inner))
+                end
+                isempty(summed_args) && return differential_zero(arg)
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
