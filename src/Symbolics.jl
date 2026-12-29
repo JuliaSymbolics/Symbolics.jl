@@ -669,6 +669,7 @@ include("despecialize.jl")
 @public fixpoint_sub
 @public symbolic_zero, is_zeroable, SymbolicZero
 @public SymbolicCallable, leq, geq
+@public ispolynomial, nonpolynomial_terms
 
 @setup_workload begin
     fold1 = Val{false}()

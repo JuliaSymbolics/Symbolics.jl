@@ -323,3 +323,492 @@ function pdegree(x)
     end
     return sum(values(degree_dict))
 end
+
+struct PolynomialCache
+    vars::Set{SymbolicT}
+    parent_arrays::Set{SymbolicT}
+    slice_specs::Dict{SymbolicT, Vector{SArgsT}}
+    depends::IdDict{SymbolicT, Bool}
+    ispoly::IdDict{SymbolicT, Bool}
+    visited::IdDict{SymbolicT, Bool}
+end
+
+function PolynomialCache()
+    return PolynomialCache(
+        Set{SymbolicT}(),
+        Set{SymbolicT}(),
+        Dict{SymbolicT, Vector{SArgsT}}(),
+        IdDict{SymbolicT, Bool}(),
+        IdDict{SymbolicT, Bool}(),
+        IdDict{SymbolicT, Bool}(),
+    )
+end
+
+struct PolynomialQuery end
+
+struct NonPolynomialCollector
+    terms::Vector{SymbolicT}
+    seen::Set{SymbolicT}
+end
+
+short_circuit(::PolynomialQuery) = true
+short_circuit(::NonPolynomialCollector) = false
+
+record_nonpoly!(::PolynomialQuery, ::SymbolicT) = false
+function record_nonpoly!(collector::NonPolynomialCollector, ex::SymbolicT)
+    if !(ex in collector.seen)
+        push!(collector.seen, ex)
+        push!(collector.terms, ex)
+    end
+    return false
+end
+
+function is_const_integer_arg(arg::SymbolicT)::Bool
+    return SymbolicUtils.isconst(arg) && unwrap_const(arg) isa Integer
+end
+
+function is_nonneg_int_exponent(@nospecialize(v))::Bool
+    v isa Int && return v >= 0
+    v isa Rational{Int} && return isone(denominator(v)) && numerator(v) >= 0
+    v isa Float64 && return isinteger(v) && v >= 0
+    v isa Integer && return v >= 0
+    v isa Real && return isinteger(v) && v >= 0
+    v isa Complex && return iszero(imag(v)) && is_nonneg_int_exponent(real(v))
+    return false
+end
+
+function is_polynomial_reduce(@nospecialize(r))::Bool
+    (r === nothing || r === (+) || r === (*)) && return true
+    return r isa Function && parentmodule(r) === Base &&
+        (nameof(r) === :add_sum || nameof(r) === :mul_prod)
+end
+
+function power_factor(k::SymbolicT, @nospecialize(v))::SymbolicT
+    v isa Int && return (k^v)::SymbolicT
+    v isa Rational{Int} && return (k^v)::SymbolicT
+    v isa Float64 && return (k^v)::SymbolicT
+    return (k^v)::SymbolicT
+end
+
+function all_const_integer_indices(args::SArgsT)::Bool
+    for i in 2:length(args)
+        is_const_integer_arg(args[i]) || return false
+    end
+    return true
+end
+
+function index_in_slice(slice_arg::SymbolicT, query_val::Int)::Bool
+    SymbolicUtils.isconst(slice_arg) || return true
+    sv = unwrap_const(slice_arg)
+    sv isa Colon && return true
+    sv isa Int && return query_val == sv
+    sv isa UnitRange{Int} && return query_val in sv
+    sv isa StepRange{Int, Int} && return query_val in sv
+    sv isa Integer && return query_val == sv
+    (sv isa AbstractRange || sv isa AbstractArray) && return query_val in sv
+    return true
+end
+
+function index_in_slice_generic(slice_arg::SymbolicT, @nospecialize(query_val))::Bool
+    SymbolicUtils.isconst(slice_arg) || return true
+    sv = unwrap_const(slice_arg)
+    sv isa Colon && return true
+    sv isa Integer && return query_val == sv
+    (sv isa AbstractRange || sv isa AbstractArray) && return query_val in sv
+    return true
+end
+
+function matches_slice(cache::PolynomialCache, arr::SymbolicT, query_args::SArgsT)::Bool
+    haskey(cache.slice_specs, arr) || return false
+    for sargs in cache.slice_specs[arr]
+        length(sargs) == length(query_args) || return true
+        matched = true
+        for i in 2:length(query_args)
+            qv = unwrap_const(query_args[i])
+            ok = qv isa Int ? index_in_slice(sargs[i], qv) : index_in_slice_generic(sargs[i], qv)
+            if !ok
+                matched = false
+                break
+            end
+        end
+        matched && return true
+    end
+    return false
+end
+
+function record_indexed_var!(cache::PolynomialCache, v::SymbolicT)
+    cur = v
+    while true
+        cur = @match cur begin
+            BSImpl.ArrayOp(; term) && if term isa SymbolicT end => term
+            _ => cur
+        end
+        @match cur begin
+            BSImpl.Term(; f, args) && if f === getindex end => begin
+                arr = args[1]
+                push!(cache.parent_arrays, arr)
+                for i in 2:length(args)
+                    if !is_const_integer_arg(args[i])
+                        push!(get!(Vector{SArgsT}, cache.slice_specs, arr), args)
+                        break
+                    end
+                end
+                cur = arr
+            end
+            _ => return nothing
+        end
+    end
+    return nothing
+end
+
+function add_polynomial_vars!(cache::PolynomialCache, v::SymbolicT)
+    SymbolicUtils.isconst(v) && return nothing
+    push!(cache.vars, v)
+    record_indexed_var!(cache, v)
+    return nothing
+end
+add_polynomial_vars!(cache::PolynomialCache, v::Union{Num, Complex{Num}, Arr}) =
+    add_polynomial_vars!(cache, unwrap(v))
+add_polynomial_vars!(::PolynomialCache, ::Number) = nothing
+function add_polynomial_vars!(cache::PolynomialCache, vs)
+    for v in vs
+        add_polynomial_vars!(cache, v)
+    end
+    return nothing
+end
+
+function build_polynomial_cache(vars)
+    cache = PolynomialCache()
+    add_polynomial_vars!(cache, vars)
+    return cache
+end
+
+function depends_on_vars(cache::PolynomialCache, ex::SymbolicT)::Bool
+    haskey(cache.depends, ex) && return cache.depends[ex]
+    result = compute_depends_on_vars(cache, ex)
+    cache.depends[ex] = result
+    return result
+end
+
+function depends_on_vars_ignoring_parent(cache::PolynomialCache, arr::SymbolicT)::Bool
+    return @match arr begin
+        BSImpl.Const() || BSImpl.Sym() => false
+        BSImpl.Term(; f, args) => begin
+            f isa SymbolicT && depends_on_vars(cache, f) && return true
+            for i in eachindex(args)
+                depends_on_vars(cache, args[i]) && return true
+            end
+            return false
+        end
+        _ => depends_on_vars(cache, arr)
+    end
+end
+
+function ranges_depend_on_vars(cache::PolynomialCache, ranges)::Bool
+    for r in values(ranges)
+        r isa SymbolicT && depends_on_vars(cache, r) && return true
+    end
+    return false
+end
+
+function compute_depends_on_vars(cache::PolynomialCache, ex::SymbolicT)::Bool
+    (ex in cache.vars || ex in cache.parent_arrays) && return true
+    return @match ex begin
+        BSImpl.Const() || BSImpl.Sym() => false
+        BSImpl.AddMul(; dict) => begin
+            for k in keys(dict)
+                depends_on_vars(cache, k) && return true
+            end
+            return false
+        end
+        BSImpl.Div(; num, den) => depends_on_vars(cache, num) || depends_on_vars(cache, den)
+        BSImpl.Term(; f, args) => begin
+            if f === getindex
+                arr = args[1]
+                # A constant-integer scalar index of an array whose other scalar elements
+                # or slices are in `vars` does not depend on them unless matched by a slice
+                # or through `arr`'s own arguments (e.g. `t` in `v(t)[2]`).
+                if arr in cache.parent_arrays && !(arr in cache.vars) && all_const_integer_indices(args)
+                    return matches_slice(cache, arr, args) ||
+                        depends_on_vars_ignoring_parent(cache, arr)
+                end
+            end
+            f isa SymbolicT && depends_on_vars(cache, f) && return true
+            for i in eachindex(args)
+                depends_on_vars(cache, args[i]) && return true
+            end
+            return false
+        end
+        BSImpl.ArrayMaker(; values) => begin
+            for i in eachindex(values)
+                depends_on_vars(cache, values[i]) && return true
+            end
+            return false
+        end
+        BSImpl.ArrayOp(; expr, term, ranges) => begin
+            depends_on_vars(cache, expr) && return true
+            term isa SymbolicT && depends_on_vars(cache, term) && return true
+            return ranges_depend_on_vars(cache, ranges)
+        end
+    end
+end
+
+function is_polynomial_atom(cache::PolynomialCache, ex::SymbolicT)::Bool
+    ex in cache.vars && return true
+    ex in cache.parent_arrays && !depends_on_vars_ignoring_parent(cache, ex) && return true
+    return @match ex begin
+        BSImpl.Term(; f, args) && if f === getindex end =>
+            all_const_integer_indices(args) && matches_slice(cache, args[1], args)
+        _ => false
+    end
+end
+
+function walk_polynomial!(mode::PolynomialQuery, cache::PolynomialCache, ex::SymbolicT)::Bool
+    haskey(cache.ispoly, ex) && return cache.ispoly[ex]
+    res = walk_polynomial_uncached!(mode, cache, ex)
+    cache.ispoly[ex] = res
+    return res
+end
+
+function walk_polynomial!(mode::NonPolynomialCollector, cache::PolynomialCache, ex::SymbolicT)::Bool
+    haskey(cache.visited, ex) && return true
+    cache.visited[ex] = true
+    walk_polynomial_uncached!(mode, cache, ex)
+    return true
+end
+
+function walk_args_polynomial!(mode, cache::PolynomialCache, args::SArgsT)::Bool
+    ok = true
+    for i in eachindex(args)
+        if !walk_polynomial!(mode, cache, args[i])
+            short_circuit(mode) && return false
+            ok = false
+        end
+    end
+    return ok
+end
+
+function walk_polynomial_uncached!(mode, cache::PolynomialCache, ex::SymbolicT)::Bool
+    is_polynomial_atom(cache, ex) && return true
+    depends_on_vars(cache, ex) || return true
+    return @match ex begin
+        BSImpl.Const() || BSImpl.Sym() => true
+        BSImpl.AddMul(; dict, variant) => begin
+            ok = true
+            if variant === SymbolicUtils.AddMulVariant.ADD
+                for k in keys(dict)
+                    if !walk_polynomial!(mode, cache, k)
+                        short_circuit(mode) && return false
+                        ok = false
+                    end
+                end
+            else
+                for (k, v) in dict
+                    depends_on_vars(cache, k) || continue
+                    if is_nonneg_int_exponent(v)
+                        if !walk_polynomial!(mode, cache, k)
+                            short_circuit(mode) && return false
+                            ok = false
+                        end
+                    else
+                        short_circuit(mode) && return false
+                        record_nonpoly!(mode, power_factor(k, v))
+                        ok = false
+                    end
+                end
+            end
+            return ok
+        end
+        BSImpl.Div(; num, den) => begin
+            depends_on_vars(cache, den) && return record_nonpoly!(mode, ex)
+            return walk_polynomial!(mode, cache, num)
+        end
+        BSImpl.Term(; f, args) => begin
+            if f === (^)
+                base, exponent = args[1], args[2]
+                if SymbolicUtils.isconst(exponent) && is_nonneg_int_exponent(unwrap_const(exponent))
+                    return walk_polynomial!(mode, cache, base)
+                end
+                return record_nonpoly!(mode, ex)
+            elseif f === (+) || f === (-) || f === (*) || f === complex ||
+                    f === real || f === imag || f === conj
+                # Avoid leaking array-shaped children when `ex` itself is scalar.
+                if !SymbolicUtils.is_array_shape(shape(ex)) &&
+                        any(a -> SymbolicUtils.is_array_shape(shape(a)), args)
+                    return walk_args_polynomial!(PolynomialQuery(), cache, args) ||
+                        record_nonpoly!(mode, ex)
+                end
+                return walk_args_polynomial!(mode, cache, args)
+            elseif f === (/)
+                depends_on_vars(cache, args[2]) && return record_nonpoly!(mode, ex)
+                return walk_polynomial!(mode, cache, args[1])
+            elseif f === (\)
+                depends_on_vars(cache, args[1]) && return record_nonpoly!(mode, ex)
+                return walk_polynomial!(mode, cache, args[2])
+            elseif f === getindex
+                for i in 2:length(args)
+                    depends_on_vars(cache, args[i]) && return record_nonpoly!(mode, ex)
+                end
+                return walk_polynomial!(PolynomialQuery(), cache, args[1]) ||
+                    record_nonpoly!(mode, ex)
+            elseif f in _LINEARITY_IFELSE_OPS && length(args) == 3
+                depends_on_vars(cache, args[1]) && return record_nonpoly!(mode, ex)
+                ok = walk_polynomial!(mode, cache, args[2])
+                (short_circuit(mode) && !ok) && return false
+                return walk_polynomial!(mode, cache, args[3]) && ok
+            else
+                return record_nonpoly!(mode, ex)
+            end
+        end
+        BSImpl.ArrayMaker(; values) => walk_args_polynomial!(mode, cache, values)
+        BSImpl.ArrayOp(; expr, reduce, ranges) => begin
+            if is_polynomial_reduce(reduce) &&
+                    !ranges_depend_on_vars(cache, ranges) &&
+                    walk_polynomial!(PolynomialQuery(), cache, expr)
+                return true
+            end
+            return record_nonpoly!(mode, ex)
+        end
+    end
+end
+
+walk_polynomial_input!(mode, cache::PolynomialCache, ex::SymbolicT)::Bool =
+    walk_polynomial!(mode, cache, ex)
+walk_polynomial_input!(mode, cache::PolynomialCache, ex::Union{Num, Arr})::Bool =
+    walk_polynomial!(mode, cache, unwrap(ex))
+function walk_polynomial_input!(mode, cache::PolynomialCache, ex::Complex{Num})::Bool
+    ok = walk_polynomial!(mode, cache, unwrap(real(ex)))
+    (short_circuit(mode) && !ok) && return false
+    return walk_polynomial!(mode, cache, unwrap(imag(ex))) && ok
+end
+walk_polynomial_input!(mode, ::PolynomialCache, ::Number)::Bool = true
+function walk_polynomial_input!(mode, cache::PolynomialCache, ex::Equation)::Bool
+    ok = walk_polynomial!(mode, cache, ex.lhs)
+    (short_circuit(mode) && !ok) && return false
+    return walk_polynomial!(mode, cache, ex.rhs) && ok
+end
+function walk_polynomial_input!(mode, cache::PolynomialCache, ex::AbstractArray)::Bool
+    ok = true
+    for item in ex
+        if !walk_polynomial_input!(mode, cache, item)
+            short_circuit(mode) && return false
+            ok = false
+        end
+    end
+    return ok
+end
+
+function collect_nonpolynomial_terms(ex, vars)::Vector{SymbolicT}
+    cache = build_polynomial_cache(vars)
+    terms = SymbolicT[]
+    isempty(cache.vars) && return terms
+    walk_polynomial_input!(NonPolynomialCollector(terms, Set{SymbolicT}()), cache, ex)
+    return terms
+end
+
+wrap_array_nonpolynomial_terms(::Type{<:Union{Num, Complex{Num}}}, terms::Vector{SymbolicT}) =
+    map(Num, terms)
+wrap_array_nonpolynomial_terms(::Type, terms::Vector{SymbolicT}) = terms
+
+"""
+    ispolynomial(ex, vars) -> Bool
+
+Check structurally whether `ex` is a polynomial in `vars` with coefficients that do not
+depend on `vars`.
+
+`ex` may be a symbolic expression (`Num`, `Complex{Num}`, `Arr`, `BasicSymbolic`), an
+[`Equation`](@ref), an `AbstractArray` of expressions or equations, or a plain `Number`.
+`vars` may be a single variable or any iterable of variables, including indexed array
+variables (such as `u[1]`), array slices (such as `u[1:2]`), or whole array variables
+(such as `u`).
+
+Subexpressions free of `vars` are treated as polynomial coefficients. Addition,
+subtraction, multiplication, division by a `vars`-independent denominator, exponentiation
+by a constant nonnegative integer, `real`/`imag`/`conj`/`complex`, `ifelse` with a
+`vars`-independent condition, indexing into a polynomial array at `vars`-independent
+indices, and polynomial array operations preserve polynomiality. All other operations
+depending on `vars` (including `Differential`, unless the derivative itself is listed in
+`vars`, matching [`islinear`](@ref), [`isaffine`](@ref), and [`semipolynomial_form`](@ref))
+are non-polynomial.
+
+This is a structural DAG-memoized check that runs in time linear in the number of unique
+subexpressions of `ex` and does not perform algebraic simplification or cancellation (so
+`(x^2 - 1) / (x - 1)` returns `false`).
+
+See also [`nonpolynomial_terms`](@ref), [`islinear`](@ref), [`isaffine`](@ref).
+
+# Examples
+
+```jldoctest
+julia> using Symbolics
+
+julia> @variables a b x y;
+
+julia> Symbolics.ispolynomial(a * x^2 + sin(b) * y / a, [x, y])
+true
+
+julia> Symbolics.ispolynomial(x^2 + sin(x), [x])
+false
+
+julia> Symbolics.ispolynomial(x / y, [x])
+true
+
+julia> Symbolics.ispolynomial(x / y, [x, y])
+false
+```
+"""
+ispolynomial(::Number, vars)::Bool = true
+function ispolynomial(ex::Union{SymbolicT, Num, Complex{Num}, Equation, Arr, AbstractArray}, vars)::Bool
+    cache = build_polynomial_cache(vars)
+    isempty(cache.vars) && return true
+    return walk_polynomial_input!(PolynomialQuery(), cache, ex)
+end
+
+"""
+    nonpolynomial_terms(ex, vars)
+
+Return a deduplicated vector of the outermost subexpressions of `ex` that prevent `ex`
+from being a polynomial in `vars`. The result is empty if and only if
+`ispolynomial(ex, vars)` is `true`. The order of returned terms is unspecified.
+
+Returns `Vector{Num}` when `ex` is a scalar wrapped expression (`Num`, `Complex{Num}`, or
+an `AbstractArray` whose element type is `Num`, `Complex{Num}`, or their union), and
+`Vector{BasicSymbolic{VartypeT}}` for all other inputs (including `BasicSymbolic`,
+[`Equation`](@ref), [`Arr`](@ref), plain `Number`, and arrays of those or heterogeneous
+element types, whose non-polynomial subexpressions may be array-valued).
+
+Like [`ispolynomial`](@ref), this performs a structural DAG-memoized traversal without
+algebraic simplification, and treats `Differential` terms as opaque unless included in
+`vars`.
+
+See also [`ispolynomial`](@ref), [`semipolynomial_form`](@ref).
+
+# Examples
+
+```jldoctest
+julia> using Symbolics
+
+julia> @variables a x y;
+
+julia> isempty(Symbolics.nonpolynomial_terms(a * x^2 + y / a, [x, y]))
+true
+
+julia> Symbolics.nonpolynomial_terms(x^2 + sin(x) + 2sin(x)^3, [x])
+1-element Vector{Num}:
+ sin(x)
+
+julia> issetequal(Symbolics.nonpolynomial_terms(x^2 + sin(x) + 1 / y, [x, y]), [sin(x), 1 / y])
+true
+```
+"""
+nonpolynomial_terms(::Number, vars)::Vector{SymbolicT} = SymbolicT[]
+function nonpolynomial_terms(ex::Union{Num, Complex{Num}}, vars)::Vector{Num}
+    return map(Num, collect_nonpolynomial_terms(ex, vars))
+end
+function nonpolynomial_terms(ex::Union{SymbolicT, Equation, Arr}, vars)::Vector{SymbolicT}
+    return collect_nonpolynomial_terms(ex, vars)
+end
+function nonpolynomial_terms(ex::AbstractArray, vars)
+    terms = collect_nonpolynomial_terms(ex, vars)
+    return wrap_array_nonpolynomial_terms(eltype(ex), terms)
+end

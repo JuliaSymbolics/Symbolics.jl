@@ -26,6 +26,8 @@ Symbolics.hessian_sparsity
 ```@docs
 Symbolics.islinear
 Symbolics.isaffine
+Symbolics.ispolynomial
+Symbolics.nonpolynomial_terms
 ```
 
 ## ADTypes.jl interface
