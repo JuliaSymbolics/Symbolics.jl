@@ -1,7 +1,7 @@
 using Symbolics, NaNMath, Test
 
 function discontinuity_eval(fn, args...)
-    if rootfunction(fn)(args...) < 0
+    return if rootfunction(fn)(args...) < 0
         left_continuous_function(fn)(args...)
     else
         right_continuous_function(fn)(args...)
@@ -79,7 +79,7 @@ end
     m = 1000.0
     for a in -2.0:0.5:2.0, b in -2.0:0.5:2.0
         isapprox(a, b; atol = 0.1) && continue
-        @test approximation_function(f)(m, a, b) ≈ g(a, b) atol=1e-2
+        @test approximation_function(f)(m, a, b) ≈ g(a, b) atol = 1.0e-2
     end
 end
 
@@ -99,21 +99,21 @@ end
     m = 1000.0
     for a in -2.0:0.5:2.0, b in -2.0:0.5:2.0
         isapprox(a, b; atol = 0.1) && continue
-        @test approximation_function(>=)(m, a, b) ≈ Float64(a >= b) atol=1e-2
-        @test approximation_function(>)(m, a, b) ≈ Float64(a > b) atol=1e-2
-        @test approximation_function(<=)(m, a, b) ≈ Float64(a <= b) atol=1e-2
-        @test approximation_function(<)(m, a, b) ≈ Float64(a < b) atol=1e-2
+        @test approximation_function(>=)(m, a, b) ≈ Float64(a >= b) atol = 1.0e-2
+        @test approximation_function(>)(m, a, b) ≈ Float64(a > b) atol = 1.0e-2
+        @test approximation_function(<=)(m, a, b) ≈ Float64(a <= b) atol = 1.0e-2
+        @test approximation_function(<)(m, a, b) ≈ Float64(a < b) atol = 1.0e-2
     end
 end
 
 @testset "approximation: ==" begin
     m = 100.0
     for a in -2.0:0.5:2.0
-        @test approximation_function(==)(m, a, a) ≈ 1.0 atol=1e-10
+        @test approximation_function(==)(m, a, a) ≈ 1.0 atol = 1.0e-10
     end
     m = 1000.0
     for a in -2.0:0.5:2.0, b in -2.0:0.5:2.0
         abs(a - b) < 0.5 && continue
-        @test approximation_function(==)(m, a, b) ≈ 0.0 atol=1e-2
+        @test approximation_function(==)(m, a, b) ≈ 0.0 atol = 1.0e-2
     end
 end

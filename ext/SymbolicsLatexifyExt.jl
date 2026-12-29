@@ -55,7 +55,7 @@ function latexify_derivatives(ex)
         if Meta.isexpr(x, :call) && x.args[1] == :^ && length(x.args) >= 3
             base = x.args[2]
             if Meta.isexpr(base, :call) && _is_wrapped_latex_head(base.args[1]) &&
-               length(base.args) > 1
+                    length(base.args) > 1
                 return Expr(:call, :^, Expr(:call, :_latexfenced, base), x.args[3])
             end
         end

@@ -14,7 +14,7 @@ struct Inequality
     """The relational operator of the inequality, [`leq`](@ref) or [`geq`](@ref)."""
     relational_op
     function Inequality(lhs, rhs, relational_op)
-        new(unwrap(lhs), unwrap(rhs), relational_op)
+        return new(unwrap(lhs), unwrap(rhs), relational_op)
     end
 end
 
@@ -57,7 +57,7 @@ end
 function SymbolicUtils.scalarize(ineq::Inequality)
     lhs = scalarize(ineq.lhs)
     rhs = scalarize(ineq.rhs)
-    if lhs isa AbstractArray || rhs isa AbstractArray
+    return if lhs isa AbstractArray || rhs isa AbstractArray
         check_inequality_shapes(lhs, rhs, ineq.relational_op)
         Inequality.(lhs, rhs, Ref(ineq.relational_op))
     else
@@ -67,7 +67,7 @@ end
 
 function Base.show(io::IO, ineq::Inequality)
     warn_load_latexify()
-    print(io, ineq.lhs, ineq.relational_op == leq ? " ≲ " : " ≳ ", ineq.rhs)
+    return print(io, ineq.lhs, ineq.relational_op == leq ? " ≲ " : " ≳ ", ineq.rhs)
 end
 
 """
@@ -104,7 +104,7 @@ julia> scalarize(z ≲ x)
 """
 function ≲(lhs, rhs)
     check_inequality_shapes(lhs, rhs, leq)
-    Inequality(lhs, rhs, leq)
+    return Inequality(lhs, rhs, leq)
 end
 
 """
@@ -134,14 +134,14 @@ z ≳ w
 """
 function ≳(lhs, rhs)
     check_inequality_shapes(lhs, rhs, geq)
-    Inequality(lhs, rhs, geq)
+    return Inequality(lhs, rhs, geq)
 end
 
 inequality_difference(a, b) = is_array_operand(a) || is_array_operand(b) ? a .- b : a - b
 
-function canonical_form(cs::Inequality; form=leq)
+function canonical_form(cs::Inequality; form = leq)
     # do we need to flip the operator?
-    if cs.relational_op == form
+    return if cs.relational_op == form
         Inequality(inequality_difference(cs.lhs, cs.rhs), 0, cs.relational_op)
     else
         Inequality(inequality_difference(cs.rhs, cs.lhs), 0, cs.relational_op == leq ? geq : leq)
@@ -150,12 +150,12 @@ end
 
 function SymbolicUtils.search_variables!(buffer, ineq::Inequality; kw...)
     search_variables!(buffer, ineq.lhs; kw...)
-    search_variables!(buffer, ineq.rhs; kw...)
+    return search_variables!(buffer, ineq.rhs; kw...)
 end
 
-SymbolicUtils.simplify(cs::Inequality; kw...) = 
+SymbolicUtils.simplify(cs::Inequality; kw...) =
     Inequality(simplify(cs.lhs; kw...), simplify(cs.rhs; kw...), cs.relational_op)
 
 function (s::SymbolicUtils.Substituter)(x::Inequality)
-    Inequality(s(x.lhs), s(x.rhs), x.relational_op)
+    return Inequality(s(x.lhs), s(x.rhs), x.relational_op)
 end
