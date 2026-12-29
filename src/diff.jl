@@ -1364,18 +1364,26 @@ function _is_literal_element(ex)
     return _is_array_element(ex) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(arguments(ex), 1))
 end
 
+# whether `ex` contains one of `arrays`; `seen` is shared by all calls on one expression
+function _mentions(ex, arrays, seen)
+    return get!(seen, ex) do
+        ex in arrays || iscall(ex) && any(a -> _mentions(a, arrays, seen), arguments(ex))
+    end
+end
+
 # The elements of a symbolic array `vars` if `expr` only mentions the array through
 # them, else `vars` itself: the analysis does not see into whole-array operations.
 # The limits of an `Integral` cannot be searched, so it also keeps `vars`.
 _elements_or_array(expr, vars) = vars
 function _elements_or_array(expr, vars::Arr)
-    (expr isa SymbolicT && !(shape(unwrap(vars)) isa SymbolicUtils.Unknown)) || return vars
+    shape(unwrap(vars)) isa SymbolicUtils.Unknown && return vars
     elements = collect(vars)
     all(el -> _is_literal_element(unwrap(el)), elements) || return vars
     arrays = Set{SymbolicT}(arguments(unwrap(el))[1] for el in elements)
+    seen = IdDict{Any, Bool}()
     function hides(ex)
         iscall(ex) && operation(ex) isa Integral && return true
-        return SymbolicUtils.is_array_shape(shape(ex)) && SymbolicUtils.query(in(arrays), ex)
+        return SymbolicUtils.is_array_shape(shape(ex)) && _mentions(ex, arrays, seen)
     end
     return SymbolicUtils.query(hides, expr; recurse = !_is_literal_element) ? vars : elements
 end

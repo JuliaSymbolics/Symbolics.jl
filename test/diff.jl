@@ -664,6 +664,9 @@ end
     # elements of `x` next to a lazy operation that does not mention `x`
     @test isequal(collect(Symbolics.hessian_sparsity(x[1]^2 + sum(z), x)), [true false false; false false false; false false false])
     @test iszero(Symbolics.sparsehessian(y^2, x))
+    # an expression that cancels to a constant
+    @test iszero(Symbolics.sparsehessian(x[1] - x[1], x))
+    @test Symbolics.islinear(x[1] - x[1], x)
     # no all-zero Hessian where the whole of `x` is mentioned
     for ex in (dot(x, x), sum(x)^2, sum(x .^ 2), x[1]^2 + sum(2x), prod(x), sum(x[1] .* z .^ 2))
         @test_throws ArgumentError Symbolics.sparsehessian(ex, x)
