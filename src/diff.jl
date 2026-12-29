@@ -1397,8 +1397,10 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine:
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
-    # whether any of them could throw.
-    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+    # whether any of them could throw. A symbolic array as `vars` is not checked:
+    # lazy operations have long given an empty pattern there, which is right for
+    # affine expressions and ones without `vars`.
+    if !(vars isa Arr) && expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
         for ui in u
             ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
         end
@@ -1454,7 +1456,8 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(collect(u) .=> 0))))
+    u = collect(u)
+    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
 end
 
 """
