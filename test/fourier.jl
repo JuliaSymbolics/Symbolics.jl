@@ -369,6 +369,42 @@ end
     @test elapsed < 1
 end
 
+@testset "a rewrite that would change a value is declined" begin
+    opaque(ex, p) = isequal(fourier(ex, t => p), FourierTransform(t => p)(ex))
+    # an exact frequency is never rounded: distinct frequencies stay distinct
+    k = Int64(2)^60
+    for p in (k + 1, Num(k + 1), big(k) + 1, (big(k) + 1) // 1), c in (2.0, 0.5, 3.0)
+        @test opaque(f(c * t), p)
+    end
+    for c in (2.0, 0.5, 3.0)
+        @test !isequal(fourier(f(c * t), t => w + k + 1), fourier(f(c * t), t => w + k))
+    end
+    @test !isequal(fourier(f(2.0t), t => k + 1), fourier(f(2.0t), t => k))
+    @test opaque(f(3.0t), 1) && opaque(f(3.0t), 2w) && opaque(f(2.0t + 1), k + 1)
+    # exact frequencies that survive, and float ones, are still rewritten
+    for (c, p) in ((2.0, k), (2.0, w + 1), (3.0, w), (3.0, 1.0), (0.1, 1.0), (3, k + 1), (2.0, big(2)^70))
+        @test !opaque(f(c * t), p)
+    end
+    # the phase times the scale must not underflow, although each is representable
+    for ex in (f(1.0e200t + 1), f(-1.0e200t + 1), f(big(10)^200 * t + 1)), convention in (FourierConvention.Angular, FourierConvention.Unitary)
+        @test isequal(fourier(ex, t => 1.0; convention), FourierTransform(t => 1.0; convention)(ex))
+    end
+    @test !opaque(f(1.0e200t), 1.0) && !opaque(f(1.0e100t + 1), 1.0)
+end
+
+@testset "arguments of typed calls keep their type" begin
+    @syms ys(i::Int)::Real
+    A = only(@variables A[1:3])
+    for k in (ys(1), 2ys(1) + 1, ys(1) / 3, ys(2)^2, A[1] + ys(3))
+        @test isequal(fourier(f(2t), t => k), (1 // 2) * FourierTransform(t => k * (1 // 2))(f(t)))
+    end
+    for ex in (f(t + ys(1)), f(2t + ys(1) + 1), f(ys(1) * t)), k in (1, w, ys(2))
+        @test isequal(fourier(ex, t => k), FourierTransform(t => k)(ex))
+    end
+    @test !isequal(fourier(f(t + 1), t => 1), FourierTransform(t => 1)(f(t + 1)))
+    @test isequal(fourier(f(t + 1), t => ys(1)), FourierTransform(t => ys(1))(f(t + 1)))
+end
+
 @testset "a `TransformExpander` shares its caches between calls" begin
     te = Symbolics.TransformExpander()
     F = FourierTransform(t => 2)

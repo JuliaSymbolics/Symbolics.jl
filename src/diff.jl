@@ -1389,9 +1389,9 @@ end
 # Substitution does not enter a transform term, so it cannot set `v` there.
 function _has_opaque_transform(ex::SymbolicT, v::SymbolicT)
     te = TransformExpander()
-    return SU.query(ex) do z
-        is_fourier_term(z) && !isequal(operation(z).var, v) || return false
-        return _depends_on(te, only(arguments(z)), v) || _depends_on(te, operation(z).point, v)
+    return any(_transform_terms(ex)) do z
+        !isequal(operation(z).var, v) &&
+            (_depends_on(te, only(arguments(z)), v) || _depends_on(te, operation(z).point, v))
     end
 end
 

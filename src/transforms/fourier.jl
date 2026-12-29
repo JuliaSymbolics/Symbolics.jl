@@ -24,7 +24,8 @@ is `FourierConvention.Angular`, ``F(ω) = ∫ f(t)\\, e^{-iωt}\\, dt``.
 and free of operator terms such as derivatives, integrals and other transforms.
 
 The term is opaque to `substitute`, as `Differential` is to plain `substitute`: substitution
-replaces a whole transform term but does not enter it. A derivative of a transform term stays
+replaces a whole transform term but does not enter it (use `Symbolics.unwrap(F(f))` as the
+key). A derivative of a transform term stays
 unevaluated.
 
 # Fields
@@ -294,16 +295,16 @@ end
 # that no fixed-width arithmetic wraps around or underflows. `_narrow` converts the results
 # back: integers that fit become `Int`, and floats become `Float64` (unless the input had
 # `BigFloat`s), or `NaN` if that would overflow, underflow or round a nonzero value to zero.
-# The indices of an element `arr[i]` are not arithmetic constants and keep their type. Each
-# shared subexpression is mapped once.
+# Only the arithmetic is mapped: the arguments of any other call, such as the index of
+# `arr[i]` or of a typed function, keep their type. Each shared subexpression is mapped once.
 function _mapconsts(f::F, ex::SymbolicT, cache::IdDict{SymbolicT, SymbolicT}) where {F}
     SU.isconst(ex) && return Const{VartypeT}(f(unwrap_const(ex)))
-    iscall(ex) || return ex
+    isadd(ex) || ismul(ex) || isdiv(ex) || ispow(ex) || return ex
     cached = get(cache, ex, nothing)
     cached === nothing || return cached
     args = arguments(ex)
     newargs = args
-    for i in (operation(ex) === getindex ? (1:1) : eachindex(args))
+    for i in eachindex(args)
         a = _mapconsts(f, args[i], cache)
         a === args[i] && continue
         newargs === args && (newargs = copy(args))
@@ -311,7 +312,7 @@ function _mapconsts(f::F, ex::SymbolicT, cache::IdDict{SymbolicT, SymbolicT}) wh
     end
     return cache[ex] = newargs === args ? ex : maketerm(SymbolicT, operation(ex), newargs, metadata(ex))
 end
-function _widen(@nospecialize(v))
+function _widen_const(@nospecialize(v))
     v isa Int && return BigInt(v)
     v isa Float64 && return BigFloat(v)
     v isa Bool && return v
@@ -329,6 +330,11 @@ function _narrow(@nospecialize(v), keepbig::Bool)
     end
     return v
 end
+# Like `_narrow`, but `NaN` if a `BigFloat` would be rounded
+_narrow_exact(@nospecialize(v), keepbig::Bool) =
+    v isa BigFloat && !keepbig && Float64(v) != v ? NaN : _narrow(v, keepbig)
+# an exact number, which rounding would merge with its neighbours
+_isexact(@nospecialize(v)) = v isa Union{Integer, Rational}
 # `query` does not see the coefficients of sums and products, and `arguments` does
 function _anyconst(pred::F, ex::SymbolicT, cache::IdDict{SymbolicT, Bool}) where {F}
     SU.isconst(ex) && return pred(unwrap_const(ex))
@@ -349,8 +355,8 @@ _hasbigfloat(te::TransformExpander, ex::SymbolicT) = _anyconst(_isbigfloat, ex, 
 _nonfinite(ex::SymbolicT) = _anyconst(_isnonfinite, ex, IdDict{SymbolicT, Bool}())
 # a finite float as the binary rational it represents
 function _exact(@nospecialize(v))
-    v isa Float64 && return isfinite(v) ? Rational{BigInt}(v) : _widen(v)
-    return v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen(v)
+    v isa Float64 && return isfinite(v) ? Rational{BigInt}(v) : _widen_const(v)
+    return v isa AbstractFloat && isfinite(v) ? Rational{BigInt}(v) : _widen_const(v)
 end
 # `_cis_exact` crashes Julia on a rational infinity such as `1//0`
 _finite_rational(@nospecialize(v)) = v isa Integer || v isa Rational && isfinite(v)
@@ -370,23 +376,27 @@ function _cis_exact(θ, halfturns::Bool)
     return setprecision(() -> cis(BigFloat(θ)), BigFloat, bits)
 end
 
-# The multiplier e^{-iβkd/c} of the shift rule for `h(u)`, `u = c x + d`, or `nothing` where
-# it cannot be lowered exactly. `c` and `d` are recomputed from the exact values of the
+# The multiplier e^{-iβkd/c} / |c| of the shift rule for `h(u)`, `u = c x + d`, where `scale`
+# is 1/|c|, or `nothing` where it cannot be lowered. The product is formed before narrowing,
+# so that it cannot underflow afterwards. `c` and `d` are recomputed from the exact values of the
 # constants and must be rational, and the evaluation point `k` must be a number: the phase is
 # then evaluated by `_cis_exact`. Generated code could round a symbolic phase by more than a
 # turn, in a product such as `3k` or `τk`, or in `cos(k)` itself for a rational or large
 # integer `k`.
-function _shift_phase(te::TransformExpander, op::FourierOperator, u::SymbolicT, narrow)
+function _shift_multiplier(te::TransformExpander, op::FourierOperator, u::SymbolicT, scale, narrow)
     cd = _affine_parts(te, _mapconsts(_exact, u, te.exact), op.var)
     cd === nothing && return nothing
     c, d = cd
-    _iszero(d) && return 1
+    if _iszero(d)
+        s = narrow(scale)
+        return isfinite(s) ? s : nothing
+    end
     c, d = unwrap_const(c), unwrap_const(d)
     _finite_rational(c) && _finite_rational(d) || return nothing
     coeff = -_kernel_beta(op) * d // c
     k = unwrap_const(_mapconsts(_exact, op.point, te.exact))
     _finite_rational(k) || return nothing
-    z = _cis_exact(coeff * k, op.convention === FourierConvention.Ordinary)
+    z = _cis_exact(coeff * k, op.convention === FourierConvention.Ordinary) * scale
     zr, zi = narrow(real(z)), narrow(imag(z))
     return isnan(zr) || isnan(zi) ? nothing : Complex{Num}(zr, zi)
 end
@@ -398,23 +408,26 @@ function _transform_affine(te::TransformExpander, op::FourierOperator, g::Symbol
     args = arguments(g)
     i = _only_dependent(te, args, x)
     i == 0 && return _term_parts(op, g)
-    cd = _affine_parts(te, _mapconsts(_widen, args[i], te.widened), x)
+    cd = _affine_parts(te, _mapconsts(_widen_const, args[i], te.widened), x)
     cd === nothing && return _term_parts(op, g)
     c, d = cd
     SU.isconst(c) && unwrap_const(c) isa Real && isfinite(unwrap_const(c)) &&
         !iszero(unwrap_const(c)) && _isreal_symbolic(d) || return _term_parts(op, g)
     (isone(unwrap_const(c)) && _iszero(d)) && return _term_parts(op, g)
     ic = (c = unwrap_const(c)) isa Integer ? 1 // c : inv(c)
-    narrow = Base.Fix2(_narrow, _hasbigfloat(te, g) || _hasbigfloat(te, op.point))
-    point = _mapconsts(narrow, _mapconsts(_widen, op.point, te.widened) * ic, IdDict{SymbolicT, SymbolicT}())
-    scale = narrow(abs(ic))
-    phase = _shift_phase(te, op, args[i], narrow)
-    # a float that cannot represent the point or scale would make the result wrong
-    (phase === nothing || _nonfinite(point) || !isfinite(scale)) && return _term_parts(op, g)
+    keepbig = _hasbigfloat(te, g) || _hasbigfloat(te, op.point)
+    narrow = Base.Fix2(_narrow, keepbig)
+    # rounding an exact frequency would merge it with others, so then the point must be exact
+    narrow_point = _anyconst(_isexact, op.point, IdDict{SymbolicT, Bool}()) ?
+        Base.Fix2(_narrow_exact, keepbig) : narrow
+    point = _mapconsts(narrow_point, _mapconsts(_widen_const, op.point, te.widened) * ic, IdDict{SymbolicT, SymbolicT}())
+    multiplier = _shift_multiplier(te, op, args[i], abs(ic), narrow)
+    # a float that cannot represent the point or multiplier would make the result wrong
+    (multiplier === nothing || _nonfinite(point)) && return _term_parts(op, g)
     newargs = copy(args)
     newargs[i] = x
     h = maketerm(SymbolicT, operation(g), newargs, metadata(g))
-    z = phase * scale * _transform_term(_at(op, point), h)
+    z = multiplier * _transform_term(_at(op, point), h)
     return unwrap(real(z)), unwrap(imag(z))
 end
 

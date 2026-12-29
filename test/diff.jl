@@ -2015,6 +2015,25 @@ end
     @test occursin("exp(-a)", string(expand_derivatives(D(Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))(exp(-t))))))
 end
 
+@testset "Leibniz rule with a transform in an integral bound" begin
+    @variables a b t w x f(..)
+    u = real(FourierTransform(t => w)(f(t)))
+    Int(v, lo, hi) = Symbolics.Integral(v in Symbolics.DomainSets.ClosedInterval(lo, hi))
+    D = Differential(a)
+    # the term depends on the outer integration variable `w`, which substitution cannot set
+    for inner in (
+            Int(x, 0, u)(x), Int(x, u, 1)(x), Int(x, 0, 1)(Int(b, 0, u)(b)),
+            sin(Int(x, 0, 2u)(x)), x + Int(b, 0, u + 1)(1),
+        )
+        G = Int(w, 0, a)(inner)
+        @test isequal(expand_derivatives(D(G)), D(G))
+    end
+    # a term that does not depend on `w` does not block the rule
+    v = real(FourierTransform(t => b)(f(t)))
+    d = expand_derivatives(D(Int(w, 0, a)(Int(x, 0, v)(x))))
+    @test !occursin("Differential", string(d)) && occursin("Integral(x", string(d))
+end
+
 @testset "`simplify = true` simplifies the derivative" begin
     @variables x y z
     D = Differential(x)
