@@ -1506,9 +1506,10 @@ end
 
 @testset "Cached zero derivatives bypass memo selection" begin
     @variables wide_v[1:1024] absent active
-    wide = sum(collect(wide_v))
-    # The edge budget conservatively selects a memo for this wide scalar sum.
-    @test Symbolics._differentiation_needs_memo(unwrap(wide), 3, 32) == (true, 0)
+    flat = sum(collect(wide_v))
+    @test Symbolics._differentiation_needs_memo(unwrap(flat), 4, 32) == (false, 0)
+    wide = sum(sin.(cos.(sin.(collect(wide_v)))))
+    @test Symbolics.differentiation_needs_memo(unwrap(wide))
     @test iszero(Symbolics.derivative(wide, absent))
     Symbolics.derivative(wide, absent)
     # A cached zero must return before that selection can allocate its table.
@@ -1516,22 +1517,23 @@ end
         cached_zero_derivative_allocations(wide_v[1], absent)
     vars = [active, absent]
     for _ in 1:2
-        @test isequal(Symbolics.gradient(active + wide, vars), Num[1, 0])
+        @test isequal(Symbolics.gradient(active + flat, vars), Num[1, 0])
     end
 end
 
 @testset "Differentiation memo is private to each query" begin
     @variables cache_x
     expr = changing_derivative(cache_x)
-    deep_expr = sin(cos(sin(expr)))
+    deep_expr = sin(cos(sin(changing_derivative(expr))))
     @test Symbolics.differentiation_needs_memo(unwrap(deep_expr))
     for coefficient in (2, 3)
         changing_derivative_coefficient[] = coefficient
         @test isequal(only(Symbolics.jacobian([expr], [cache_x])), Num(coefficient))
         actual = Symbolics.derivative(deep_expr, cache_x)
         t = 0.4
-        expected = -coefficient * cos(cos(sin(coefficient * t))) *
-            sin(sin(coefficient * t)) * cos(coefficient * t)
+        scale = coefficient^2
+        expected = -scale * cos(cos(sin(scale * t))) *
+            sin(sin(scale * t)) * cos(scale * t)
         @test value(substitute(actual, Dict(cache_x => t); fold = Val(true))) ≈ expected
     end
     for query in (

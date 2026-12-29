@@ -539,13 +539,14 @@ alike here.
 _iszero_derivative(x) = _iszero(x) || is_symbolic_zero(x)
 
 # Bound both depth and total edges; wide expressions must not make selection expensive.
-differentiation_needs_memo(arg) = first(_differentiation_needs_memo(arg, 3, 32))
+differentiation_needs_memo(arg) = first(_differentiation_needs_memo(arg, 4, 32))
 
 function _differentiation_needs_memo(arg, depth, budget)
     iscall(arg) || return (false, budget)
-    (depth == 0 || budget == 0) && return (true, budget)
+    depth == 0 && return (true, budget)
+    budget == 0 && return (false, budget)
     for a in arguments(arg)
-        budget == 0 && return (true, budget)
+        budget == 0 && return (false, budget)
         needs_memo, budget = _differentiation_needs_memo(a, depth - 1, budget - 1)
         needs_memo && return (true, budget)
     end
