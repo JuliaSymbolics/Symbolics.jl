@@ -538,14 +538,18 @@ alike here.
 """
 _iszero_derivative(x) = _iszero(x) || is_symbolic_zero(x)
 
-# A bounded depth probe avoids allocating memo tables for shallow scalar work.
-function differentiation_needs_memo(arg, depth = 3)
-    iscall(arg) || return false
-    depth == 0 && return true
+# Bound both depth and total edges; wide expressions must not make selection expensive.
+differentiation_needs_memo(arg) = first(_differentiation_needs_memo(arg, 3, 32))
+
+function _differentiation_needs_memo(arg, depth, budget)
+    iscall(arg) || return (false, budget)
+    (depth == 0 || budget == 0) && return (true, budget)
     for a in arguments(arg)
-        differentiation_needs_memo(a, depth - 1) && return true
+        budget == 0 && return (true, budget)
+        needs_memo, budget = _differentiation_needs_memo(a, depth - 1, budget - 1)
+        needs_memo && return (true, budget)
     end
-    return false
+    return (false, budget)
 end
 
 """
@@ -610,9 +614,6 @@ end
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # Simplify once at the query boundary, as on master.
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
-    if differentiation_needs_memo(arg)
-        return executediff(D, arg, IdDict{SymbolicT, SymbolicT}(); simplify, throw_no_derivative)
-    end
     return _executediff(D, arg, nothing; simplify, throw_no_derivative)
 end
 
@@ -626,7 +627,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}, cache; simpl
     end
 end
 
-function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}, cache; simplify = false, throw_no_derivative = false)
+function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}, cache; simplify = false, throw_no_derivative = false)::SymbolicT
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
     order = floor(Int, D.order)
     if order > 1
@@ -697,6 +698,11 @@ function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}, cache; simp
         _ => nothing
     end
     occursin_info(D.x, arg) || return differential_zero(arg)
+
+    # Keep identity and cached zero derivatives independent of expression width.
+    if cache === nothing && differentiation_needs_memo(arg)
+        cache = IdDict{SymbolicT, SymbolicT}()
+    end
 
     # We can safely assume `arg` is scalar, else `occursin_info` would have errored.
     return @match arg begin
