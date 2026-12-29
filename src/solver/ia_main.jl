@@ -3,17 +3,27 @@ using Symbolics
 const SAFE_ALTERNATIVES = Dict(log => slog, sqrt => ssqrt, cbrt => scbrt)
 
 const ASSUMPTION_FOLD_OPERATIONS = (
-    +, -, *, /, ^, !=, isinteger, ssqrt, scbrt, slog, exp, log, acos,
+    +, -, *, !=, ssqrt, scbrt, slog, exp,
 )
 
-function assumption_substitute_filter(ex)
-    return !iscall(ex) || any(isequal(operation(ex)), ASSUMPTION_FOLD_OPERATIONS)
+function assumption_substitute_filter(ex, input_calls)
+    iscall(ex) || return true
+    ex in input_calls && return false
+    op = operation(ex)
+    if op === (^)
+        exponent = value(arguments(ex)[2])
+        return exponent isa Integer && exponent >= 0
+    elseif op === (/)
+        denominator = value(arguments(ex)[2])
+        return denominator isa Number && !iszero(denominator)
+    end
+    return any(isequal(op), ASSUMPTION_FOLD_OPERATIONS)
 end
 
 function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, periodic_roots = true)
     rhs = Vector{Any}([0])
-    original_lhs = deepcopy(lhs)
     lhs = unwrap(lhs)
+    original_lhs = lhs
 
     old_lhs = nothing
 
@@ -57,13 +67,26 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
                 end
             end
 
+            isempty(local_assumptions) && return roots, conditions
+
+            input_calls = Set{SymbolicT}()
+            fold_assumptions = isempty(subs)
+            if fold_assumptions
+                SymbolicUtils.query(original_lhs) do ex
+                    iscall(ex) && push!(input_calls, ex)
+                    return false
+                end
+            end
+            filterer = Base.Fix2(assumption_substitute_filter, input_calls)
             resolved_assumptions = Any[]
-            for j in eachindex(rhs)
+            for branch in rhs
+                branch_substitution = Dict(new_var => branch)
                 for condition in local_assumptions
-                    substituted = substitute(condition, Dict(new_var => rhs[j]); fold = Val(false))
-                    resolved = SymbolicUtils.unwrap_const(
-                        SymbolicUtils.evaluate(substituted; filterer = assumption_substitute_filter)
-                    )
+                    resolved = substitute(condition, branch_substitution; fold = Val(false))
+                    if fold_assumptions
+                        resolved = SymbolicUtils.evaluate(resolved; filterer)
+                    end
+                    resolved = SymbolicUtils.unwrap_const(resolved)
                     isequal(resolved, true) && continue
                     if !any(c -> isequal(c, resolved), resolved_assumptions)
                         push!(resolved_assumptions, resolved)

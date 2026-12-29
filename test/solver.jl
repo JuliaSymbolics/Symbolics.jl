@@ -844,17 +844,21 @@ end
     @testset "return_assumptions = true returns the condition instead" begin
         roots = symbolic_solve(ex, x)
         sols, assumptions = @test_logs symbolic_solve(ex, x; return_assumptions = true)
-        @test isequal(sols, roots)
+        @test length(sols) == length(roots)
         @test length(assumptions) == 1
         c = only(assumptions)
         @test !(c isa Bool)
         point = Dict(A1 => 2, A4 => 3)
         @test holds(c, point) === true
         @test holds(c, Dict(A1 => 2, A4 => 0)) === false
-        for root in sols
-            root_at_point = eval(Symbolics.toexpr(substitute(root, point; fold = Val(true))))
+        at_point(root) = eval(Symbolics.toexpr(substitute(root, point; fold = Val(true))))
+        unmatched = at_point.(roots)
+        for root_at_point in at_point.(sols)
             @test abs(4root_at_point^4 + 9) < 1.0e-8
+            i = findfirst(root -> isapprox(root_at_point, root; atol = 1.0e-8, rtol = 0), unmatched)
+            i === nothing || deleteat!(unmatched, i)
         end
+        @test isempty(unmatched)
     end
 
     @testset "an input without assumptions gives an empty list" begin
@@ -877,11 +881,11 @@ end
     end
 
     @testset "composed solves resolve assumptions to their branch" begin
-        numeric_sols, numeric_assumptions = symbolic_solve(
-            log(x^4 + x) ~ 0, x; return_assumptions = true
-        )
-        @test length(numeric_sols) == 4
-        @test isempty(numeric_assumptions)
+        for eq in (log(x^4 + x) ~ 0, exp(x^4 + x) ~ 2)
+            numeric_sols, numeric_assumptions = symbolic_solve(eq, x; return_assumptions = true)
+            @test length(numeric_sols) == 4
+            @test isempty(numeric_assumptions)
+        end
 
         _, parametric_assumptions = symbolic_solve(
             log(x^4 + x) ~ b, x; return_assumptions = true
@@ -908,11 +912,15 @@ end
     end
 
     @testset "assumption substitution preserves deferred operations" begin
-        @variables x
+        @variables x a
         opaque(v) = error("opaque symbolic coefficient was evaluated")
         c = SymbolicUtils.term(
             opaque, 2; type = Real, shape = SymbolicUtils.shape(Symbolics.value(x))
         )
+        @test length(ia_solve(exp(x^4 + x + c) - 2, x)) == 4
+
+        c = substitute(log(a), a => -2; fold = Val(false)) -
+            substitute(log(a), a => -3; fold = Val(false))
         @test length(ia_solve(exp(x^4 + x + c) - 2, x)) == 4
     end
 
