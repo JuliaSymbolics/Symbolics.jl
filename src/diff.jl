@@ -602,6 +602,20 @@ function _lower_adjoint_product(arg::SymbolicT)
     end
 end
 
+function _norm_magnitude(ai::SymbolicT)
+    if SymbolicUtils.isconst(ai)
+        return SConst(LinearAlgebra.norm(SymbolicUtils.unwrap_const(ai)))
+    end
+    T = symtype(ai)
+    if T <: AbstractFloat || T <: Complex
+        return abs(ai)
+    elseif T <: Real
+        return hypot(ai, COMMON_ZERO)
+    else
+        return hypot(abs(ai), COMMON_ZERO)
+    end
+end
+
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # simplify the final result once; the recursion below runs with `simplify = false`
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
@@ -629,7 +643,13 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
             if length(args) == 1 || (SymbolicUtils.isconst(args[2]) && SymbolicUtils.unwrap_const(args[2]) == 2)
                 add_buffer = SArgsT()
                 for i in idxs
-                    push!(add_buffer, abs2(arr[i]))
+                    ai = arr[i]
+                    push!(
+                        add_buffer,
+                        SymbolicUtils.isconst(ai) ?
+                            SConst(abs2(LinearAlgebra.norm(SymbolicUtils.unwrap_const(ai)))) :
+                            abs2(ai)
+                    )
                 end
                 arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))
             elseif SymbolicUtils.isconst(args[2]) && SymbolicUtils.unwrap_const(args[2]) == 1
@@ -640,11 +660,20 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 arg = SymbolicUtils.add_worker(VartypeT, add_buffer)
             elseif SymbolicUtils.isconst(args[2]) &&
                     (p_val = SymbolicUtils.unwrap_const(args[2])) isa Real &&
+                    isinf(p_val)
+                red_op = p_val > 0 ? max : min
+                acc = _norm_magnitude(arr[first(idxs)])
+                for i in Iterators.drop(idxs, 1)
+                    acc = red_op(acc, _norm_magnitude(arr[i]))
+                end
+                arg = acc
+            elseif SymbolicUtils.isconst(args[2]) &&
+                    (p_val = SymbolicUtils.unwrap_const(args[2])) isa Real &&
                     isfinite(p_val) && !iszero(p_val)
                 inv_p = p_val isa Integer ? (1 // p_val) : inv(p_val)
                 add_buffer = SArgsT()
                 for i in idxs
-                    push!(add_buffer, abs(arr[i])^p_val)
+                    push!(add_buffer, _norm_magnitude(arr[i])^p_val)
                 end
                 arg = SymbolicUtils.add_worker(VartypeT, add_buffer)^inv_p
             else
@@ -1075,15 +1104,23 @@ _diff_raw(x) = Const{VartypeT}(unwrap(x))
 _diff_raw(z::Complex{Num}) = unwrap(CNum(z))
 
 _is_complex_value(x) = x isa Complex || x isa CNum || (x isa SymbolicT && !(symtype(x) <: Real))
+_is_explicit_complex_eltype(::Type{T}) where {T} = T <: Complex || T <: CNum
 
-function is_complex_sparsity_array(A::AbstractArray)
+function _is_complex_sparsity_input(A::AbstractArray)
     T = eltype(A)
-    (T <: Complex || T <: CNum) && return true
+    _is_explicit_complex_eltype(T) && return true
     T <: Real && return false
     for i in eachindex(A)
         isassigned(A, i) && _is_complex_value(A[i]) && return true
     end
     return false
+end
+
+function _is_complex_sparsity_output(A::AbstractArray, in_complex::Bool)
+    T = eltype(A)
+    _is_explicit_complex_eltype(T) && return true
+    T <: Real && return false
+    return in_complex
 end
 
 """
@@ -1382,6 +1419,10 @@ Return the sparsity pattern of the Jacobian of the mutating function `f!`.
 The [eltype](https://docs.julialang.org/en/v1/base/collections/#Base.eltype)
 of `output` and `input` can be either symbolic or
 [primitive](https://docs.julialang.org/en/v1/manual/types/#Primitive-Types).
+When tracing real inputs into a complex output, pass an `output` array with an
+explicit complex element type (such as `ComplexF64` or `CNum`); ambiguous
+output templates (such as `Any` or `Number`) follow the input domain rather
+than inspecting stale workspace entries.
 
 # Examples
 ```jldoctest
@@ -1404,10 +1445,11 @@ function jacobian_sparsity(
         f!, output::AbstractArray, input::AbstractArray,
         args...; kwargs...
     )
-    outT = is_complex_sparsity_array(output) ? CNum : Num
+    in_complex = _is_complex_sparsity_input(input)
+    outT = _is_complex_sparsity_output(output, in_complex) ? CNum : Num
     exprs = similar(output, outT)
     fill!(exprs, zero(outT))
-    inT = is_complex_sparsity_array(input) ? Complex{Real} : Real
+    inT = in_complex ? Complex{Real} : Real
     vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     f!(exprs, vars, args...; kwargs...)
     return jacobian_sparsity(exprs, vars)
@@ -1535,7 +1577,7 @@ julia> Symbolics.hessian_sparsity(f, input)
 ```
 """
 function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool = true, kwargs...)
-    inT = is_complex_sparsity_array(input) ? Complex{Real} : Real
+    inT = _is_complex_sparsity_input(input) ? Complex{Real} : Real
     vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     expr = f(vars, args...; kwargs...)
     return hessian_sparsity(expr, vars, full = full)

@@ -253,6 +253,12 @@ using SparseArrays
         I_sp, J_sp, V_sp = findnz(Ssp_sub)
         @test I_sp == [1, 2] && J_sp == [1, 2]
         @test isequal(V_sp[1], z) && isequal(V_sp[2], CNum(y))
+        Ssp_real = substitute(Ssp, Dict(x => 2 * y))
+        @test Ssp_real isa SparseMatrixCSC{Num}
+        @test size(Ssp_real) == (3, 4)
+        I_orig, J_orig, V_orig = findnz(Ssp)
+        @test size(Ssp) == (3, 4) && I_orig == [1, 2] && J_orig == [1, 2]
+        @test isequal(V_orig[1], x) && isequal(V_orig[2], y)
         @test substitute([Complex(x, y), Complex(y, y)], Dict(x => z)) isa Vector{CNum}
         @test substitute([z 1; 2 w], Dict(z => x, w => y)) isa Matrix{Num}
         @test substitute([z 1; 2 w], Dict(z => x)) isa Matrix{CNum}

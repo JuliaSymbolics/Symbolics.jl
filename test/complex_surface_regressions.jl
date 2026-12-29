@@ -418,8 +418,35 @@ _reg_cplx_fn(x::Complex) = abs2(x)
             fdnp = build_function(dnp, x; expression = Val(false))
             @test fdnp(0.5) ≈ ref_slope
         end
-        for p_bad in (Inf, 0)
-            nb = norm([x + im, 2], p_bad)
+
+        # General-order norm derivative must promote integer magnitudes before exponentiating.
+        ref_slope_8 = 2.0^(-7 / 8)
+        for v8 in ([x * im, 1000], [x * im, 1000.0], [x, 1000])
+            n8 = norm(v8, 8)
+            fn8 = build_function(n8, x; expression = Val(false))
+            @test fn8(1000.0) ≈ 1000.0 * 2.0^(1 / 8)
+            dn8 = Symbolics.derivative(n8, x)
+            fdn8 = build_function(dn8, x; expression = Val(false))
+            @test fdn8(1000.0) ≈ ref_slope_8
+            @test fdn8(1000) ≈ ref_slope_8
+        end
+
+        # Inf and -Inf norm derivatives away from ties via max/min over magnitudes.
+        for (p_inf, slope_small, slope_large) in (
+                (Inf, 0.0, 3.0 / sqrt(10.0)),
+                (-Inf, 0.5 / sqrt(1.25), 0.0),
+            )
+            ni = norm([x + im, 2], p_inf)
+            dni = Symbolics.derivative(ni, x)
+            @test dni isa Num
+            @test !Symbolics.is_derivative(dni)
+            fdni = build_function(dni, x; expression = Val(false))
+            @test fdni(0.5) ≈ slope_small
+            @test fdni(3.0) ≈ slope_large
+        end
+
+        @variables p_sym::Real
+        for nb in (norm([x + im, 2], 0), norm([x + im, 2], p_sym))
             @test Symbolics.is_derivative(Symbolics.derivative(nb, x))
             @test_throws Symbolics.DerivativeNotDefinedError Symbolics.derivative(
                 nb, x; throw_no_derivative = true
@@ -754,6 +781,20 @@ _reg_cplx_fn(x::Complex) = abs2(x)
                 f_h_real, Number[1, 2], SymbolicsSparsityDetector()
             )
         ) == Bool[false true; true true]
+
+        # Reused ambiguous output workspaces with stale complex values must stay real on real inputs;
+        # explicitly complex output templates still request a CNum buffer on real inputs.
+        cap!(o, v) = (o[1] = v[1]^2; o[1] = max(o[1], v[1]); o)
+        for ws in (Any[0], Any[1im], Number[0], Number[1im])
+            @test Matrix(Symbolics.jacobian_sparsity(cap!, ws, [1.0])) == Bool[true;;]
+            @test Matrix(
+                Symbolics.ADTypes.jacobian_sparsity(cap!, ws, [1.0], SymbolicsSparsityDetector())
+            ) == Bool[true;;]
+        end
+        f_r2c!(o, v) = (o[1] = exp(im * v[1]); o)
+        for c_out in (ComplexF64[0], CNum[0])
+            @test Matrix(Symbolics.jacobian_sparsity(f_r2c!, c_out, [1.0])) == Bool[true;;]
+        end
 
         # Cartesian LinearExpander(::Complex{Num}) constructor and atomic control.
         lex_z_unit = Symbolics.LinearExpander(z)

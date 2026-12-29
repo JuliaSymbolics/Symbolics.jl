@@ -86,8 +86,9 @@ Non-holomorphic projections (`real`, `imag`, `conj`, `abs`, `abs2`, `angle`, `hy
 differentiate along real variables (`symtype(var) <: Real`) and stay unevaluated (or throw
 `DerivativeNotDefinedError` when `throw_no_derivative = true`) with respect to complex
 variables. Vector norms `norm(v, p)` differentiate for finite nonzero real orders `p`
-(including `p = 1` and `p = 2`), and follow the same unevaluated or strict-error fallback
-for other orders such as `Inf`, `0`, or symbolic `p`.
+(including `p = 1` and `p = 2`) as well as `p = Inf` and `p = -Inf` (via `max`/`min` over
+component magnitudes away from ties), and follow the same unevaluated or strict-error
+fallback for other orders such as `0` or symbolic `p`.
 
 ## API
 
