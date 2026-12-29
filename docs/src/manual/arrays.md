@@ -226,6 +226,7 @@ system as shown in [the FAQ on `A \ b`](@ref faq_symbolic_backslash).
 
 ```@docs
 Symbolics.Arr
+Symbolics.SymbolicLDLT
 ```
 
 The [`Symbolics.scalarize`](https://symbolicutils.juliasymbolics.org/api/#SymbolicUtils.scalarize)

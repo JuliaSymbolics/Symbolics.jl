@@ -9,6 +9,8 @@ function nterms(t::SymbolicT, cache::Base.IdDict{SymbolicT, Int} = Base.IdDict{S
 end
 nterms(t::Num) = nterms(unwrap(t))
 nterms(t::Num, cache) = nterms(unwrap(t), cache)
+nterms(t::Complex{Num}) = nterms(real(t)) + nterms(imag(t))
+nterms(t::Complex{Num}, cache) = nterms(real(t), cache) + nterms(imag(t), cache)
 
 """
     sym_lu(A; check = true)
@@ -68,6 +70,435 @@ function sym_lu(A::AbstractMatrix{Num}; check = true)
     end
     check && LinearAlgebra.checknonsingular(info)
     return LU(F, p, convert(LinearAlgebra.BlasInt, info))
+end
+
+"""
+    SymbolicLDLT{T}
+
+Square-root-free symmetric or Hermitian Bunch-Kaufman factorization
+`A[p, p] == L * D * L'` returned by `LinearAlgebra.ldlt(A; simplify = false)`.
+
+`LinearAlgebra.ldlt` supports `StridedMatrix{Num}`, `StridedMatrix{Complex{Num}}`,
+`LinearAlgebra.Symmetric{Num}`, `LinearAlgebra.Hermitian{Num}`, and
+`LinearAlgebra.Hermitian{Complex{Num}}`. Dense and strided inputs are checked for
+symmetry or Hermiticity and throw an `ArgumentError` otherwise; `Symmetric` and
+`Hermitian` wrappers materialize from their stored triangle (`:U` or `:L`).
+
+At each step, the algorithm selects the simplest nonzero diagonal pivot (preferring
+constants and expressions with fewer symbolic terms) for a 1x1 block. When all
+remaining diagonal entries are zero, it selects the simplest nonzero off-diagonal
+entry for a 2x2 indefinite block `[0 b; conj(b) 0]`. No square roots are introduced.
+Passing `simplify = true` applies `SymbolicUtils.simplify_fractions` to intermediate
+and resulting entries.
+
+Linear systems `A * x = b` and `A * X = B` can be solved directly with `F \\ b` or
+`F \\ B`, throwing a `LinearAlgebra.SingularException` if `D` has a zero pivot block.
+
+# Fields
+
+- `L::Matrix{T}`: Unit lower-triangular factor.
+- `D::Matrix{T}`: Block-diagonal symmetric or Hermitian factor with 1x1 real diagonal
+  pivots and 2x2 off-diagonal blocks `[0 b; conj(b) 0]`.
+- `p::Vector{Int}`: Symmetric row and column permutation such that
+  `A[p, p] == L * D * L'`.
+- `block_sizes::Vector{Int}`: Sequence of diagonal block sizes (`1` or `2`).
+- `assumed_nonzero::Vector{T}`: Non-constant symbolic pivots assumed nonzero during
+  factorization, deduplicated with `isequal`.
+
+# Examples
+
+```jldoctest
+julia> using LinearAlgebra
+
+julia> @variables a b
+2-element Vector{Num}:
+ a
+ b
+
+julia> A = [a b; b 0]
+2×2 Matrix{Num}:
+ a  b
+ b  0
+
+julia> F = ldlt(A);
+
+julia> F.block_sizes
+2-element Vector{Int64}:
+ 1
+ 1
+
+julia> all(isequal.(simplify.(F.L * F.D * F.L'), A[F.p, F.p]))
+true
+
+julia> B = [0 b; b 0]
+2×2 Matrix{Num}:
+ 0  b
+ b  0
+
+julia> G = ldlt(B);
+
+julia> G.block_sizes
+1-element Vector{Int64}:
+ 2
+
+julia> all(isequal.(G.L * G.D * G.L', B[G.p, G.p]))
+true
+```
+"""
+struct SymbolicLDLT{T}
+    L::Matrix{T}
+    D::Matrix{T}
+    p::Vector{Int}
+    block_sizes::Vector{Int}
+    assumed_nonzero::Vector{T}
+end
+
+@inline is_symbolic_constant(x::Num) = SymbolicUtils.isconst(unwrap(x))
+@inline function is_symbolic_constant(x::Complex{Num})
+    return SymbolicUtils.isconst(unwrap(real(x))) && SymbolicUtils.isconst(unwrap(imag(x)))
+end
+
+@inline function ldlt_pivot_score(x, cache::Base.IdDict{SymbolicT, Int})
+    is_symbolic_constant(x) && return 0
+    return nterms(x, cache)
+end
+
+@inline symbolic_zero_value(::Type{Num}) = Num(COMMON_ZERO)
+@inline symbolic_one_value(::Type{Num}) = Num(COMMON_ONE)
+@inline symbolic_zero_value(::Type{Complex{Num}}) = Complex{Num}(Num(COMMON_ZERO), Num(COMMON_ZERO))
+@inline symbolic_one_value(::Type{Complex{Num}}) = Complex{Num}(Num(COMMON_ONE), Num(COMMON_ZERO))
+
+@inline simplify_ldlt_entry(x::Num) = SymbolicUtils.simplify_fractions(x)
+@inline function simplify_ldlt_entry(x::Complex{Num})
+    return Complex{Num}(
+        SymbolicUtils.simplify_fractions(real(x)),
+        SymbolicUtils.simplify_fractions(imag(x)),
+    )
+end
+
+@inline ldlt_div(a, b::Num) = a / b
+@inline function ldlt_div(a::Complex{Num}, b::Complex{Num})
+    if _iszero(imag(b))
+        br = real(b)
+        return Complex{Num}(real(a) / br, imag(a) / br)
+    end
+    return a / b
+end
+
+function check_hermitian_matrix!(A::Matrix{Num})
+    n = LinearAlgebra.checksquare(A)
+    @inbounds for j in 1:n, i in 1:(j - 1)
+        aij = A[i, j]
+        aji = A[j, i]
+        (isequal(aij, aji) || _iszero(aij - aji)) && continue
+        throw(ArgumentError(lazy"ldlt requires a symmetric matrix; entries ($i, $j) and ($j, $i) are not equal"))
+    end
+    return n
+end
+
+function check_hermitian_matrix!(A::Matrix{Complex{Num}})
+    n = LinearAlgebra.checksquare(A)
+    @inbounds for j in 1:n
+        if !_iszero(imag(A[j, j]))
+            throw(ArgumentError(lazy"ldlt requires a Hermitian matrix; diagonal entry ($j, $j) is not real"))
+        end
+        A[j, j] = Complex{Num}(real(A[j, j]), Num(COMMON_ZERO))
+        for i in 1:(j - 1)
+            aij = A[i, j]
+            caji = conj(A[j, i])
+            (isequal(aij, caji) || _iszero(aij - caji)) && continue
+            throw(ArgumentError(lazy"ldlt requires a Hermitian matrix; entries ($i, $j) and ($j, $i) are not conjugates"))
+        end
+    end
+    return n
+end
+
+@inline function set_hermitian_entry!(W::Matrix{Num}, i::Int, j::Int, val::Num, simplify::Bool)
+    v = simplify ? simplify_ldlt_entry(val) : val
+    @inbounds W[i, j] = v
+    if i != j
+        @inbounds W[j, i] = v
+    end
+    return nothing
+end
+
+@inline function set_hermitian_entry!(
+        W::Matrix{Complex{Num}}, i::Int, j::Int, val::Complex{Num}, simplify::Bool
+    )
+    if i == j
+        re = simplify ? simplify_ldlt_entry(real(val)) : real(val)
+        @inbounds W[i, i] = Complex{Num}(re, Num(COMMON_ZERO))
+    else
+        v = simplify ? simplify_ldlt_entry(val) : val
+        @inbounds W[i, j] = v
+        @inbounds W[j, i] = conj(v)
+    end
+    return nothing
+end
+
+function record_assumed_nonzero!(assumed::Vector{T}, pivot::T) where {T}
+    is_symbolic_constant(pivot) && return assumed
+    any(Base.Fix1(isequal, pivot), assumed) || push!(assumed, pivot)
+    return assumed
+end
+
+function swap_symmetric_rows_cols!(
+        W::Matrix{T}, L::Matrix{T}, p::Vector{Int}, i::Int, j::Int, k_done::Int
+    ) where {T}
+    i == j && return nothing
+    @inbounds for c in axes(W, 2)
+        W[i, c], W[j, c] = W[j, c], W[i, c]
+    end
+    @inbounds for r in axes(W, 1)
+        W[r, i], W[r, j] = W[r, j], W[r, i]
+    end
+    @inbounds p[i], p[j] = p[j], p[i]
+    @inbounds for c in 1:k_done
+        L[i, c], L[j, c] = L[j, c], L[i, c]
+    end
+    return nothing
+end
+
+function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num, Complex{Num}}}
+    n = check_hermitian_matrix!(W)
+    z = symbolic_zero_value(T)
+    o = symbolic_one_value(T)
+    L = fill(z, n, n)
+    @inbounds for i in 1:n
+        L[i, i] = o
+    end
+    D = fill(z, n, n)
+    p = collect(1:n)
+    block_sizes = Int[]
+    assumed = T[]
+    if n == 0
+        return SymbolicLDLT{T}(L, D, p, block_sizes, assumed)
+    end
+    if simplify
+        @inbounds for j in 1:n, i in j:n
+            set_hermitian_entry!(W, i, j, W[i, j], true)
+        end
+    end
+    nterms_cache = Base.IdDict{SymbolicT, Int}()
+    k = 1
+    while k <= n
+        # 1. Search for best nonzero diagonal pivot W[r, r] (r >= k).
+        best_r = 0
+        best_score = typemax(Int)
+        @inbounds for r in k:n
+            v = W[r, r]
+            _iszero(v) && continue
+            sc = ldlt_pivot_score(v, nterms_cache)
+            if sc < best_score
+                best_score = sc
+                best_r = r
+                sc == 0 && break
+            end
+        end
+        if best_r != 0
+            swap_symmetric_rows_cols!(W, L, p, k, best_r, k - 1)
+            d = W[k, k]
+            record_assumed_nonzero!(assumed, d)
+            @inbounds D[k, k] = d
+            @inbounds for i in (k + 1):n
+                wik = W[i, k]
+                if !_iszero(wik)
+                    lik = ldlt_div(wik, d)
+                    L[i, k] = simplify ? simplify_ldlt_entry(lik) : lik
+                end
+            end
+            @inbounds for j in (k + 1):n
+                wkj = W[k, j]
+                _iszero(wkj) && continue
+                for i in j:n
+                    lik = L[i, k]
+                    if !_iszero(lik)
+                        set_hermitian_entry!(W, i, j, W[i, j] - lik * wkj, simplify)
+                    end
+                end
+            end
+            push!(block_sizes, 1)
+            k += 1
+            continue
+        end
+
+        # 2. All remaining diagonal entries are zero: search for best off-diagonal 2x2 pivot.
+        best_i = 0
+        best_j = 0
+        best_off = typemax(Int)
+        @inbounds for j in (k + 1):n, i in k:(j - 1)
+            v = W[i, j]
+            _iszero(v) && continue
+            sc = ldlt_pivot_score(v, nterms_cache)
+            if sc < best_off
+                best_off = sc
+                best_i = i
+                best_j = j
+                sc == 0 && break
+            end
+        end
+        if best_i == 0
+            for _ in k:n
+                push!(block_sizes, 1)
+            end
+            break
+        end
+
+        swap_symmetric_rows_cols!(W, L, p, k, best_i, k - 1)
+        swap_symmetric_rows_cols!(W, L, p, k + 1, best_j, k - 1)
+        b = W[k, k + 1]
+        bc = conj(b)
+        record_assumed_nonzero!(assumed, b)
+        @inbounds D[k, k + 1] = b
+        @inbounds D[k + 1, k] = bc
+        @inbounds for i in (k + 2):n
+            wik1 = W[i, k + 1]
+            wik = W[i, k]
+            if !_iszero(wik1)
+                lik = ldlt_div(wik1, b)
+                L[i, k] = simplify ? simplify_ldlt_entry(lik) : lik
+            end
+            if !_iszero(wik)
+                lik1 = ldlt_div(wik, bc)
+                L[i, k + 1] = simplify ? simplify_ldlt_entry(lik1) : lik1
+            end
+        end
+        @inbounds for j in (k + 2):n
+            wkj = W[k, j]
+            wk1j = W[k + 1, j]
+            (_iszero(wkj) && _iszero(wk1j)) && continue
+            for i in j:n
+                val = W[i, j]
+                changed = false
+                if !_iszero(wkj) && !_iszero(L[i, k])
+                    val = val - L[i, k] * wkj
+                    changed = true
+                end
+                if !_iszero(wk1j) && !_iszero(L[i, k + 1])
+                    val = val - L[i, k + 1] * wk1j
+                    changed = true
+                end
+                if changed
+                    set_hermitian_entry!(W, i, j, val, simplify)
+                end
+            end
+        end
+        push!(block_sizes, 2)
+        k += 2
+    end
+    return SymbolicLDLT{T}(L, D, p, block_sizes, assumed)
+end
+
+LinearAlgebra.ldlt(A::StridedMatrix{Num}; simplify::Bool = false) = ldlt_work!(Matrix{Num}(A); simplify)
+function LinearAlgebra.ldlt(A::StridedMatrix{Complex{Num}}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Complex{Num}}(A); simplify)
+end
+function LinearAlgebra.ldlt(A::LinearAlgebra.Symmetric{Num, <:AbstractMatrix}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Num}(A); simplify)
+end
+function LinearAlgebra.ldlt(A::LinearAlgebra.Hermitian{Num, <:AbstractMatrix}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Num}(A); simplify)
+end
+function LinearAlgebra.ldlt(A::LinearAlgebra.Hermitian{Complex{Num}, <:AbstractMatrix}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Complex{Num}}(A); simplify)
+end
+# Disambiguate against SparseArrays.CHOLMOD.ldlt on Symmetric/Hermitian{..., <:SparseMatrixCSC}.
+function LinearAlgebra.ldlt(A::LinearAlgebra.Symmetric{Num, <:SparseMatrixCSC{Num}}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Num}(A); simplify)
+end
+function LinearAlgebra.ldlt(A::LinearAlgebra.Hermitian{Num, <:SparseMatrixCSC{Num}}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Num}(A); simplify)
+end
+function LinearAlgebra.ldlt(A::LinearAlgebra.Hermitian{Complex{Num}, <:SparseMatrixCSC{Complex{Num}}}; simplify::Bool = false)
+    return ldlt_work!(Matrix{Complex{Num}}(A); simplify)
+end
+
+function ldlt_solve_permuted!(F::SymbolicLDLT{T}, y::AbstractVector{T_out}) where {T, T_out}
+    n = size(F.L, 1)
+    # Forward substitution: L * z = y
+    @inbounds for j in 1:n
+        yj = y[j]
+        _iszero(yj) && continue
+        for i in (j + 1):n
+            lij = F.L[i, j]
+            if !_iszero(lij)
+                y[i] = y[i] - lij * yj
+            end
+        end
+    end
+    # Block-diagonal solve: D * w = z
+    k = 1
+    z0 = zero(T_out)
+    @inbounds for bs in F.block_sizes
+        if bs == 1
+            d = F.D[k, k]
+            _iszero(d) && throw(SingularException(k))
+            if !_iszero(y[k])
+                y[k] = ldlt_div(y[k], d)
+            end
+        else
+            b_val = F.D[k, k + 1]
+            bc_val = F.D[k + 1, k]
+            (_iszero(b_val) || _iszero(bc_val)) && throw(SingularException(k))
+            z1, z2 = y[k], y[k + 1]
+            y[k] = _iszero(z2) ? z0 : ldlt_div(z2, bc_val)
+            y[k + 1] = _iszero(z1) ? z0 : ldlt_div(z1, b_val)
+        end
+        k += bs
+    end
+    # Backward substitution: L' * u = w
+    @inbounds for j in n:-1:1
+        yj = y[j]
+        _iszero(yj) && continue
+        for i in 1:(j - 1)
+            lji = F.L[j, i]
+            if !_iszero(lji)
+                y[i] = y[i] - conj(lji) * yj
+            end
+        end
+    end
+    return y
+end
+
+function Base.:\(F::SymbolicLDLT{T}, b::AbstractVector) where {T}
+    Base.require_one_based_indexing(b)
+    n = size(F.L, 1)
+    if length(b) != n
+        throw(DimensionMismatch(lazy"factorization has dimension $n, but right-hand side has length $(length(b))"))
+    end
+    T_out = promote_type(T, eltype(b))
+    y = Vector{T_out}(undef, n)
+    @inbounds for i in 1:n
+        y[i] = convert(T_out, b[F.p[i]])
+    end
+    ldlt_solve_permuted!(F, y)
+    x = Vector{T_out}(undef, n)
+    @inbounds for i in 1:n
+        x[F.p[i]] = y[i]
+    end
+    return x
+end
+
+function Base.:\(F::SymbolicLDLT{T}, B::AbstractMatrix) where {T}
+    Base.require_one_based_indexing(B)
+    n = size(F.L, 1)
+    if size(B, 1) != n
+        throw(DimensionMismatch(lazy"factorization has dimension $n, but right-hand side has $(size(B, 1)) rows"))
+    end
+    T_out = promote_type(T, eltype(B))
+    ncols = size(B, 2)
+    X = Matrix{T_out}(undef, n, ncols)
+    y = Vector{T_out}(undef, n)
+    @inbounds for col in 1:ncols
+        for i in 1:n
+            y[i] = convert(T_out, B[F.p[i], col])
+        end
+        ldlt_solve_permuted!(F, y)
+        for i in 1:n
+            X[F.p[i], col] = y[i]
+        end
+    end
+    return X
 end
 
 """
