@@ -184,6 +184,9 @@ canonequal(a, b) = isequal(simplify(unwrap_const(unwrap(a))), simplify(unwrap_co
     -sin(x) * cos(cos(x))
 )
 @test isequal(@inferred(Symbolics.derivative(sin(x), x)), cos(x))
+# `executediff` assigns the result to the expression it differentiates
+@test only(Base.return_types(Symbolics._lower_adjoint_product, (Symbolics.SymbolicT,))) ==
+    Union{Nothing, Symbolics.SymbolicT}
 
 Symbolics.@register_symbolic no_der(x)
 @test canonequal(
