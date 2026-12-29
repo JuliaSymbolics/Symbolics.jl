@@ -537,6 +537,12 @@ end
         lengths = mapreduce(leaf_lengths, vcat, top.exprs)
         @test sum(lengths) == n
         @test maximum(lengths) <= max(cutoff, 1)
+        # each group is partitioned once, into contiguous parts of `cutoff` items
+        groups = Iterators.partition(1:n, cld(n, ncalls))
+        @test lengths == [
+            length(part) for group in groups
+                for part in Iterators.partition(group, max(cutoff, 1))
+        ]
 
         f = build_function(
             expressions, x; parallel = form, expression = Val(false), iip_config = (true, false)
@@ -694,15 +700,26 @@ end
         Symbolics.ShardedForm(5000, 2), [Symbolics.unwrap(x)], fill(Symbolics.unwrap(x), 16000), Array
     )
     @test all(group -> group isa Symbolics.SpawnFetch{Symbolics.ShardGroup}, top.exprs)
-    @test all(group -> maximum(group.combine.lengths) <= 128, top.exprs)
+    @test all(group -> all(part -> length(part.body.elems) <= 128, group.exprs[2:end]), top.exprs)
 
     # a build that needs too many parts keeps each group whole
     for (n, splits) in ((256, true), (4000, false))
         expr = build_function(
             fill(x, n), x; parallel = Symbolics.ShardedForm(1, 2), iip_config = (true, false)
         )[1]
-        @test occursin("_fill_tuple!", string(expr)) == splits
+        @test occursin("_assemble_parts", string(expr)) == splits
     end
+
+    # multithreaded and `optimize` builds keep each group whole
+    threaded = Symbolics.make_array(
+        Symbolics.MultithreadedForm(1, 2), [Symbolics.unwrap(x)], fill(Symbolics.unwrap(x), 8), Array
+    )
+    @test !any(group -> group isa Symbolics.SpawnFetch, threaded.exprs)
+    optimized = build_function(
+        fill(x, 8), x; parallel = Symbolics.ShardedForm(1, 2), iip_config = (true, false),
+        optimize = []
+    )[1]
+    @test !occursin("_assemble_parts", string(optimized))
 
     # names that the generated code uses itself
     vars = @variables Vector undef Union typeof
@@ -732,7 +749,7 @@ end
         @test g(1:n...) == fill(1, 4)
         @test (Symbolics._MAX_SHARD_ARGS >= n) ==
             occursin(
-            "_fill_tuple!", string(
+            "_assemble_parts", string(
                 build_function(
                     fill(w[1], 4), collect(w)[1:n]...; parallel = Symbolics.ShardedForm(1, 2),
                     iip_config = (true, false)
@@ -740,6 +757,83 @@ end
             )
         )
     end
+end
+
+# promotion, `convert` and `Base.vect` of these types all differ from one another
+abstract type AbstractVectValue <: Real end
+struct VectA <: AbstractVectValue
+    x::Int
+end
+struct VectB <: AbstractVectValue
+    x::Int
+end
+Base.vect(xs::AbstractVectValue...) = AbstractVectValue[xs...]
+Base.promote_rule(::Type{VectA}, ::Type{VectB}) = VectB
+Base.convert(::Type{VectB}, a::VectA) = VectB(100 + a.x)
+_vect_value(x) = isodd(x) ? VectA(Int(x)) : VectB(Int(x))
+@register_symbolic _vect_value(x::Real)
+
+@testset "Out-of-place ShardedForm keeps the array literal semantics of each group" begin
+    @variables a b c d
+    build(exprs, cutoff, expression; kwargs...) = build_function(
+        exprs, a, b, c, d; parallel = Symbolics.ShardedForm(cutoff, 2), expression,
+        iip_config = (true, false), kwargs...
+    )[1]
+    typed_values(out) = map(x -> (typeof(x), x.x), out)
+    # the custom values are passed in, or returned by a registered function of plain numbers
+    cases = (
+        (repeat([a, b, c, d], 2), (VectA(1), VectB(2), VectA(3), VectB(4))),
+        (repeat(_vect_value.([a, b, c, d]), 2), (1.0, 2.0, 3.0, 4.0)),
+    )
+    for (exprs, inputs) in cases, expression in (Val(false), Val(true))
+        split, unsplit = map((1, nothing)) do cutoff
+            f = build(exprs, cutoff, expression)
+            f = expression === Val(true) ? eval(f) : f
+            Base.invokelatest(f, inputs...)
+        end
+        @test typeof(split) == typeof(unsplit) == Vector{AbstractVectValue}
+        @test typed_values(split) == typed_values(unsplit) ==
+            repeat([(VectA, 1), (VectB, 2), (VectA, 3), (VectB, 4)], 2)
+    end
+end
+
+@testset "Out-of-place ShardedForm on wrapped array inputs" begin
+    @variables u[1:8]
+    exprs = [u[mod1(i, 8)] + i for i in 1:200]
+    data = collect(1.0:16.0)
+    inputs = (
+        reinterpret(Float64, collect(reinterpret(UInt64, data[1:8]))), view(data, 1:8),
+        view(data, 1:2:15), reshape(view(data, 1:8), 2, 4), transpose(reshape(data[1:8], 1, 8)),
+    )
+    split, unsplit = map((3, nothing)) do cutoff
+        build_function(
+            exprs, collect(u); parallel = Symbolics.ShardedForm(cutoff, 2),
+            expression = Val(false), iip_config = (true, false)
+        )[1]
+    end
+    for input in inputs
+        out = split(input)
+        @test out == unsplit(input) == [input[mod1(i, 8)] + i for i in 1:200]
+        @test typeof(out) == typeof(unsplit(input)) == Vector{Float64}
+    end
+end
+
+_build_allocations(form, x, exprs) =
+    @allocated Symbolics.make_array(form, x, exprs, Array)
+
+@testset "Out-of-place ShardedForm checks the part budget before slicing" begin
+    @variables x
+    args = [Symbolics.unwrap(x)]
+    exprs = fill(Symbolics.unwrap(x), 40_000)
+    split_form = Symbolics.ShardedForm(1, 2)
+    whole_form = Symbolics.ShardedForm(nothing, 2)
+    _build_allocations(split_form, args, exprs)
+    _build_allocations(whole_form, args, exprs)
+    # slicing 40000 one-element parts would allocate several megabytes
+    @test _build_allocations(split_form, args, exprs) <=
+        _build_allocations(whole_form, args, exprs) + 100_000
+    top = Symbolics.make_array(split_form, args, exprs, Array)
+    @test !any(group -> group isa Symbolics.SpawnFetch, top.exprs)
 end
 
 @testset "Zygote through out-of-place ShardedForm" begin
@@ -754,12 +848,11 @@ end
         )[1]
     end
 
-    split = sharded(1)
-    @test_throws "is not supported by a split `ShardedForm`" Zygote.gradient(sum ∘ split, input)
-    @test ForwardDiff.gradient(sum ∘ split, input) == expected
-    # functions that are not split differentiate as before
-    for cutoff in (nothing, 8)
-        @test Zygote.gradient(sum ∘ sharded(cutoff), input)[1] == expected
+    for cutoff in (nothing, 1, 8)
+        f = sharded(cutoff)
+        @test Zygote.gradient(sum ∘ f, input)[1] == expected
+        @test Zygote.jacobian(f, input)[1] == Zygote.jacobian(sharded(nothing), input)[1]
+        @test ForwardDiff.gradient(sum ∘ f, input) == expected
     end
 end
 
