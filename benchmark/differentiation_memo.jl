@@ -11,19 +11,21 @@ function shared(x)
         p = probe(e)
         e = sin(p) * cos(p)
     end
-    e
+    return e
 end
 identity_expr = Differential(x)(x)
 sine_expr = Differential(x)(sin(x))
-ops = [10(y-x), x*(28-z)-y, x*y-(8//3)*z]
-vars = [x,y,z]
+ops = [10(y - x), x * (28 - z) - y, x * y - (8 // 3) * z]
+vars = [x, y, z]
 dag = shared(x)
-for (label, f) in [("identity", () -> expand_derivatives(identity_expr)),
-                   ("sin", () -> expand_derivatives(sine_expr)),
-                   ("jacobian3", () -> Symbolics.jacobian(ops, vars)),
-                   ("shared12", () -> Symbolics.derivative(dag,x))]
+for (label, f) in [
+        ("identity", () -> expand_derivatives(identity_expr)),
+        ("sin", () -> expand_derivatives(sine_expr)),
+        ("jacobian3", () -> Symbolics.jacobian(ops, vars)),
+        ("shared12", () -> Symbolics.derivative(dag, x)),
+    ]
     f()
-    trial = @benchmark $f() seconds=2 samples=1000 evals=1
+    trial = @benchmark $f() seconds = 2 samples = 1000 evals = 1
     t = minimum(trial)
-    println("RESULT ",label," ns=",t.time," bytes=",t.memory," allocs=",t.allocs)
+    println("RESULT ", label, " ns=", t.time, " bytes=", t.memory, " allocs=", t.allocs)
 end

@@ -1,8 +1,7 @@
-
 # Fetch packages.
 using Symbolics
 using Symbolics.RewriteHelpers
-using Test 
+using Test
 
 @variables t X(t) Y(t) Z(t)
 @syms a b
@@ -12,7 +11,7 @@ my_f(x, y) = x^3 + 2y
 # Check `replacenode` function.
 let
     # Simple replacements.
-    @test isequal(unwrap_const(replacenode(X + X + X, X =>1)), 3)
+    @test isequal(unwrap_const(replacenode(X + X + X, X => 1)), 3)
     @test isequal(replacenode(X + X + X, Y => 1), 3X)
     res = replacenode(X + X + my_f(X, Z), X => Y)
     @test isequal(res, Y^3 + 2Y + 2Z)
@@ -21,23 +20,23 @@ let
 
     # When the rule is a function.
     rep_func(expr) = Symbolics.is_derivative(expr) ? b : expr
-    @test isequal(replacenode(D(X + Y) - log(a*Z), rep_func), b - log(a*Z))
+    @test isequal(replacenode(D(X + Y) - log(a * Z), rep_func), b - log(a * Z))
     @test isequal(replacenode(D(Z^2) + my_f(D(X), D(Y)) + Z, rep_func), b^3 + 3b + Z)
     @test isequal(replacenode(X + sin(Y + a) + a, rep_func), X + sin(Y + a) + a)
 
     # On non-symbolic inputs.
-    @test isequal(unwrap_const(replacenode(1, X =>2.0)), 1)
+    @test isequal(unwrap_const(replacenode(1, X => 2.0)), 1)
     @test isequal(unwrap_const(replacenode(1, rep_func)), 1)
 end
 
 # Test `hasnode` function.
 let
-    ex1 = 2X^a - log(b + my_f(Y,Y)) - 3
-    ex2 = X^(Y^(Z-a)) +log(log(log(b)))
-    ex3 = sin(X) + sin(Y) + a*a*a*(1-X)
-    ex4 = exp(a)/(pi*a) + D(Y) + D(my_f(1,Z))
+    ex1 = 2X^a - log(b + my_f(Y, Y)) - 3
+    ex2 = X^(Y^(Z - a)) + log(log(log(b)))
+    ex3 = sin(X) + sin(Y) + a * a * a * (1 - X)
+    ex4 = exp(a) / (pi * a) + D(Y) + D(my_f(1, Z))
     ex5 = a + 5b^2
-    
+
     # Test for variables.
     @test hasnode(X, ex1)
     @test hasnode(X, ex2)
@@ -51,7 +50,7 @@ let
     @test hasnode(Z, ex2)
     @test !hasnode(Z, ex3)
     @test hasnode(Z, ex4)
-    
+
     # Test for variables.
     @test hasnode(a, ex1)
     @test hasnode(a, ex2)
@@ -63,7 +62,7 @@ let
     @test !hasnode(b, ex3)
     @test !hasnode(b, ex4)
     @test hasnode(b, ex5)
-    
+
     # Test for function.
     @test !hasnode(is_derivative, ex1)
     @test !hasnode(is_derivative, ex2)
@@ -81,7 +80,7 @@ let
     ex6 = D(x)
     @test hasnode(is_derivative, ex6)
     @test hasnode(x, ex6)
-    ex7 = D(x) + log.(y*x)
+    ex7 = D(x) + log.(y * x)
     @test hasnode(is_derivative, ex7)
     @test hasnode(y, ex7)
     ex8 = log(a^b) + x[1]
@@ -90,11 +89,11 @@ let
 end
 
 # Check `filterchildren` function.
-let 
-    ex1 = 2X^a - log(b + my_f(Y,Y)) - 3
-    ex2 = X^(Y^(Z-a)) +log(log(log(b)))
-    ex3 = sin(X) + sin(Y) + a*a*a*(1-X)
-    ex4 = exp(a)/(pi*a) + D(Y) + D(my_f(1,Z))
+let
+    ex1 = 2X^a - log(b + my_f(Y, Y)) - 3
+    ex2 = X^(Y^(Z - a)) + log(log(log(b)))
+    ex3 = sin(X) + sin(Y) + a * a * a * (1 - X)
+    ex4 = exp(a) / (pi * a) + D(Y) + D(my_f(1, Z))
     ex5 = a + 5b^2
 
     # Test for variables.
@@ -127,12 +126,12 @@ let
     @test isequal(filterchildren(is_derivative, ex1), [])
     @test isequal(filterchildren(is_derivative, ex2), [])
     @test isequal(filterchildren(is_derivative, ex3), [])
-    @test issetequal(filterchildren(is_derivative, ex4), [D(Y), D(my_f(1,Z))])
+    @test issetequal(filterchildren(is_derivative, ex4), [D(Y), D(my_f(1, Z))])
 end
 
 # https://github.com/JuliaSymbolics/Symbolics.jl/issues/1175
 let
-    @variables w z α::Real β::Real;
-    r3 = @rule ~x * +(~~ys) => sum(map(y-> ~x * y, ~~ys));
-    @test r3(2 * (w+w+α+β)) isa Num
+    @variables w z α::Real β::Real
+    r3 = @rule ~x * +(~~ys) => sum(map(y -> ~x * y, ~~ys))
+    @test r3(2 * (w + w + α + β)) isa Num
 end

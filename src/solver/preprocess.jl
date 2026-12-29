@@ -1,4 +1,3 @@
-
 """
     sub(subs, place_to_sub)
 Helper function for filter_poly. Generates a symbolics variable and adds it
@@ -45,7 +44,7 @@ function clean_f(filtered_expr, var, subs)
     if oper === (/)
         if !all(isequal(var, x) for x in get_variables(denominator(unwrapped_f)))
             filtered_expr = numerator(unwrapped_f)
-            push!(assumptions, substitute(denominator(unwrapped_f), subs, fold=Val(false)))
+            push!(assumptions, substitute(denominator(unwrapped_f), subs, fold = Val(false)))
         end
     end
     return filtered_expr, assumptions
@@ -261,7 +260,7 @@ julia> length(Symbolics.filter_poly((x+1)*SymbolicUtils.term(log, 3), x)[1]) == 
 true
 ```
 """
-function filter_poly(og_expr, var; assumptions=false)
+function filter_poly(og_expr, var; assumptions = false)
     expr = deepcopy(og_expr)
     expr = unwrap(expr)
     vars = get_variables(expr)
@@ -287,10 +286,10 @@ function filter_poly(og_expr, var; assumptions=false)
     return subs, new_expr
 end
 
-function filter_poly(og_expr; assumptions=false)
+function filter_poly(og_expr; assumptions = false)
     new_var = gensym()
     new_var = (@variables $(new_var))[1]
-    return filter_poly(og_expr, new_var; assumptions=assumptions)
+    return filter_poly(og_expr, new_var; assumptions = assumptions)
 end
 
 
