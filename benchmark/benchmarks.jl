@@ -71,6 +71,17 @@ let input = [3.0]
             end
         end
     end
+    for n in (1024, 4096)
+        diagonal = 1:n
+        rhs = transpose(sparse(diagonal, diagonal, [a; zeros(n - 1)], n, n))
+        out = sparse(diagonal, diagonal, fill(19.0, n), n, n)
+        build! = last(build_function(rhs, [a]; expression = Val{false}, iip_config = (false, true), skipzeros = true))
+        codegen! = eval(last(codegen_function(IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros = true)))
+        for (generator, write!) in (("build_function", build!), ("codegen_function", codegen!))
+            SUITE["sparse_inplace/transpose/n=$n/one_write/$generator"] =
+                @benchmarkable $write!($out, $input)
+        end
+    end
 end
 
 # ── random expression tree helpers ────────────────────────────────────────────

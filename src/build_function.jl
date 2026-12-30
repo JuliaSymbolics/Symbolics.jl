@@ -822,9 +822,14 @@ function _set_sparse_entries(out, dims, indices, values, checkbounds, skipzeros)
     assignments = Assignment[
         Assignment(n, _tuple_codegen(values[i])) for (n, i) in zip(names, keep)
     ]
-    zero_fill = :($_zero_output!($out))
     writes = [AtIndex(indices[i], n) for (n, i) in zip(names, keep)]
     coordinate_writes = SetArray(!checkbounds, out, writes, true)
+    # Checking the pattern costs time proportional to all stored entries.
+    if skipzeros && length(keep) <= min(8, length(values) ÷ 8)
+        return Let(assignments, coordinate_writes, false)
+    end
+
+    zero_fill = :($_zero_output!($out))
     if length(dims) > 2 || isempty(dims)
         statements = Any[]
         skipzeros || push!(statements, zero_fill)

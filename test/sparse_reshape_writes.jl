@@ -112,6 +112,23 @@ function test_skipzeros_matching_sparse_pattern(generate_iip, args)
             @test findnz(other) == other_entries
         end
     end
+    @testset "skipzeros with one active entry" begin
+        n = 32
+        rows = 1:n
+        columns = [2; 2:n]
+        rhs = transpose(sparse(columns, rows, [a; zeros(n - 1)], n, n))
+        iip = generate_iip(rhs, args, true)
+        @test !occursin("_matches_sparse_pattern", string(iip))
+        f! = eval(iip)
+
+        matching = sparse(rows, columns, fill(19.0, n), n, n)
+        @test (@invokelatest f!(matching, [3.0, 5.0])) === matching
+        @test findnz(matching) == (collect(rows), columns, [3.0; fill(19.0, n - 1)])
+
+        moved = sparse(rows, rows, fill(19.0, n), n, n)
+        @invokelatest f!(moved, [3.0, 5.0])
+        @test findnz(moved) == ([1; rows], [1; columns], [19.0; 3.0; fill(19.0, n - 1)])
+    end
     return
 end
 
