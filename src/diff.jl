@@ -817,22 +817,16 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             else
-                # Do the `add_with_div` trick where we write to `inner_args` to avoid
-                # copying the array but restore its state after.
-                # TODO: This might be possible to do faster by using `_mul_worker!`
-                # directly
-                inner_args = parent(arguments(arg))
+                # The cached arguments are shared with other differentiation queries.
+                inner_args = copy(parent(arguments(arg)))
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
 
                 for (i, iarg) in enumerate(inner_args)
                     t2 = executediff(D, iarg; simplify, throw_no_derivative)
                     _iszero_derivative(t2) && continue
-                    try
-                        inner_args[i] = t2
-                        push!(summed_args, SymbolicUtils.mul_worker(VartypeT, inner_args))
-                    finally
-                        inner_args[i] = iarg
-                    end
+                    inner_args[i] = t2
+                    push!(summed_args, SymbolicUtils.mul_worker(VartypeT, inner_args))
+                    inner_args[i] = iarg
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             end
