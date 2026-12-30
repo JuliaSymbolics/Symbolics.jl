@@ -84,31 +84,37 @@ Square-root-free symmetric or Hermitian Bunch-Kaufman factorization
 symmetry or Hermiticity and throw an `ArgumentError` otherwise; `Symmetric` and
 `Hermitian` wrappers materialize from their stored triangle (`:U` or `:L`).
 
-At each step, the algorithm selects the simplest nonzero diagonal pivot (preferring
-constants and expressions with fewer symbolic terms) for a 1x1 block. When all
-remaining diagonal entries are zero, it selects the simplest nonzero off-diagonal
-entry for a 2x2 indefinite block `[0 b; conj(b) 0]`. No square roots are introduced.
-Passing `simplify = true` applies `SymbolicUtils.simplify_fractions` to intermediate
-and resulting entries.
+At each step, the algorithm first applies Bunch-Kaufman magnitude pivoting (with threshold
+``\\alpha = (1 + \\sqrt{17}) / 8``) among numeric-constant pivots, selecting either a stable
+1x1 diagonal pivot or a general Hermitian 2x2 block `[d11 b; conj(b) d22]`. When no stable
+numeric pivot is available, it selects the simplest nonzero symbolic diagonal pivot (by
+bounded expression term count) or a general Hermitian 2x2 block with nonzero determinant.
+No square roots are introduced. Passing `simplify = true` applies
+`SymbolicUtils.simplify_fractions` to intermediate and resulting entries.
 
 Linear systems `A * x = b` and `A * X = B` can be solved directly with `F \\ b` or
-`F \\ B`, throwing a `LinearAlgebra.SingularException` if `D` has a zero pivot block.
+`F \\ B`, throwing a `LinearAlgebra.SingularException` if `D` has a singular pivot block.
+Note that factors containing symbolic pivots remain valid only at parameter values where
+all expressions in `assumed_nonzero` are nonzero (and well-scaled numerically); when
+evaluating at a specific numeric point, substituting into `A` and `b` before factoring is
+more accurate than substituting into a symbolic factor near a pivot zero.
 
 # Fields
 
 - `L::Matrix{T}`: Unit lower-triangular factor.
 - `D::Matrix{T}`: Block-diagonal symmetric or Hermitian factor with 1x1 real diagonal
-  pivots and 2x2 off-diagonal blocks `[0 b; conj(b) 0]`.
+  pivots and 2x2 Hermitian blocks `[d11 b; conj(b) d22]`.
 - `p::Vector{Int}`: Symmetric row and column permutation such that
   `A[p, p] == L * D * L'`.
 - `block_sizes::Vector{Int}`: Sequence of diagonal block sizes (`1` or `2`).
-- `assumed_nonzero::Vector{T}`: Non-constant symbolic pivots assumed nonzero during
+- `assumed_nonzero::Vector{T}`: Non-constant symbolic pivot expressions (1x1 pivots,
+  anti-diagonal 2x2 entries, or general 2x2 block determinants) assumed nonzero during
   factorization, deduplicated with `isequal`.
 
 # Examples
 
 ```jldoctest
-julia> using LinearAlgebra
+julia> using Symbolics, LinearAlgebra
 
 julia> @variables a b
 2-element Vector{Num}:
@@ -153,20 +159,64 @@ struct SymbolicLDLT{T}
     assumed_nonzero::Vector{T}
 end
 
+const BUNCH_KAUFMAN_ALPHA = (1.0 + sqrt(17.0)) / 8.0
+
 @inline is_symbolic_constant(x::Num) = SymbolicUtils.isconst(unwrap(x))
 @inline function is_symbolic_constant(x::Complex{Num})
     return SymbolicUtils.isconst(unwrap(real(x))) && SymbolicUtils.isconst(unwrap(imag(x)))
 end
 
-@inline function ldlt_pivot_score(x, cache::Base.IdDict{SymbolicT, Int})
-    is_symbolic_constant(x) && return 0
-    return nterms(x, cache)
+@inline function numeric_constant_value(x::Num)
+    u = unwrap(x)
+    SymbolicUtils.isconst(u) || return nothing
+    v = SymbolicUtils.unwrap_const(u)
+    return v isa Number ? v : nothing
+end
+@inline function numeric_constant_value(x::Complex{Num})
+    ur = unwrap(real(x))
+    ui = unwrap(imag(x))
+    (SymbolicUtils.isconst(ur) && SymbolicUtils.isconst(ui)) || return nothing
+    vr = SymbolicUtils.unwrap_const(ur)
+    vi = SymbolicUtils.unwrap_const(ui)
+    return (vr isa Real && vi isa Real) ? complex(vr, vi) : nothing
 end
 
-@inline symbolic_zero_value(::Type{Num}) = Num(COMMON_ZERO)
-@inline symbolic_one_value(::Type{Num}) = Num(COMMON_ONE)
-@inline symbolic_zero_value(::Type{Complex{Num}}) = Complex{Num}(Num(COMMON_ZERO), Num(COMMON_ZERO))
-@inline symbolic_one_value(::Type{Complex{Num}}) = Complex{Num}(Num(COMMON_ONE), Num(COMMON_ZERO))
+@inline function is_inexact_tiny_float(v::Number)
+    v isa Union{AbstractFloat, Complex{<:AbstractFloat}} || return false
+    av = abs(v)
+    return iszero(av) || av < sqrt(eps(float(real(typeof(v)))))
+end
+
+@inline sat_add(a::Int, b::Int) = a > typemax(Int) - b ? typemax(Int) : a + b
+
+function ldlt_term_count(t::SymbolicT, cache::Base.IdDict{SymbolicT, Int})
+    cached = get(cache, t, 0)
+    cached > 0 && return cached
+    if !iscall(t)
+        return cache[t] = 1
+    end
+    acc = 0
+    for arg in arguments(t)
+        acc = sat_add(acc, ldlt_term_count(arg, cache))
+        acc == typemax(Int) && break
+    end
+    return cache[t] = max(acc, 1)
+end
+ldlt_term_count(x::Num, cache::Base.IdDict{SymbolicT, Int}) = ldlt_term_count(unwrap(x), cache)
+function ldlt_term_count(x::Complex{Num}, cache::Base.IdDict{SymbolicT, Int})
+    return sat_add(ldlt_term_count(real(x), cache), ldlt_term_count(imag(x), cache))
+end
+
+@inline function ldlt_pivot_score(x, cache::Base.IdDict{SymbolicT, Int})
+    is_symbolic_constant(x) && return 0
+    return ldlt_term_count(x, cache)
+end
+
+@inline ldlt_2x2_det(d11::Num, b::Num, d22::Num) = d11 * d22 - b * b
+@inline function ldlt_2x2_det(d11::Complex{Num}, b::Complex{Num}, d22::Complex{Num})
+    br, bi = real(b), imag(b)
+    return Complex{Num}(real(d11) * real(d22) - (br * br + bi * bi), Num(COMMON_ZERO))
+end
 
 @inline simplify_ldlt_entry(x::Num) = SymbolicUtils.simplify_fractions(x)
 @inline function simplify_ldlt_entry(x::Complex{Num})
@@ -259,10 +309,128 @@ function swap_symmetric_rows_cols!(
     return nothing
 end
 
+function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{SymbolicT, Int}) where {T}
+    # 1. Stable numeric-constant 1x1 pivot (Bunch-Kaufman threshold against numeric
+    #    off-diagonals; reject tiny inexact floats when coupled to symbolic off-diagonals).
+    best_num_r = 0
+    best_num_mag = -1.0
+    fallback_tiny_r = 0
+    fallback_tiny_mag = -1.0
+    @inbounds for r in k:n
+        v = W[r, r]
+        _iszero(v) && continue
+        dv = numeric_constant_value(v)
+        dv === nothing && continue
+        ad = Float64(abs(dv))
+        if ad > fallback_tiny_mag
+            fallback_tiny_mag = ad
+            fallback_tiny_r = r
+        end
+        max_num_off = 0.0
+        has_sym_off = false
+        for j in k:n
+            j == r && continue
+            wjr = W[j, r]
+            _iszero(wjr) && continue
+            ov = numeric_constant_value(wjr)
+            if ov === nothing
+                has_sym_off = true
+            else
+                ao = Float64(abs(ov))
+                ao > max_num_off && (max_num_off = ao)
+            end
+        end
+        if ad >= BUNCH_KAUFMAN_ALPHA * max_num_off && !(has_sym_off && is_inexact_tiny_float(dv))
+            if ad > best_num_mag
+                best_num_mag = ad
+                best_num_r = r
+            end
+        end
+    end
+    best_num_r != 0 && return (1, best_num_r, 0)
+
+    # 2. Stable numeric-constant 2x2 Bunch-Kaufman block: largest numeric off-diagonal
+    #    with numeric diagonals and nonzero 2x2 determinant.
+    best_n2_i = 0
+    best_n2_j = 0
+    best_n2_mag = -1.0
+    @inbounds for j in (k + 1):n, i in k:(j - 1)
+        bij_expr = W[i, j]
+        _iszero(bij_expr) && continue
+        bv = numeric_constant_value(bij_expr)
+        bv === nothing && continue
+        di = numeric_constant_value(W[i, i])
+        dj = numeric_constant_value(W[j, j])
+        (di === nothing || dj === nothing) && continue
+        det_f = Float64(real(di)) * Float64(real(dj)) - abs2(ComplexF64(bv))
+        det_f == 0.0 && _iszero(ldlt_2x2_det(W[i, i], bij_expr, W[j, j])) && continue
+        ab = Float64(abs(bv))
+        if ab > best_n2_mag
+            has_sym_off = false
+            for m in k:n
+                (m == i || m == j) && continue
+                if (!_iszero(W[m, i]) && numeric_constant_value(W[m, i]) === nothing) ||
+                        (!_iszero(W[m, j]) && numeric_constant_value(W[m, j]) === nothing)
+                    has_sym_off = true
+                    break
+                end
+            end
+            if !(has_sym_off && is_inexact_tiny_float(bv))
+                best_n2_mag = ab
+                best_n2_i = i
+                best_n2_j = j
+            end
+        end
+    end
+    best_n2_i != 0 && return (2, best_n2_i, best_n2_j)
+
+    # 3. Simplest nonzero symbolic 1x1 diagonal pivot.
+    best_sym_r = 0
+    best_sym_score = typemax(Int)
+    @inbounds for r in k:n
+        v = W[r, r]
+        (_iszero(v) || is_symbolic_constant(v)) && continue
+        sc = ldlt_term_count(v, cache)
+        if best_sym_r == 0 || sc < best_sym_score
+            best_sym_score = sc
+            best_sym_r = r
+        end
+    end
+    best_sym_r != 0 && return (1, best_sym_r, 0)
+
+    # 4. Simplest nonzero 2x2 Hermitian pivot block (anti-diagonal or general with nonzero det).
+    best_i = 0
+    best_j = 0
+    best_off = typemax(Int)
+    best_diag_zero = false
+    @inbounds for j in (k + 1):n, i in k:(j - 1)
+        v = W[i, j]
+        _iszero(v) && continue
+        d11 = W[i, i]
+        d22 = W[j, j]
+        diag_zero = _iszero(d11) && _iszero(d22)
+        if !diag_zero
+            _iszero(ldlt_2x2_det(d11, v, d22)) && continue
+        end
+        sc = ldlt_pivot_score(v, cache)
+        if best_i == 0 || sc < best_off || (sc == best_off && diag_zero && !best_diag_zero)
+            best_off = sc
+            best_i = i
+            best_j = j
+            best_diag_zero = diag_zero
+        end
+    end
+    best_i != 0 && return (2, best_i, best_j)
+
+    # 5. Last resort: any remaining tiny numeric diagonal when no 2x2 block is nonsingular.
+    fallback_tiny_r != 0 && return (1, fallback_tiny_r, 0)
+    return (0, 0, 0)
+end
+
 function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num, Complex{Num}}}
     n = check_hermitian_matrix!(W)
-    z = symbolic_zero_value(T)
-    o = symbolic_one_value(T)
+    z = zero(T)
+    o = one(T)
     L = fill(z, n, n)
     @inbounds for i in 1:n
         L[i, i] = o
@@ -282,21 +450,14 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
     nterms_cache = Base.IdDict{SymbolicT, Int}()
     k = 1
     while k <= n
-        # 1. Search for best nonzero diagonal pivot W[r, r] (r >= k).
-        best_r = 0
-        best_score = typemax(Int)
-        @inbounds for r in k:n
-            v = W[r, r]
-            _iszero(v) && continue
-            sc = ldlt_pivot_score(v, nterms_cache)
-            if sc < best_score
-                best_score = sc
-                best_r = r
-                sc == 0 && break
+        bs, piv1, piv2 = ldlt_select_pivot(W, k, n, nterms_cache)
+        if bs == 0
+            for _ in k:n
+                push!(block_sizes, 1)
             end
-        end
-        if best_r != 0
-            swap_symmetric_rows_cols!(W, L, p, k, best_r, k - 1)
+            break
+        elseif bs == 1
+            swap_symmetric_rows_cols!(W, L, p, k, piv1, k - 1)
             d = W[k, k]
             record_assumed_nonzero!(assumed, d)
             @inbounds D[k, k] = d
@@ -322,45 +483,50 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
             continue
         end
 
-        # 2. All remaining diagonal entries are zero: search for best off-diagonal 2x2 pivot.
-        best_i = 0
-        best_j = 0
-        best_off = typemax(Int)
-        @inbounds for j in (k + 1):n, i in k:(j - 1)
-            v = W[i, j]
-            _iszero(v) && continue
-            sc = ldlt_pivot_score(v, nterms_cache)
-            if sc < best_off
-                best_off = sc
-                best_i = i
-                best_j = j
-                sc == 0 && break
-            end
-        end
-        if best_i == 0
-            for _ in k:n
-                push!(block_sizes, 1)
-            end
-            break
-        end
-
-        swap_symmetric_rows_cols!(W, L, p, k, best_i, k - 1)
-        swap_symmetric_rows_cols!(W, L, p, k + 1, best_j, k - 1)
+        swap_symmetric_rows_cols!(W, L, p, k, piv1, k - 1)
+        swap_symmetric_rows_cols!(W, L, p, k + 1, piv2, k - 1)
+        d11 = W[k, k]
         b = W[k, k + 1]
         bc = conj(b)
-        record_assumed_nonzero!(assumed, b)
+        d22 = W[k + 1, k + 1]
+        @inbounds D[k, k] = d11
         @inbounds D[k, k + 1] = b
         @inbounds D[k + 1, k] = bc
-        @inbounds for i in (k + 2):n
-            wik1 = W[i, k + 1]
-            wik = W[i, k]
-            if !_iszero(wik1)
-                l_ik = ldlt_div(wik1, b)
-                L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
+        @inbounds D[k + 1, k + 1] = d22
+        if _iszero(d11) && _iszero(d22)
+            record_assumed_nonzero!(assumed, b)
+            @inbounds for i in (k + 2):n
+                wik1 = W[i, k + 1]
+                wik = W[i, k]
+                if !_iszero(wik1)
+                    l_ik = ldlt_div(wik1, b)
+                    L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
+                end
+                if !_iszero(wik)
+                    l_ik1 = ldlt_div(wik, bc)
+                    L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
+                end
             end
-            if !_iszero(wik)
-                l_ik1 = ldlt_div(wik, bc)
-                L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
+        else
+            det_B = ldlt_2x2_det(d11, b, d22)
+            if simplify
+                det_B = simplify_ldlt_entry(det_B)
+            end
+            record_assumed_nonzero!(assumed, det_B)
+            @inbounds for i in (k + 2):n
+                wik = W[i, k]
+                wik1 = W[i, k + 1]
+                (_iszero(wik) && _iszero(wik1)) && continue
+                num1 = wik * d22 - wik1 * bc
+                num2 = wik1 * d11 - wik * b
+                if !_iszero(num1)
+                    l_ik = ldlt_div(num1, det_B)
+                    L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
+                end
+                if !_iszero(num2)
+                    l_ik1 = ldlt_div(num2, det_B)
+                    L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
+                end
             end
         end
         @inbounds for j in (k + 2):n
@@ -437,12 +603,23 @@ function ldlt_solve_permuted!(F::SymbolicLDLT{T}, y::AbstractVector{T_out}) wher
                 y[k] = ldlt_div(y[k], d)
             end
         else
+            d11 = F.D[k, k]
             b_val = F.D[k, k + 1]
             bc_val = F.D[k + 1, k]
-            (_iszero(b_val) || _iszero(bc_val)) && throw(SingularException(k))
+            d22 = F.D[k + 1, k + 1]
             z1, z2 = y[k], y[k + 1]
-            y[k] = _iszero(z2) ? z0 : ldlt_div(z2, bc_val)
-            y[k + 1] = _iszero(z1) ? z0 : ldlt_div(z1, b_val)
+            if _iszero(d11) && _iszero(d22)
+                (_iszero(b_val) || _iszero(bc_val)) && throw(SingularException(k))
+                y[k] = _iszero(z2) ? z0 : ldlt_div(z2, bc_val)
+                y[k + 1] = _iszero(z1) ? z0 : ldlt_div(z1, b_val)
+            else
+                det_B = ldlt_2x2_det(d11, b_val, d22)
+                _iszero(det_B) && throw(SingularException(k))
+                num1 = d22 * z1 - b_val * z2
+                num2 = d11 * z2 - bc_val * z1
+                y[k] = _iszero(num1) ? z0 : ldlt_div(num1, det_B)
+                y[k + 1] = _iszero(num2) ? z0 : ldlt_div(num2, det_B)
+            end
         end
         k += bs
     end

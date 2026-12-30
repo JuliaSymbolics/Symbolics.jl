@@ -271,10 +271,10 @@ end
         k = 1
         for bs in block_sizes
             if bs == 1
-                d = real(D_num[k, k])
-                if d > tol
+                diag_val = real(D_num[k, k])
+                if diag_val > tol
                     npos += 1
-                elseif d < -tol
+                elseif diag_val < -tol
                     nneg += 1
                 else
                     nzero += 1
@@ -627,6 +627,97 @@ end
         @test isempty(Fz3.assumed_nonzero)
         @test all(isequal.(Fz3.L * Fz3.D * Fz3.L', A_z3))
         @test_throws SingularException Fz3 \ [Num(1), Num(0), Num(0)]
+    end
+
+    @testset "Numerically stable Bunch-Kaufman pivoting and general 2x2 blocks" begin
+        # Well-conditioned tiny-diagonal real symmetric systems (2x2 block and 1x1 swap)
+        A_tiny0 = [1.0e-16 1.0; 1.0 0.0]
+        b_tiny0 = A_tiny0 * ones(2)
+        F_tiny0 = @inferred ldlt(Num.(A_tiny0))
+        @test F_tiny0.block_sizes == [2]
+        x_tiny0 = Float64.(Symbolics.value.(F_tiny0 \ Num.(b_tiny0)))
+        @test norm(A_tiny0 * x_tiny0 - b_tiny0) < 1.0e-14
+        @test x_tiny0 ≈ bunchkaufman(Symmetric(A_tiny0)) \ b_tiny0
+
+        A_tiny1 = [1.0e-16 1.0; 1.0 1.0]
+        b_tiny1 = [1.0, 2.0]
+        F_tiny1 = @inferred ldlt(Num.(A_tiny1))
+        x_tiny1 = Float64.(Symbolics.value.(F_tiny1 \ Num.(b_tiny1)))
+        @test norm(A_tiny1 * x_tiny1 - b_tiny1) < 1.0e-14
+        @test x_tiny1 ≈ bunchkaufman(Symmetric(A_tiny1)) \ b_tiny1
+
+        # 3x3 real symmetric forcing a general 2x2 block on step 1 with nonzero Schur complement
+        A_tiny3 = [1.0e-16 10.0 0.5; 10.0 1.0e-16 -0.25; 0.5 -0.25 0.1]
+        b_tiny3 = A_tiny3 * [1.0, -2.0, 3.0]
+        F_tiny3 = @inferred ldlt(Num.(A_tiny3))
+        @test F_tiny3.block_sizes == [2, 1]
+        x_tiny3 = Float64.(Symbolics.value.(F_tiny3 \ Num.(b_tiny3)))
+        @test norm(A_tiny3 * x_tiny3 - b_tiny3) < 1.0e-12
+        @test x_tiny3 ≈ [1.0, -2.0, 3.0]
+        R_tiny3 = Float64.(Symbolics.value.(F_tiny3.L * F_tiny3.D * F_tiny3.L'))
+        @test R_tiny3 ≈ A_tiny3[F_tiny3.p, F_tiny3.p]
+
+        # Complex Hermitian tiny-diagonal 2x2 and 3x3 (forcing general 2x2 Schur complement)
+        H_tiny = ComplexF64[1.0e-16 1.0 + 2.0im; 1.0 - 2.0im 0.0]
+        bh_tiny = H_tiny * ComplexF64[1.0 - im, 2.0 + 0.5im]
+        Fh_tiny = @inferred ldlt(Complex{Num}.(H_tiny))
+        @test Fh_tiny.block_sizes == [2]
+        xh_tiny = ComplexF64[
+            ComplexF64(Symbolics.value(real(xi)), Symbolics.value(imag(xi))) for
+                xi in (Fh_tiny \ Complex{Num}.(bh_tiny))
+        ]
+        @test norm(H_tiny * xh_tiny - bh_tiny) < 1.0e-13
+        @test xh_tiny ≈ ComplexF64[1.0 - im, 2.0 + 0.5im]
+
+        H_tiny3 = ComplexF64[
+            1.0e-16 10.0 + 2.0im 0.5 - 0.25im
+            10.0 - 2.0im 1.0e-16 -0.25 + 0.5im
+            0.5 + 0.25im -0.25 - 0.5im 0.1
+        ]
+        bh_tiny3 = H_tiny3 * ComplexF64[1.0 - im, -2.0 + 0.5im, 3.0 + im]
+        Fh_tiny3 = @inferred ldlt(Complex{Num}.(H_tiny3))
+        @test Fh_tiny3.block_sizes == [2, 1]
+        xh_tiny3 = ComplexF64[
+            ComplexF64(Symbolics.value(real(xi)), Symbolics.value(imag(xi))) for
+                xi in (Fh_tiny3 \ Complex{Num}.(bh_tiny3))
+        ]
+        @test norm(H_tiny3 * xh_tiny3 - bh_tiny3) < 1.0e-12
+        @test xh_tiny3 ≈ ComplexF64[1.0 - im, -2.0 + 0.5im, 3.0 + im]
+
+        # Mixed tiny-float diagonal with symbolic coupling avoids dividing by 1e-16
+        A_mix = Num[1.0e-16 a; a 0]
+        F_mix = @inferred ldlt(A_mix)
+        @test F_mix.block_sizes == [2]
+        x_mix = F_mix \ Num[1.0, 1.0]
+        x_mix_num = Float64[
+            Float64(unwrap_const(unwrap(substitute(xi, Dict(a => 1.0); fold = Val(true))))) for
+                xi in x_mix
+        ]
+        @test x_mix_num ≈ [1.0, 1.0]
+    end
+
+    @testset "Deep shared DAG pivots do not collide with sentinel or overflow" begin
+        @variables x_dag g_dag(..)
+        t61 = x_dag
+        for _ in 1:61
+            t61 = g_dag(t61, t61, x_dag)
+        end
+        t62 = g_dag(t61, t61, x_dag)
+        t63 = g_dag(t62, t62, x_dag)
+
+        for td in (t61, t62, t63)
+            F1_dag = @inferred ldlt(reshape([td], 1, 1))
+            @test F1_dag.block_sizes == [1]
+            @test !SU._iszero(F1_dag.D[1, 1])
+            @test isequal(F1_dag.D[1, 1], td)
+            @test isequal((F1_dag.L * F1_dag.D * F1_dag.L')[1, 1], td)
+
+            A2_dag = Num[0 td; td 0]
+            F2_dag = @inferred ldlt(A2_dag)
+            @test F2_dag.block_sizes == [2]
+            @test isequal(F2_dag.D[1, 2], td)
+            @test all(isequal.(F2_dag.L * F2_dag.D * F2_dag.L', A2_dag[F2_dag.p, F2_dag.p]))
+        end
     end
 
     @testset "Error handling and validation" begin

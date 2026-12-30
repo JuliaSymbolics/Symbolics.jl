@@ -224,6 +224,10 @@ system as shown in [the FAQ on `A \ b`](@ref faq_symbolic_backslash).
 
 ## Array API Reference
 
+For symmetric or Hermitian symbolic matrices, `LinearAlgebra.ldlt` computes a
+square-root-free Bunch-Kaufman factorization `A[p, p] == L * D * L'` returning a
+[`Symbolics.SymbolicLDLT`](@ref) that supports direct linear solves `F \ b` and `F \ B`.
+
 ```@docs
 Symbolics.Arr
 Symbolics.SymbolicLDLT
