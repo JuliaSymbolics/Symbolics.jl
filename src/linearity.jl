@@ -250,7 +250,8 @@ function _propagate_linearity_call(ex::SymbolicT, affine::Bool, seeds, cache)
         vals[i] = ai isa SymbolicT ? propagate_linearity(ai, affine, seeds, cache) : nothing
     end
 
-    if op === (^) && nargs == 2 && vals[1] !== nothing
+    # an exponent depending on the variables is handled as a generic nonlinear function
+    if op === (^) && nargs == 2 && vals[1] !== nothing && vals[2] === nothing
         base = vals[1]::TermCombination
         x2 = unwrap_const(args[2])
         if x2 isa Number && isone(x2)
