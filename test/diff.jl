@@ -1122,6 +1122,14 @@ end
     @test !Symbolics.hasderiv(arr_no_deriv)
 end
 
+@testset "`hasderiv` of an equation" begin
+    @variables t x(t) y(t)
+    D = Differential(t)
+    @test Symbolics.hasderiv(D(x) ~ y)
+    @test Symbolics.hasderiv(y ~ 2D(x))
+    @test !Symbolics.hasderiv(x ~ 2y)
+end
+
 @testset "Derivatives of mod and rem" begin
     @variables x y
     for (f, q) in ((mod, floor), (rem, trunc))
