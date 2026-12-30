@@ -25,7 +25,7 @@ end
 
 Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Support for irrational roots depends on symbolic simplification; with SymbolicUtils 4.59 or later, a single irreducible quadratic such as `x^2 + 2` is accepted, but not all irrational-root cases are supported.
 
-When leading coefficient of the denominator is not 1, it will be factored out and then put back in at the end, often leading to non-integer coefficients in the result. Will return `nothing` if the expression is not a valid polynomial fraction, or if its irrational-root case is not supported.
+When the leading coefficient of the denominator is not 1, it will be factored out and then put back in at the end, often leading to non-integer coefficients in the result. Returns `nothing` for non-polynomial or improper fractions and for some unsupported factorizations. Other unsupported factorizations may throw, for example when the denominator is `x^2 - 2`.
 
 # Examples
 
