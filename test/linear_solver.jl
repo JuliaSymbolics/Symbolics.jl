@@ -4,6 +4,7 @@ import SymbolicUtils as SU
 using LinearAlgebra
 using SparseArrays
 using Test
+import ForwardDiff
 
 @variables t p(t) x y(t)
 D = Differential(t)
@@ -694,9 +695,79 @@ end
                 xi in x_mix
         ]
         @test x_mix_num ≈ [1.0, 1.0]
+
+        # Mixed 4x4 with a nearly singular numeric 2x2 subblock (q = nextfloat(1.0)) and q = 0.5 control
+        @variables z_mix
+        for q_val in (nextfloat(1.0), 0.5)
+            A_q = Num[1.0 0.5 0.1 2.0; 0.5 1.0 q_val 2.0; 0.1 q_val 1.0 -3.0; 2.0 2.0 -3.0 z_mix]
+            M_q = [1.0 0.5 0.1 2.0; 0.5 1.0 q_val 2.0; 0.1 q_val 1.0 -3.0; 2.0 2.0 -3.0 1.0]
+            rhs_q = [1.0, 2.0, 3.0, 4.0]
+            x_q_sym = @inferred ldlt(A_q) \ Num.(rhs_q)
+            x_q = Float64[
+                Float64(unwrap_const(unwrap(substitute(xi, Dict(z_mix => 1.0); fold = Val(true))))) for
+                    xi in x_q_sym
+            ]
+            @test norm(M_q * x_q - rhs_q) / norm(rhs_q) < 1.0e-12
+            @test x_q ≈ M_q \ rhs_q
+        end
+
+        # Mixed 3x3 where the sole numeric 2x2 subblock is nearly singular falls through to symbolic pivot
+        q_deg = nextfloat(1.0)
+        A_deg = Num[1.0 q_deg 2.0; q_deg 1.0 -3.0; 2.0 -3.0 z_mix]
+        M_deg = [1.0 q_deg 2.0; q_deg 1.0 -3.0; 2.0 -3.0 1.0]
+        rhs_deg = [1.0, 2.0, 3.0]
+        F_deg = @inferred ldlt(A_deg)
+        @test F_deg.p[1] == 3
+        x_deg = Float64[
+            Float64(unwrap_const(unwrap(substitute(xi, Dict(z_mix => 1.0); fold = Val(true))))) for
+                xi in (F_deg \ Num.(rhs_deg))
+        ]
+        @test norm(M_deg * x_deg - rhs_deg) / norm(rhs_deg) < 1.0e-12
+        @test x_deg ≈ M_deg \ rhs_deg
+
+        # Scaled Float32 2x2 and coupled 3x3 general 2x2 blocks avoid determinant overflow/underflow
+        for s in (1.0f20, 1.0f0, 1.0f-23)
+            A_s2 = s .* Float32[0.25 1.0; 1.0 0.25]
+            b_s2 = A_s2 * Float32[1.0, 2.0]
+            F_s2 = @inferred ldlt(Num.(A_s2))
+            @test F_s2.block_sizes == [2]
+            x_s2 = Float32.(Symbolics.value.(F_s2 \ Num.(b_s2)))
+            x_s2_ref = bunchkaufman(Symmetric(A_s2)) \ b_s2
+            @test norm(Float64.(A_s2) * Float64.(x_s2) - Float64.(b_s2)) / norm(Float64.(b_s2)) < 1.0e-5
+            @test x_s2 ≈ x_s2_ref rtol = 1.0f-5
+
+            A_s3 = s .* Float32[0.25 1.0 0.5; 1.0 0.25 -0.25; 0.5 -0.25 0.1]
+            b_s3 = A_s3 * Float32[1.0, -2.0, 3.0]
+            F_s3 = @inferred ldlt(Num.(A_s3))
+            @test F_s3.block_sizes == [2, 1]
+            x_s3 = Float32.(Symbolics.value.(F_s3 \ Num.(b_s3)))
+            x_s3_ref = bunchkaufman(Symmetric(A_s3)) \ b_s3
+            @test norm(Float64.(A_s3) * Float64.(x_s3) - Float64.(b_s3)) / norm(Float64.(b_s3)) < 1.0e-5
+            @test x_s3 ≈ x_s3_ref rtol = 1.0f-5
+        end
     end
 
-    @testset "Deep shared DAG pivots do not collide with sentinel or overflow" begin
+    @testset "ForwardDiff Dual entries preserve generic pivoting and derivatives" begin
+        f_ldlt(t) = Symbolics.value((ldlt(Num[1 t; t 1]) \ Num[1, 0])[1])
+        @test f_ldlt(0.5) ≈ 4 / 3
+        @test ForwardDiff.derivative(f_ldlt, 0.5) ≈ 16 / 9
+
+        f_ldlt1(t) = Symbolics.value((ldlt(reshape([Num(t)], 1, 1)) \ Num[1])[1])
+        @test f_ldlt1(2.0) ≈ 0.5
+        @test ForwardDiff.derivative(f_ldlt1, 2.0) ≈ -0.25
+
+        f_ldlt2(t) = Symbolics.value((ldlt(Num[0 t; t 0]) \ Num[1, 0])[2])
+        @test f_ldlt2(2.0) ≈ 0.5
+        @test ForwardDiff.derivative(f_ldlt2, 2.0) ≈ -0.25
+    end
+
+    @testset "Deep shared DAG and AddMul pivot scoring" begin
+        # AddMul-heavy comparison prefers the simpler symbolic diagonal pivot
+        A_addmul = Num[2a * b + 3c * d + 4e + 5f 0; 0 a + b]
+        F_addmul = @inferred ldlt(A_addmul)
+        @test F_addmul.p == [2, 1]
+        @test isequal(F_addmul.D[1, 1], a + b)
+
         @variables x_dag g_dag(..)
         t61 = x_dag
         for _ in 1:61
