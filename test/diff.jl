@@ -2062,6 +2062,16 @@ end
     end
     X = collect(only(@variables w[1:2]))
     @test Symbolics.hessian_sparsity(X[1]^X[2], X) == trues(2, 2)
+    # a product of powers must not expand into a term per subset of the factors
+    U = collect(only(@variables u[1:16]))
+    W = collect(only(@variables w[1:16]))
+    for (ex, v) in (
+            (prod(U .^ sin(p)), U), (prod(U .^ 2), U), (prod(2 .^ U), U),
+            (prod(U .^ U), U), (prod(U .^ W), [U; W]), (prod(sin(p) .^ U), U),
+        )
+        @test all(Symbolics.hessian_sparsity(ex, v))
+        @test @allocated(Symbolics.hessian_sparsity(ex, v)) < 2^21
+    end
     # variables absent from `vars` are constants
     @test Symbolics.hessian_sparsity(x^y, [x]) == [true;;]
     @test Symbolics.hessian_sparsity(x^y, [y]) == [true;;]
