@@ -52,35 +52,31 @@ let args = [a, b]
 end
 
 let input = [3.0]
+    function add_sparse_write_benchmarks(key, rhs, out, skipzeros)
+        build! = last(build_function(rhs, [a]; expression = Val{false}, iip_config = (false, true), skipzeros))
+        codegen! = eval(last(codegen_function(IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros)))
+        for (generator, write!) in (("build_function", build!), ("codegen_function", codegen!))
+            SUITE["sparse_inplace/$key/$generator"] = @benchmarkable $write!($out, $input)
+        end
+        return
+    end
     for n in (128, 1024)
         diagonal = 1:n
         flat = 1:(n + 1):(n * n)
         storage = sparse(diagonal, diagonal, fill(a, n), n, n)
         for (name, rhs, out) in (
-                ("transpose", transpose(storage), sparse(diagonal, diagonal, ones(n), n, n)),
-                ("reshape_csc", reshape(storage, n * n, 1), sparse(flat, ones(Int, n), ones(n), n * n, 1)),
-                ("reshape_vector", reshape(storage, n * n), sparsevec(flat, ones(n), n * n)),
-            )
-            for skipzeros in (false, true)
-                build! = last(build_function(rhs, [a]; expression = Val{false}, iip_config = (false, true), skipzeros))
-                codegen! = eval(last(codegen_function(IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros)))
-                for (generator, write!) in (("build_function", build!), ("codegen_function", codegen!))
-                    SUITE["sparse_inplace/$name/n=$n/skipzeros=$skipzeros/$generator"] =
-                        @benchmarkable $write!($out, $input)
-                end
-            end
+                    ("transpose", transpose(storage), sparse(diagonal, diagonal, ones(n), n, n)),
+                    ("reshape_csc", reshape(storage, n * n, 1), sparse(flat, ones(Int, n), ones(n), n * n, 1)),
+                    ("reshape_vector", reshape(storage, n * n), sparsevec(flat, ones(n), n * n)),
+                ), skipzeros in (false, true)
+            add_sparse_write_benchmarks("$name/n=$n/skipzeros=$skipzeros", rhs, out, skipzeros)
         end
     end
     for n in (1024, 4096)
         diagonal = 1:n
         rhs = transpose(sparse(diagonal, diagonal, [a; zeros(n - 1)], n, n))
         out = sparse(diagonal, diagonal, fill(19.0, n), n, n)
-        build! = last(build_function(rhs, [a]; expression = Val{false}, iip_config = (false, true), skipzeros = true))
-        codegen! = eval(last(codegen_function(IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros = true)))
-        for (generator, write!) in (("build_function", build!), ("codegen_function", codegen!))
-            SUITE["sparse_inplace/transpose/n=$n/one_write/$generator"] =
-                @benchmarkable $write!($out, $input)
-        end
+        add_sparse_write_benchmarks("transpose/n=$n/one_write", rhs, out, true)
     end
 end
 
