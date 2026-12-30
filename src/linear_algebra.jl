@@ -303,17 +303,17 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
             @inbounds for i in (k + 1):n
                 wik = W[i, k]
                 if !_iszero(wik)
-                    lik = ldlt_div(wik, d)
-                    L[i, k] = simplify ? simplify_ldlt_entry(lik) : lik
+                    l_ik = ldlt_div(wik, d)
+                    L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
                 end
             end
             @inbounds for j in (k + 1):n
                 wkj = W[k, j]
                 _iszero(wkj) && continue
                 for i in j:n
-                    lik = L[i, k]
-                    if !_iszero(lik)
-                        set_hermitian_entry!(W, i, j, W[i, j] - lik * wkj, simplify)
+                    l_ik = L[i, k]
+                    if !_iszero(l_ik)
+                        set_hermitian_entry!(W, i, j, W[i, j] - l_ik * wkj, simplify)
                     end
                 end
             end
@@ -355,12 +355,12 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
             wik1 = W[i, k + 1]
             wik = W[i, k]
             if !_iszero(wik1)
-                lik = ldlt_div(wik1, b)
-                L[i, k] = simplify ? simplify_ldlt_entry(lik) : lik
+                l_ik = ldlt_div(wik1, b)
+                L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
             end
             if !_iszero(wik)
-                lik1 = ldlt_div(wik, bc)
-                L[i, k + 1] = simplify ? simplify_ldlt_entry(lik1) : lik1
+                l_ik1 = ldlt_div(wik, bc)
+                L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
             end
         end
         @inbounds for j in (k + 2):n
