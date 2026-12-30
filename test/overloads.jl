@@ -460,7 +460,9 @@ end
     @test isequal(A' * [a, 1], [1.0a, 2.0a + 1.0, 1.0, 3.0a + 0.5])
     @test isequal(sum([X; -X]), 0)
     # the type and sign of a zero result
-    @test Symbolics.value(dot(Float64[], Num[])) === 0.0
+    # an empty `dot` gives `0` or `0.0` depending on the Julia version
+    generic_zero = invoke(dot, Tuple{AbstractArray, AbstractArray}, Float64[], Num[])
+    @test Symbolics.value(dot(Float64[], Num[])) === Symbolics.value(generic_zero)
     @test Symbolics.value(only([0.0;;] * Num[-1])) === 0.0
     @test_throws DimensionMismatch dot(X, X[1:3])
     @test_throws DimensionMismatch ones(2, 3) * X
