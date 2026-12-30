@@ -87,7 +87,8 @@ symmetry or Hermiticity and throw an `ArgumentError` otherwise; `Symmetric` and
 At each step, the algorithm first applies Bunch-Kaufman magnitude pivoting (with threshold
 ``\\alpha = (1 + \\sqrt{17}) / 8``) among numeric-constant pivots, selecting either a stable
 1x1 diagonal pivot or a general Hermitian 2x2 block `[d11 b; conj(b) d22]`. When no stable
-numeric pivot is available, it selects the simplest nonzero symbolic diagonal pivot (by
+numeric pivot is available, it selects a block `[d11 b; conj(b) 0]` with numeric `b`, whose
+determinant does not depend on `d11`, then the simplest nonzero symbolic diagonal pivot (by
 bounded expression term count) or a general Hermitian 2x2 block with nonzero determinant.
 No square roots are introduced. Passing `simplify = true` applies
 `SymbolicUtils.simplify_fractions` to intermediate and resulting entries.
@@ -108,8 +109,8 @@ more accurate than substituting into a symbolic factor near a pivot zero.
   `A[p, p] == L * D * L'`.
 - `block_sizes::Vector{Int}`: Sequence of diagonal block sizes (`1` or `2`).
 - `assumed_nonzero::Vector{T}`: Non-constant symbolic pivot expressions (1x1 pivots,
-  anti-diagonal 2x2 entries, or general 2x2 block determinants) assumed nonzero during
-  factorization, deduplicated with `isequal`.
+  off-diagonal entries of 2x2 blocks with `d22 == 0`, or general 2x2 block determinants)
+  assumed nonzero during factorization, deduplicated with `isequal`.
 
 # Examples
 
@@ -375,7 +376,69 @@ function swap_symmetric_rows_cols!(
     return nothing
 end
 
-function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{SymbolicT, Int}) where {T}
+# Fill the active block of `N` with the standard-numeric entries of `W`, using `NaN` for all
+# other entries. Values are divided by the largest magnitude when it is outside the normal
+# `Float64` range, so that `BigFloat`, `Integer`, and `Rational` pivots keep their ratios.
+function load_numeric_entries!(N::Matrix{ComplexF64}, W::Matrix, k::Int, n::Int)
+    scale = 0.0
+    underflow = false
+    @inbounds for j in k:n, i in k:j
+        v = standard_numeric_value(W[i, j])
+        x = v === nothing ? ComplexF64(NaN) : ComplexF64(v)
+        N[i, j] = x
+        N[j, i] = conj(x)
+        v === nothing && continue
+        scale = max(scale, abs(x))
+        underflow |= iszero(x) && !iszero(v)
+    end
+    (iszero(scale) ? !underflow : floatmin(Float64) <= scale < Inf) && return N
+
+    big_scale = big(0.0)
+    @inbounds for j in k:n, i in k:j
+        v = standard_numeric_value(W[i, j])
+        (v === nothing || !isfinite(v)) && continue
+        big_scale = max(big_scale, abs(Complex{BigFloat}(v)))
+    end
+    iszero(big_scale) && return N
+    @inbounds for j in k:n, i in k:j
+        v = standard_numeric_value(W[i, j])
+        v === nothing && continue
+        x = ComplexF64(Complex{BigFloat}(v) / big_scale)
+        N[i, j] = x
+        N[j, i] = conj(x)
+    end
+    return N
+end
+
+# Largest elimination multiplier of the normalized block `[d1 bn; conj(bn) d2]` over the
+# numeric couplings in `N`, or `Inf` when it exceeds the Bunch-Kaufman bound.
+function ldlt_2x2_multiplier(
+        N::Matrix{ComplexF64}, i::Int, j::Int, k::Int, n::Int, s::Float64,
+        d1::Float64, bn::ComplexF64, d2::Float64, adet_n::Float64, tiny::Bool
+    )
+    max_mult = 0.0
+    @inbounds for m in k:n
+        (m == i || m == j) && continue
+        w1 = N[m, i] / s
+        w2 = N[m, j] / s
+        if isnan(w1) || isnan(w2)
+            tiny && return Inf
+            isnan(w1) && (w1 = 0.0im)
+            isnan(w2) && (w2 = 0.0im)
+        end
+        m1 = abs(w1 * d2 - w2 * conj(bn)) / adet_n
+        m2 = abs(w2 * d1 - w1 * bn) / adet_n
+        max_mult = max(max_mult, m1, m2)
+        max_mult > BUNCH_KAUFMAN_2X2_MULT_MAX && return Inf
+    end
+    return max_mult
+end
+
+function ldlt_select_pivot(
+        W::Matrix{T}, N::Matrix{ComplexF64}, k::Int, n::Int, cache::Base.IdDict{SymbolicT, Int}
+    ) where {T}
+    load_numeric_entries!(N, W, k, n)
+
     # 1. Stable standard-numeric 1x1 pivot (Bunch-Kaufman threshold against numeric
     #    off-diagonals; reject tiny inexact floats when coupled to non-standard entries).
     best_num_r = 0
@@ -383,40 +446,33 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
     fallback_num1_r = 0
     fallback_num1_mag = -1.0
     @inbounds for r in k:n
-        v = W[r, r]
-        _iszero(v) && continue
-        dv = standard_numeric_value(v)
-        dv === nothing && continue
-        ad = Float64(abs(dv))
+        ad = abs(N[r, r])
+        (isnan(ad) || iszero(ad)) && continue
         if ad > fallback_num1_mag
             fallback_num1_mag = ad
             fallback_num1_r = r
         end
+        ad > best_num_mag || continue
         max_num_off = 0.0
         has_nonnum_off = false
         for j in k:n
             j == r && continue
-            wjr = W[j, r]
-            _iszero(wjr) && continue
-            ov = standard_numeric_value(wjr)
-            if ov === nothing
+            ao = abs(N[j, r])
+            if isnan(ao)
                 has_nonnum_off = true
             else
-                ao = Float64(abs(ov))
-                ao > max_num_off && (max_num_off = ao)
+                max_num_off = max(max_num_off, ao)
             end
         end
-        if ad >= BUNCH_KAUFMAN_ALPHA * max_num_off && !(has_nonnum_off && is_inexact_tiny_float(dv))
-            if ad > best_num_mag
-                best_num_mag = ad
-                best_num_r = r
-            end
-        end
+        ad >= BUNCH_KAUFMAN_ALPHA * max_num_off || continue
+        has_nonnum_off && is_inexact_tiny_float(standard_numeric_value(W[r, r])) && continue
+        best_num_mag = ad
+        best_num_r = r
     end
     best_num_r != 0 && return (1, best_num_r, 0)
 
-    # 2. Stable standard-numeric 2x2 Bunch-Kaufman block: screen normalized determinant
-    #    and elimination multipliers against all active numeric row couplings.
+    # 2. Stable standard-numeric 2x2 Bunch-Kaufman block: screen the strongest coupling of
+    #    each row by normalized determinant and elimination multipliers.
     best_n2_i = 0
     best_n2_j = 0
     best_n2_mult = Inf
@@ -425,28 +481,31 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
     fallback_n2_j = 0
     fallback_n2_adet = -1.0
     fallback_n2_mag = -1.0
-    @inbounds for j in (k + 1):n, i in k:(j - 1)
-        bij_expr = W[i, j]
-        _iszero(bij_expr) && continue
-        bv = standard_numeric_value(bij_expr)
-        bv === nothing && continue
-        di = standard_numeric_value(W[i, i])
-        dj = standard_numeric_value(W[j, j])
-        (di === nothing || dj === nothing) && continue
-        s_i = Float64(abs(real(di)))
-        s_b = Float64(abs(bv))
-        s_j = Float64(abs(real(dj)))
-        s = max(s_i, s_b, s_j)
-        (s == 0.0 || !isfinite(s)) && continue
-        d1 = Float64(real(di)) / s
-        d2 = Float64(real(dj)) / s
-        bn = ComplexF64(bv) / s
+    @inbounds for r in k:n
+        isnan(N[r, r]) && continue
+        c = 0
+        s_b = 0.0
+        for m in k:n
+            (m == r || isnan(N[m, m])) && continue
+            ab = abs(N[m, r])
+            if ab > s_b
+                s_b = ab
+                c = m
+            end
+        end
+        c == 0 && continue
+        i, j = minmax(r, c)
+        s = max(abs(N[i, i]), s_b, abs(N[j, j]))
+        isfinite(s) || continue
+        d1 = real(N[i, i]) / s
+        d2 = real(N[j, j]) / s
+        bn = N[i, j] / s
         adet_n = abs(d1 * d2 - abs2(bn))
         if adet_n == 0.0
-            if is_inexact_float(di) || is_inexact_float(bv) || is_inexact_float(dj)
+            if any(is_inexact_float ∘ standard_numeric_value, (W[i, i], W[i, j], W[j, j]))
                 continue
             end
-            _iszero(ldlt_2x2_det(W[i, i], bij_expr, W[j, j])) && continue
+            _iszero(ldlt_2x2_det(W[i, i], W[i, j], W[j, j])) && continue
         end
         if adet_n > fallback_n2_adet || (adet_n == fallback_n2_adet && s_b > fallback_n2_mag)
             fallback_n2_adet = adet_n
@@ -455,40 +514,11 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
             fallback_n2_j = j
         end
         adet_n < BUNCH_KAUFMAN_2X2_DET_MIN && continue
-        bnc = conj(bn)
-        max_mult = 0.0
-        has_nonnum_off = false
-        stable = true
-        for m in k:n
-            (m == i || m == j) && continue
-            wmi = W[m, i]
-            wmj = W[m, j]
-            wmi_z = _iszero(wmi)
-            wmj_z = _iszero(wmj)
-            (wmi_z && wmj_z) && continue
-            wmi_v = wmi_z ? 0.0 : standard_numeric_value(wmi)
-            wmj_v = wmj_z ? 0.0 : standard_numeric_value(wmj)
-            if wmi_v === nothing || wmj_v === nothing
-                has_nonnum_off = true
-                if is_inexact_tiny_float(bv)
-                    stable = false
-                    break
-                end
-            end
-            w1 = wmi_v === nothing ? 0.0 + 0.0im : ComplexF64(wmi_v) / s
-            w2 = wmj_v === nothing ? 0.0 + 0.0im : ComplexF64(wmj_v) / s
-            m1 = abs(w1 * d2 - w2 * bnc) / adet_n
-            m2 = abs(w2 * d1 - w1 * bn) / adet_n
-            mm = max(m1, m2)
-            if mm > BUNCH_KAUFMAN_2X2_MULT_MAX
-                stable = false
-                break
-            end
-            mm > max_mult && (max_mult = mm)
-        end
-        stable || continue
-        if max_mult < best_n2_mult || (max_mult == best_n2_mult && s_b > best_n2_mag)
-            best_n2_mult = max_mult
+        tiny = is_inexact_tiny_float(standard_numeric_value(W[i, j]))
+        mult = ldlt_2x2_multiplier(N, i, j, k, n, s, d1, bn, d2, adet_n, tiny)
+        isfinite(mult) || continue
+        if mult < best_n2_mult || (mult == best_n2_mult && s_b > best_n2_mag)
+            best_n2_mult = mult
             best_n2_mag = s_b
             best_n2_i = i
             best_n2_j = j
@@ -496,12 +526,44 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
     end
     best_n2_i != 0 && return (2, best_n2_i, best_n2_j)
 
-    # 3. Simplest nonzero symbolic or non-standard-numeric (e.g. Dual) 1x1 diagonal pivot.
+    # 3. Mixed 2x2 block `[d11 b; conj(b) 0]` with symbolic `d11` and numeric `b`. Its
+    #    determinant is a nonzero constant, so no assumption on `d11` is needed.
+    best_mix_i = 0
+    best_mix_j = 0
+    best_mix_mag = 0.0
+    @inbounds for j in k:n
+        _iszero(W[j, j]) || continue
+        i = 0
+        s_b = 0.0
+        max_off = 0.0
+        for m in k:n
+            ab = abs(N[m, j])
+            isnan(ab) && continue
+            max_off = max(max_off, ab)
+            if isnan(N[m, m]) && ab > s_b
+                s_b = ab
+                i = m
+            end
+        end
+        (i == 0 || s_b <= best_mix_mag || !isfinite(s_b)) && continue
+        for m in k:n
+            ab = abs(N[m, i])
+            isnan(ab) || (max_off = max(max_off, ab))
+        end
+        max_off > BUNCH_KAUFMAN_2X2_MULT_MAX * s_b && continue
+        is_inexact_tiny_float(standard_numeric_value(W[i, j])) && continue
+        best_mix_mag = s_b
+        best_mix_i = i
+        best_mix_j = j
+    end
+    best_mix_i != 0 && return (2, best_mix_i, best_mix_j)
+
+    # 4. Simplest nonzero symbolic or non-standard-numeric (e.g. Dual) 1x1 diagonal pivot.
     best_sym_r = 0
     best_sym_score = typemax(Int)
     @inbounds for r in k:n
         v = W[r, r]
-        (_iszero(v) || standard_numeric_value(v) !== nothing) && continue
+        (isnan(N[r, r]) && !_iszero(v)) || continue
         sc = ldlt_pivot_score(v, cache)
         if best_sym_r == 0 || sc < best_sym_score
             best_sym_score = sc
@@ -510,7 +572,7 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
     end
     best_sym_r != 0 && return (1, best_sym_r, 0)
 
-    # 4. Simplest nonzero symbolic/mixed or non-standard-numeric 2x2 Hermitian pivot block.
+    # 5. Simplest nonzero symbolic/mixed or non-standard-numeric 2x2 Hermitian pivot block.
     #    Skip all-standard-numeric blocks already rejected as unstable in stage 2.
     best_i = 0
     best_j = 0
@@ -521,11 +583,7 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
         _iszero(v) && continue
         d11 = W[i, i]
         d22 = W[j, j]
-        if standard_numeric_value(v) !== nothing &&
-                standard_numeric_value(d11) !== nothing &&
-                standard_numeric_value(d22) !== nothing
-            continue
-        end
+        (isnan(N[i, j]) || isnan(N[i, i]) || isnan(N[j, j])) || continue
         diag_zero = _iszero(d11) && _iszero(d22)
         if !diag_zero
             _iszero(ldlt_2x2_det(d11, v, d22)) && continue
@@ -540,7 +598,7 @@ function ldlt_select_pivot(W::Matrix{T}, k::Int, n::Int, cache::Base.IdDict{Symb
     end
     best_i != 0 && return (2, best_i, best_j)
 
-    # 5. Last resort: best remaining rejected standard-numeric pivot if nothing else is nonzero.
+    # 6. Last resort: best remaining rejected standard-numeric pivot if nothing else is nonzero.
     if fallback_n2_i != 0 && fallback_n2_adet >= BUNCH_KAUFMAN_2X2_DET_MIN
         return (2, fallback_n2_i, fallback_n2_j)
     end
@@ -570,9 +628,10 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
         end
     end
     nterms_cache = Base.IdDict{SymbolicT, Int}()
+    N = Matrix{ComplexF64}(undef, n, n)
     k = 1
     while k <= n
-        bs, piv1, piv2 = ldlt_select_pivot(W, k, n, nterms_cache)
+        bs, piv1, piv2 = ldlt_select_pivot(W, N, k, n, nterms_cache)
         if bs == 0
             for _ in k:n
                 push!(block_sizes, 1)
@@ -606,7 +665,8 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
         end
 
         swap_symmetric_rows_cols!(W, L, p, k, piv1, k - 1)
-        swap_symmetric_rows_cols!(W, L, p, k + 1, piv2, k - 1)
+        # The first swap moved row `k` to `piv1`.
+        swap_symmetric_rows_cols!(W, L, p, k + 1, piv2 == k ? piv1 : piv2, k - 1)
         d11 = W[k, k]
         b = W[k, k + 1]
         bc = conj(b)
@@ -615,7 +675,7 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
         @inbounds D[k, k + 1] = b
         @inbounds D[k + 1, k] = bc
         @inbounds D[k + 1, k + 1] = d22
-        if _iszero(d11) && _iszero(d22)
+        if _iszero(d22)
             record_assumed_nonzero!(assumed, b)
             @inbounds for i in (k + 2):n
                 wik1 = W[i, k + 1]
@@ -623,6 +683,9 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
                 if !_iszero(wik1)
                     l_ik = ldlt_div(wik1, b)
                     L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
+                    if !_iszero(d11)
+                        wik = wik - L[i, k] * d11
+                    end
                 end
                 if !_iszero(wik)
                     l_ik1 = ldlt_div(wik, bc)
@@ -748,9 +811,12 @@ function ldlt_solve_permuted!(F::SymbolicLDLT{T}, y::AbstractVector{T_out}) wher
             bc_val = F.D[k + 1, k]
             d22 = F.D[k + 1, k + 1]
             z1, z2 = y[k], y[k + 1]
-            if _iszero(d11) && _iszero(d22)
+            if _iszero(d22)
                 (_iszero(b_val) || _iszero(bc_val)) && throw(SingularException(k))
                 y[k] = _iszero(z2) ? z0 : ldlt_div(z2, bc_val)
+                if !(_iszero(d11) || _iszero(y[k]))
+                    z1 = z1 - d11 * y[k]
+                end
                 y[k + 1] = _iszero(z1) ? z0 : ldlt_div(z1, b_val)
             else
                 scaled = scaled_float_2x2_block(d11, b_val, d22)

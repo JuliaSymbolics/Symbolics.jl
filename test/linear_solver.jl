@@ -413,6 +413,15 @@ end
         X3_num = eval_num_matrix(X3, subs3)
         @test A3_num * X3_num ≈ B3_num
 
+        # Solves leave the factor and right-hand sides unchanged
+        rhs3_saved, B3_saved = copy(rhs3), copy(B3)
+        L3_saved, D3_saved, p3_saved = copy(F3.L), copy(F3.D), copy(F3.p)
+        F3 \ rhs3
+        F3 \ B3
+        @test all(isequal.(rhs3, rhs3_saved)) && all(isequal.(B3, B3_saved))
+        @test all(isequal.(F3.L, L3_saved)) && all(isequal.(F3.D, D3_saved)) && F3.p == p3_saved
+        @test all(isequal.(F3 \ B3[:, 2], ldlt(A3) \ B3[:, 2]))
+
         V2 = @view A3[1:2, 1:2]
         Fv = @inferred ldlt(V2)
         @test Fv.block_sizes == [2]
@@ -745,6 +754,46 @@ end
             @test norm(Float64.(A_s3) * Float64.(x_s3) - Float64.(b_s3)) / norm(Float64.(b_s3)) < 1.0e-5
             @test x_s3 ≈ x_s3_ref rtol = 1.0f-5
         end
+
+        # Exact and BigFloat pivots outside the Float64 exponent range keep their ratios
+        for s in (big"1e-400", big"1", big"1e400"), d11 in (0, big"1e-30")
+            A_big = s .* BigFloat[d11 1; 1 0]
+            b_big = A_big * BigFloat[1, 2]
+            F_big = @inferred ldlt(Num.(A_big))
+            @test F_big.block_sizes == [2]
+            @test BigFloat.(Symbolics.value.(F_big.L * F_big.D * F_big.L')) ≈ A_big[F_big.p, F_big.p]
+            @test BigFloat.(Symbolics.value.(F_big \ Num.(b_big))) ≈ A_big \ b_big
+        end
+        A_int = big(10)^400 .* BigInt[0 1; 1 0]
+        @test isequal(ldlt(Num.(A_int)) \ Num.(A_int * [1, 2]), Num[1, 2])
+
+        # A numeric coupling to a zero diagonal gives a constant determinant for any `z_mix`
+        A_const = Num[0 1.0 4.0; 1.0 0 4.0; 4.0 4.0 z_mix]
+        F_const = @inferred ldlt(A_const)
+        @test F_const.block_sizes == [2, 1]
+        x_const = F_const \ Num[1, 2, 3]
+        for z_val in (0.0, 1.0e-16, 1.0)
+            M_const = [0 1.0 4.0; 1.0 0 4.0; 4.0 4.0 z_val]
+            x_val = Float64[
+                Float64(unwrap_const(unwrap(substitute(xi, Dict(z_mix => z_val); fold = Val(true))))) for
+                    xi in x_const
+            ]
+            @test x_val ≈ M_const \ [1.0, 2.0, 3.0]
+        end
+
+        # Pivot search stays quadratic per step on dense blocks with a zero diagonal
+        function dense_block_system(m)
+            B = ones(m, m) + I
+            return [zeros(m, m) B; B zeros(m, m)]
+        end
+        A_dense = dense_block_system(16)
+        x_dense = Float64.(1:32)
+        F_dense = ldlt(Num.(A_dense))
+        @test Float64.(Symbolics.value.(F_dense \ Num.(A_dense * x_dense))) ≈ x_dense
+        ldlt_allocated(A) = @allocated ldlt(A)
+        A_dense64 = Num.(dense_block_system(32))
+        ldlt_allocated(A_dense64)
+        @test ldlt_allocated(A_dense64) < 30_000_000
     end
 
     @testset "ForwardDiff Dual entries preserve generic pivoting and derivatives" begin
