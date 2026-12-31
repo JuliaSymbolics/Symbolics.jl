@@ -190,6 +190,32 @@ if GROUP == "All" || GROUP == "Core"
     end
 end
 
+if GROUP == "Compat"
+    @testset begin
+        @safetestset "Macro Test" begin
+            include("macro.jl")
+        end
+        @safetestset "Arrays" begin
+            include("arrays.jl")
+        end
+        @safetestset "Differentiation Test" begin
+            include("diff.jl")
+        end
+        @safetestset "Utils Test" begin
+            include("utils.jl")
+        end
+        @safetestset "Linear Solver Test" begin
+            include("linear_solver.jl")
+        end
+        @safetestset "Dispatch Smoke Test" begin
+            include("dispatch_smoke.jl")
+        end
+        @safetestset "Build Function Test" begin
+            include("build_function.jl")
+        end
+    end
+end
+
 if GROUP == "All" || GROUP == "GroebnerExt"
     @safetestset "Groebner extension Test" begin
         include("extensions/groebner.jl")
