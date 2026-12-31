@@ -171,3 +171,11 @@ end
 @register_derivative ==(x, y) I COMMON_ZERO
 @register_derivative !=(x, y) I COMMON_ZERO
 @register_derivative expinti(x) 1 exp(x) / x
+
+# SpecialFunctions evaluates these through concrete complex arithmetic, so keep them symbolic.
+for f in (
+        :airyai, :airyaiprime, :airybi, :airybiprime, :besselj0, :besselj1, :bessely0, :bessely1,
+        :dawson, :digamma, :erf, :erfc, :erfcx, :erfi, :expint, :gamma, :jinc, :loggamma, :trigamma,
+    )
+    @eval SpecialFunctions.$f(z::Complex{Num}) = _cartesian_call(SpecialFunctions.$f, z)
+end

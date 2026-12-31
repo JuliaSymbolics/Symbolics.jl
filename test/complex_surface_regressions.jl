@@ -894,4 +894,14 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test @inferred(ifelse(x > y, x, 1im)) isa CNum
         @test @inferred(exp([z w; w z])) isa Symbolics.Arr{CNum, 2}
     end
+
+    @testset "special functions of Complex{Num}" begin
+        @variables a::Real b::Real
+        SF = Symbolics.SpecialFunctions
+        for f in (SF.gamma, SF.loggamma, SF.digamma, SF.erf, SF.erfc, SF.besselj0, SF.airyai)
+            res = f(Complex(a, b))
+            @test res isa Complex{Num}
+            @test build_function(res, a, b; expression = Val(false))(0.5, 0.3) ≈ f(0.5 + 0.3im)
+        end
+    end
 end
