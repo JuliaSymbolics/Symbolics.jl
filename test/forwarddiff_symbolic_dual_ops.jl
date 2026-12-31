@@ -34,7 +34,13 @@ for f in SymbolicUtils.monadic
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
-    @test isequal(SymbolicUtils.evaluate(fd), SymbolicUtils.evaluate(sym))
+    if f in (cis, cispi)
+        at_point = Dict(x => 0.125)
+        @test Symbolics.value(substitute(fd, at_point; fold = Val(true))) ≈
+            Symbolics.value(substitute(sym, at_point; fold = Val(true)))
+    else
+        @test isequal(SymbolicUtils.evaluate(fd), SymbolicUtils.evaluate(sym))
+    end
 end
 
 # These are evaluated numerically. For some reason isequal evaluates to false for the symbolic expressions.
@@ -197,4 +203,62 @@ end
     @variables y
     @test iszero(ForwardDiff.derivative(floor, y))
     @test iszero(ForwardDiff.derivative(ceil, y))
+end
+
+@testset "Phase derivatives" begin
+    @variables x y
+    @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
+
+    xu = Symbolics.unwrap(x)
+    cis_rule = @derivative_rule cis(xu) 1
+    cispi_rule = @derivative_rule cispi(xu) 1
+    @test isequal((@derivative_rule cis(x) 1), cis_rule)
+    @test isequal((@derivative_rule cispi(x) 1), cispi_rule)
+
+    for (f, rule, scale) in ((cis, cis_rule, 1), (cispi, cispi_rule, π))
+        phase = term(f, xu; type = Complex{Real}, shape = shape(xu))
+        slope = expand_derivatives(Differential(xu)(phase))
+        wrapped_phase = f(x)
+        wrapped_slope = expand_derivatives(Differential(x)(wrapped_phase))
+        uses_phase_rule = operation(unwrap(wrapped_phase)) === f
+        @test isequal(slope, rule)
+        for point in (0.0f0, -0.375, 0.125, BigFloat(0), BigFloat(1) / 8)
+            expected = im * oftype(point, scale) * f(point)
+            evaluated = Symbolics.value(substitute(slope, Dict(xu => point); fold = Val(true)))
+            @test evaluated isa Complex{typeof(point)}
+            @test evaluated ≈ expected
+            # Older versions differentiate trigonometric components for wrapped phases.
+            if uses_phase_rule || point isa Float64
+                @test Symbolics.value(substitute(wrapped_slope, Dict(x => point); fold = Val(true))) ≈ expected
+            end
+        end
+    end
+
+    if pkgversion(Symbolics.SymbolicUtils) >= v"4.59"
+        z_sym = SymbolicUtils.Sym{Symbolics.VartypeT}(:z_angle; type = Complex{Real})
+        d_angle = Differential(z_sym)(angle(z_sym))
+        @test isequal(expand_derivatives(d_angle), d_angle)
+
+        @test isequal(expand_derivatives(Differential(xu)(cis(xu))), cis_rule)
+        @test isequal(expand_derivatives(Differential(xu)(cispi(xu))), cispi_rule)
+
+        for f in (cis, cispi)
+            phase = f(x)
+            staged = substitute(phase, Dict(x => x + im * y))
+            for point in (0.125 + 0.25im, 0.125 + 50im)
+                @test Symbolics.value(substitute(phase, Dict(x => point); fold = Val(true))) ≈ f(point)
+                values = Dict(x => real(point), y => imag(point))
+                @test Symbolics.value(substitute(staged, values; fold = Val(true))) ≈ f(point)
+            end
+        end
+    end
+end
+
+@testset "Unary hypot on symbolic reals" begin
+    @variables x
+    slope = expand_derivatives(Differential(x)(hypot(x)))
+    @test isequal(ForwardDiff.derivative(hypot, x), slope)
+    for (point, expected) in ((-3.0, -1), (3.0, 1))
+        @test isequal(Symbolics.value(substitute(slope, Dict(x => point); fold = Val(true))), expected)
+    end
 end

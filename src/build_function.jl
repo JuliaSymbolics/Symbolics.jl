@@ -172,6 +172,40 @@ function SymbolicUtils.Code.cse_inside_expr(sym, ::typeof(getindex))
     return !hasmetadata(x, VariableSource) || SymbolicUtils.is_called_function_symbolic(x)
 end
 
+_populate_cse_ir!(ir, x) = nothing
+_populate_cse_ir!(ir, x::SymbolicT) = SU.populate_ir!(ir, x)
+_populate_cse_ir!(ir, x::Union{SparseMatrixCSC, SparseVector}) = _populate_cse_ir!(ir, SparseArrays.nonzeros(x))
+function _populate_cse_ir!(ir, x::Union{AbstractArray, Tuple, NamedTuple})
+    for item in x
+        _populate_cse_ir!(ir, item)
+    end
+    return nothing
+end
+
+function _fast_cse_ir(op, conv, states)
+    conv === toexpr || return nothing
+    ir = IRStructure{VartypeT}()
+    for (key, value) in states.rewrites
+        key === :nanmath && continue
+        key isa SymbolicT && value isa SymbolicT && !haskey(states.rewrites, value) || return nothing
+        SU.populate_ir!(ir, value)
+    end
+    _populate_cse_ir!(ir, op)
+
+    # Legacy codegen extensions may only implement `function_to_expr`.
+    checked = Set{Type}()
+    for i in 1:length(ir)
+        expr = ir[i]
+        iscall(expr) || continue
+        f = operation(expr)
+        signature = Tuple{f isa Type ? Type{f} : typeof(f), SymbolicT, typeof(states)}
+        signature in checked && continue
+        push!(checked, signature)
+        parentmodule(which(Code.function_to_expr, signature)) === Code || return nothing
+    end
+    return ir
+end
+
 function _build_function(
         target::JuliaTarget, op, args...;
         conv = toexpr,
@@ -186,7 +220,6 @@ function _build_function(
         kwargs...
     )
     op = _recursive_unwrap(op)
-    op isa Union{Tuple, NamedTuple} && (op = _tuple_codegen(op))
     if symtype(op) <: AbstractArray
         if wrap_code === nothing
             wrap_code = (identity, identity)
@@ -195,14 +228,23 @@ function _build_function(
     end
     states.rewrites[:nanmath] = nanmath
     dargs = map((x) -> destructure_arg(x[2], !checkbounds, default_arg_name(x[1])), enumerate(collect(args)))
-    fun = Func(dargs, [], op)
+    body = op isa Union{Tuple, NamedTuple} ? _tuple_codegen(op) : op
+    fun = Func(dargs, [], body)
     if wrap_code !== nothing
         fun = wrap_code(fun)
     end
     if cse
-        fun = Code.cse(fun)
+        use_default_wrapper = wrap_code === nothing || wrap_code === identity
+        ir = use_default_wrapper ? _fast_cse_ir(op, conv, states) : nothing
+        if ir !== nothing
+            expr = Code.fast_toexpr(fun, ir, copy(states.rewrites))
+        else
+            fun = Code.cse(fun)
+            expr = conv(fun, states)
+        end
+    else
+        expr = conv(fun, states)
     end
-    expr = conv(fun, states)
     if !checkbounds
         @assert Meta.isexpr(expr, :function)
         expr.args[2] = :(
@@ -247,23 +289,33 @@ function _build_function(
         oop_expr = get_unimplemented_expr(dargs)
     end
 
-    outsym = DEFAULT_OUTSYM
+    ir = cse && wrap_code === (identity, identity) ? _fast_cse_ir(op, conv, states) : nothing
+    use_fast_cse = ir !== nothing
+    outsym = use_fast_cse ? IIP_OUTSYM : DEFAULT_OUTSYM
     if iip_config[2]
         body = inplace_expr(op, outsym)
+        if use_fast_cse && body === op && Code.supports_with_allocator(op)
+            body = Code.with_allocator(IIP_ALLOCATOR, SConst(op))
+        end
         iip_expr = wrap_code[2](Func(vcat(outsym, dargs), [], body))
     else
         iip_expr = get_unimplemented_expr([outsym; dargs])
     end
 
-    if cse
-        oop_expr = Code.cse(oop_expr)
-        iip_expr = Code.cse(iip_expr)
+    if use_fast_cse
+        oop_expr = Code.fast_toexpr(oop_expr, ir, copy(states.rewrites))
+        iip_expr = Code.fast_toexpr(iip_expr, ir, copy(states.rewrites))
+    else
+        if cse
+            oop_expr = Code.cse(oop_expr)
+            iip_expr = Code.cse(iip_expr)
+        end
+        oop_expr = conv(oop_expr, states)
+        if SymbolicUtils.isarrayop(op) && !haskey(states.rewrites, :arrayop_output)
+            states.rewrites[:arrayop_output] = outsym
+        end
+        iip_expr = conv(iip_expr, states)
     end
-    oop_expr = conv(oop_expr, states)
-    if SymbolicUtils.isarrayop(op) && !haskey(states.rewrites, :arrayop_output)
-        states.rewrites[:arrayop_output] = outsym
-    end
-    iip_expr = conv(iip_expr, states)
 
     if !checkbounds
         @assert Meta.isexpr(oop_expr, :function)
@@ -399,7 +451,7 @@ function _build_function(
         expression = Val{true},
         expression_module = @__MODULE__(),
         checkbounds = false,
-        postprocess_fbody = ex -> ex,
+        postprocess_fbody = identity,
         linenumbers = false,
         outputidxs = nothing,
         skipzeros = false,
@@ -464,7 +516,12 @@ function _build_function(
         iip_expr = get_unimplemented_expr([DEFAULT_OUTSYM; dargs])
     end
 
-    if cse
+    # Callbacks can refer to argument names, and non-serial forms can emit `SpawnFetch`.
+    use_default_codegen = postprocess_fbody === identity && wrap_code === (nothing, nothing) &&
+        isnothing(optimize) && (parallel === nothing || parallel isa SerialForm)
+    ir = cse && use_default_codegen ? _fast_cse_ir(rhss, conv, states) : nothing
+    use_fast_cse = ir !== nothing
+    if cse && !use_fast_cse
         oop_expr = Code.cse(oop_expr)
         iip_expr = Code.cse(iip_expr)
     end
@@ -474,8 +531,13 @@ function _build_function(
         oop_expr = apply_optimization_rules(oop_expr, states, optimize)
     end
 
-    oop_expr = conv(oop_expr, states)
-    iip_expr = conv(iip_expr, states)
+    if use_fast_cse
+        oop_expr = Code.fast_toexpr(oop_expr, ir, copy(states.rewrites))
+        iip_expr = Code.fast_toexpr(iip_expr, ir, copy(states.rewrites))
+    else
+        oop_expr = conv(oop_expr, states)
+        iip_expr = conv(iip_expr, states)
+    end
 
     if !checkbounds
         @assert Meta.isexpr(oop_expr, :function)
