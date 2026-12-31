@@ -7,9 +7,9 @@ for (T1, T2) in Iterators.product([Number, BasicSymbolic{VartypeT}, Num], [Integ
     end
 end
 
-@register_derivative sign(x) 1 COMMON_ZERO
+@register_derivative sign(x) 1 (symtype(x) <: Real ? COMMON_ZERO : nothing)
 @register_derivative signbit(x) 1 COMMON_ZERO
-@register_derivative abs(x) 1 ifelse(signbit(x), -one(x), one(x))
+@register_derivative abs(x) 1 (symtype(x) <: Real ? ifelse(signbit(x), -one(x), one(x)) : nothing)
 @register_derivative min(x, y) 1 ifelse(x < y, one(x), zero(x))
 @register_derivative min(x, y) 2 ifelse(x < y, zero(y), one(y))
 @register_derivative max(x, y) 1 ifelse(x > y, one(x), zero(x))
@@ -79,6 +79,19 @@ function Base.in(x::Num, y::AbstractRange{T}) where {T >: Num}
     return SymbolicUtils.term(in, unwrap(x), y)
 end
 Base.in(x::Num, y::_StaticArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::Arr) = in(unwrap(x), unwrap(y))
+Base.in(x::CNum, y::BasicSymbolic{VartypeT}) = in(unwrap(x), y)
+Base.in(x::CNum, y::AbstractArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::Array) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::Base.ReshapedArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::SparseArrays.AbstractSparseArray) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::AbstractRange{CNum}) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::AbstractRange{<:Real}) = SymbolicUtils.term(in, unwrap(x), y)
+Base.in(x::CNum, y::AbstractRange{<:Integer}) = SymbolicUtils.term(in, unwrap(x), y)
+function Base.in(x::CNum, y::AbstractRange{T}) where {T >: CNum}
+    return SymbolicUtils.term(in, unwrap(x), y)
+end
+Base.in(x::CNum, y::_StaticArray) = SymbolicUtils.term(in, unwrap(x), y)
 for (T1, T2) in Iterators.product(Iterators.repeated([AbstractArray, Arr, BasicSymbolic{VartypeT}], 2)...)
     if T1 != Arr && T2 != Arr
         continue
@@ -102,9 +115,29 @@ for f in (
         SpecialFunctions.besseli, SpecialFunctions.besselj,
         SpecialFunctions.besselk, SpecialFunctions.bessely,
     )
+    @eval (f::$(typeof(f)))(a::Num, b::AbstractFloat) = invoke(f, Tuple{Num, Real}, a, b)
+end
+# Complex-capable diadic SpecialFunctions widen `(Num, Complex)` / `(Complex, Num)` to `CNum`
+# instead of falling into `Num`'s `(Num, Number)` `@number_methods` wrapper.
+for f in (
+        SpecialFunctions.besseli, SpecialFunctions.besselj,
+        SpecialFunctions.besselk, SpecialFunctions.bessely,
+        SpecialFunctions.hankelh1, SpecialFunctions.hankelh2,
+        SpecialFunctions.polygamma, SpecialFunctions.beta,
+        SpecialFunctions.logbeta, SpecialFunctions.expint,
+    )
     @eval begin
-        (f::$(typeof(f)))(a::Num, b::AbstractFloat) = invoke(f, Tuple{Num, Real}, a, b)
-        (f::$(typeof(f)))(a::Num, b::Complex) = invoke(f, Tuple{Num, Number}, a, b)
+        (f::$(typeof(f)))(a::Num, b::Complex) = CNum(f(unwrap(a), unwrap(b)), Val(false))
+        (f::$(typeof(f)))(a::Complex, b::Num) = CNum(f(unwrap(a), unwrap(b)), Val(false))
+    end
+end
+# Real-only diadic ops must not silently accept `CNum` or `Complex` via `Num`'s `(Num, Number)` fallback.
+for f in (max, min, atan, mod, rem, copysign, NaNMath.pow, NaNMath.atanh)
+    for T in (CNum, Complex)
+        @eval begin
+            (::$(typeof(f)))(a::Num, b::$T) = throw(MethodError($f, (a, b)))
+            (::$(typeof(f)))(a::$T, b::Num) = throw(MethodError($f, (a, b)))
+        end
     end
 end
 for T in (Signed, Rational, Float32, Float64)
@@ -138,3 +171,11 @@ end
 @register_derivative ==(x, y) I COMMON_ZERO
 @register_derivative !=(x, y) I COMMON_ZERO
 @register_derivative expinti(x) 1 exp(x) / x
+
+# SpecialFunctions evaluates these through concrete complex arithmetic, so keep them symbolic.
+for f in (
+        :airyai, :airyaiprime, :airybi, :airybiprime, :besselj0, :besselj1, :bessely0, :bessely1,
+        :dawson, :digamma, :erf, :erfc, :erfcx, :erfi, :expint, :gamma, :jinc, :loggamma, :trigamma,
+    )
+    @eval SpecialFunctions.$f(z::Complex{Num}) = _cartesian_call(SpecialFunctions.$f, z)
+end

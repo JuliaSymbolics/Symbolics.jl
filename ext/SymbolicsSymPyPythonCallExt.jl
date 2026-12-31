@@ -61,7 +61,7 @@ function Symbolics.sympy_pythoncall_to_symbolics(sympy_expr, vars)
         return -Inf
     end
 
-    dict = Dict{Symbol, Any}()
+    dict = Dict{Symbol, Any}(:I => im, :conjugate => conj, :re => real, :im => imag)
     for v in vars
         dict[Symbol(v)] = v
     end

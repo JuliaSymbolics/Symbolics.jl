@@ -23,4 +23,20 @@ import Symbolics: partial_frac_decomposition
 # check valid expressions
 @test partial_frac_decomposition(sin(x), x) === nothing
 @test partial_frac_decomposition(x^2 / (x - 1), x) === nothing
-@test partial_frac_decomposition(1 / (x^2 + 2), x, warns = false) === nothing # irrational roots, should eventually be fixed
+@test isequal(partial_frac_decomposition(1 / (x^2 + 2), x, warns = false), 1 / (x^2 + 2))
+
+@testset "linear factors over the complex numbers" begin
+    @variables z::Complex
+    evaluate(expr, var, val) = ComplexF64(eval(Symbolics.toexpr(substitute(expr, Dict(var => val)))))
+    for expr in (
+            (z + 2) / (z^2 + 1), 1 / (z^2 + 1)^2, 1 / (z * (z - im)), 1 / (z^2 + 2),
+            1 / ((z^2 + 1) * (z - 2im)^2),
+        )
+        res = partial_frac_decomposition(expr, z)
+        @test !isequal(res, expr)
+        @test evaluate(res, z, 0.37 + 0.61im) ≈ evaluate(expr, z, 0.37 + 0.61im)
+    end
+    @test isequal(partial_frac_decomposition(1 / (z^2 + 1), z), (-im // 2) / (z - im) + (im // 2) / (z + im))
+    # A complex pole of a real variable has no conjugate partner.
+    @test isequal(partial_frac_decomposition(1 / ((x - im) * (x + 2)), x), (2 // 5 - im // 5) / (x - im) + (-2 // 5 + im // 5) / (x + 2))
+end

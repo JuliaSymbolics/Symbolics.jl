@@ -38,9 +38,9 @@ struct Differential <: Operator
             _ => new(x, order)
         end
     end
-    Differential(x::Union{Num, Arr}, order = 1) = Differential(unwrap(x), order)
+    Differential(x::Union{Num, CNum, Arr}, order = 1) = Differential(unwrap(x), order)
     Differential(::CallAndWrap, order = 1) = throw(ArgumentError("Cannot take derivative with respect to a symbolic function."))
-    Differential(::Union{AbstractFloat, Integer}) = error("D(::Number) is not a valid derivative. Derivatives must be taken w.r.t. symbolic variables.")
+    Differential(::Number) = error("D(::Number) is not a valid derivative. Derivatives must be taken w.r.t. symbolic variables.")
 end
 function (D::Differential)(x::BasicSymbolic{VartypeT})
     return @match x begin
@@ -51,8 +51,9 @@ function (D::Differential)(x::BasicSymbolic{VartypeT})
     end
 end
 
-(D::Differential)(::Union{AbstractFloat, Integer}) = Num(COMMON_ZERO)
+(D::Differential)(::Number) = Num(COMMON_ZERO)
 (D::Differential)(x::Num) = Num(D(unwrap(x)))
+(D::Differential)(x::CNum) = CNum(D(unwrap(x)))
 (D::Differential)(x::Arr{T, N}) where {T, N} = Arr{T, N}(D(unwrap(x)))
 (D::Differential)(x::Complex{Num}) = Complex{Num}(Num(D(unwrap(real(x)))), Num(D(unwrap(imag(x)))))
 SymbolicUtils.isbinop(f::Differential) = false
@@ -107,6 +108,8 @@ function (Dn::NormalDerivative)(x::BasicSymbolic{VartypeT})
     return BSImpl.Term{VartypeT}(Dn, SArgsT((x,)); type = symtype(x), shape = shape(x))
 end
 (Dn::NormalDerivative)(x::Num) = Num(Dn(unwrap(x)))
+(Dn::NormalDerivative)(x::CNum) = CNum(Dn(unwrap(x)))
+(Dn::NormalDerivative)(x::Complex{Num}) = Complex(Dn(real(x)), Dn(imag(x)))
 (Dn::NormalDerivative)(x::Arr{T, N}) where {T, N} = Arr{T, N}(Dn(unwrap(x)))
 SymbolicUtils.isbinop(::NormalDerivative) = false
 
@@ -599,6 +602,20 @@ function _lower_adjoint_product(arg::SymbolicT)
     end
 end
 
+function _norm_magnitude(ai::SymbolicT)
+    if SymbolicUtils.isconst(ai)
+        return SConst(LinearAlgebra.norm(SymbolicUtils.unwrap_const(ai)))
+    end
+    T = symtype(ai)
+    if T <: AbstractFloat || T <: Complex
+        return abs(ai)
+    elseif T <: Real
+        return hypot(ai, COMMON_ZERO)
+    else
+        return hypot(abs(ai), COMMON_ZERO)
+    end
+end
+
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # simplify the final result once; the recursion below runs with `simplify = false`
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
@@ -620,12 +637,48 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
             )
         end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.norm end => begin
-            add_buffer = SArgsT()
             arr = args[1]
-            for i in SymbolicUtils.stable_eachindex(arr)
-                push!(add_buffer, abs2(arr[i]))
+            idxs = SymbolicUtils.stable_eachindex(arr)
+            isempty(idxs) && return COMMON_ZERO
+            if length(args) == 1 || (SymbolicUtils.isconst(args[2]) && SymbolicUtils.unwrap_const(args[2]) == 2)
+                add_buffer = SArgsT()
+                for i in idxs
+                    ai = arr[i]
+                    push!(
+                        add_buffer,
+                        SymbolicUtils.isconst(ai) ?
+                            SConst(abs2(LinearAlgebra.norm(SymbolicUtils.unwrap_const(ai)))) :
+                            abs2(ai)
+                    )
+                end
+                arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))
+            elseif SymbolicUtils.isconst(args[2]) && SymbolicUtils.unwrap_const(args[2]) == 1
+                add_buffer = SArgsT()
+                for i in idxs
+                    push!(add_buffer, abs(arr[i]))
+                end
+                arg = SymbolicUtils.add_worker(VartypeT, add_buffer)
+            elseif SymbolicUtils.isconst(args[2]) &&
+                    (p_val = SymbolicUtils.unwrap_const(args[2])) isa Real &&
+                    isinf(p_val)
+                red_op = p_val > 0 ? max : min
+                acc = _norm_magnitude(arr[first(idxs)])
+                for i in Iterators.drop(idxs, 1)
+                    acc = red_op(acc, _norm_magnitude(arr[i]))
+                end
+                arg = acc
+            elseif SymbolicUtils.isconst(args[2]) &&
+                    (p_val = SymbolicUtils.unwrap_const(args[2])) isa Real &&
+                    isfinite(p_val) && !iszero(p_val)
+                inv_p = p_val isa Integer ? (1 // p_val) : inv(p_val)
+                add_buffer = SArgsT()
+                for i in idxs
+                    push!(add_buffer, _norm_magnitude(arr[i])^p_val)
+                end
+                arg = SymbolicUtils.add_worker(VartypeT, add_buffer)^inv_p
+            else
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
             end
-            arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))
         end
         BSImpl.ArrayOp(; output_idx) && if isempty(output_idx) end => begin
             # Some sort of `mapreduce`
@@ -734,6 +787,60 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     end
                 end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
+            elseif f === conj || f === real || f === imag
+                if _is_real_symtype(D.x)
+                    inner = executediff(D, args[1]; simplify, throw_no_derivative)
+                    return f(inner)
+                end
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === abs2 && !_is_real_symtype(args[1])
+                if _is_real_symtype(D.x)
+                    p = args[1]
+                    dp = executediff(D, p; simplify, throw_no_derivative)
+                    return 2 * (real(p) * real(dp) + imag(p) * imag(dp))
+                end
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === abs && !_is_real_symtype(args[1])
+                if _is_real_symtype(D.x)
+                    p = args[1]
+                    dp = executediff(D, p; simplify, throw_no_derivative)
+                    return (real(p) * real(dp) + imag(p) * imag(dp)) / abs(p)
+                end
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === angle
+                if _is_real_symtype(D.x)
+                    p = args[1]
+                    _is_real_symtype(p) && return COMMON_ZERO
+                    dp = executediff(D, p; simplify, throw_no_derivative)
+                    return (real(p) * imag(dp) - imag(p) * real(dp)) / abs2(p)
+                end
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
+            elseif f === hypot && any(!_is_real_symtype, args)
+                if _is_real_symtype(D.x)
+                    h = arg
+                    summed_args = SymbolicUtils.ArgsT{VartypeT}()
+                    for p in args
+                        occursin_info(D.x, p) || continue
+                        dp = executediff(D, p; simplify, throw_no_derivative)
+                        _iszero_derivative(dp) && continue
+                        if _is_real_symtype(p)
+                            push!(summed_args, (p / h) * dp)
+                        else
+                            push!(summed_args, (real(p) * real(dp) + imag(p) * imag(dp)) / h)
+                        end
+                    end
+                    return SymbolicUtils.add_worker(VartypeT, summed_args)
+                end
+                idx = something(findfirst(p -> occursin_info(D.x, p), args), 1)
+                return _no_derivative_fallback(D, arg, idx, throw_no_derivative)
+            elseif f === sign && !_is_real_symtype(args[1])
+                if _is_real_symtype(D.x)
+                    p = args[1]
+                    dp = executediff(D, p; simplify, throw_no_derivative)
+                    ap = abs(p)
+                    return dp / (2 * ap) - (p^2 * conj(dp)) / (2 * ap^3)
+                end
+                return _no_derivative_fallback(D, arg, 1, throw_no_derivative)
             elseif f === ifelse || f === ifelse_eager || f === ifelse_branching
                 inner_args = arguments(arg)
                 dtrue = executediff(D, inner_args[2]; throw_no_derivative)
@@ -854,7 +961,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         end
     end
 end
-executediff(D::Differential, arg::Num; kw...) = executediff(D, unwrap(arg); kw...)
+executediff(D::Differential, arg::Union{Num, CNum, Complex{Num}}; kw...) = executediff(D, _diff_raw(arg); kw...)
 executediff(D::Differential, arg::Number; kw...) = COMMON_ZERO
 
 """
@@ -914,7 +1021,10 @@ function expand_derivatives(O::BasicSymbolic, simplify = false; throw_no_derivat
     end
 end
 function expand_derivatives(n::Num, simplify = false; kwargs...)
-    return Num(expand_derivatives(value(n), simplify; kwargs...))
+    return wrap_as(Num, expand_derivatives(unwrap(n), simplify; kwargs...))
+end
+function expand_derivatives(n::CNum, simplify = false; kwargs...)
+    return wrap_scalar(expand_derivatives(unwrap(n), simplify; kwargs...))
 end
 function expand_derivatives(x::Arr, simplify = false; kwargs...)
     return Arr(expand_derivatives(unwrap(x), simplify; kwargs...))
@@ -984,6 +1094,35 @@ end
 
 ### Jacobians & Hessians
 
+@inline function _no_derivative_fallback(D, arg, idx::Int, throw_no_derivative::Bool)
+    throw_no_derivative && throw(DerivativeNotDefinedError(arg, idx))
+    return D(arg)
+end
+
+_diff_raw(x::SymbolicT) = x
+_diff_raw(x) = Const{VartypeT}(unwrap(x))
+_diff_raw(z::Complex{Num}) = unwrap(CNum(z))
+
+_is_complex_value(x) = x isa Complex || x isa CNum || (x isa SymbolicT && !(symtype(x) <: Real))
+_is_explicit_complex_eltype(::Type{T}) where {T} = T <: Complex || T <: CNum
+
+function _is_complex_sparsity_input(A::AbstractArray)
+    T = eltype(A)
+    _is_explicit_complex_eltype(T) && return true
+    T <: Real && return false
+    for i in eachindex(A)
+        isassigned(A, i) && _is_complex_value(A[i]) && return true
+    end
+    return false
+end
+
+function _is_complex_sparsity_output(A::AbstractArray, in_complex::Bool)
+    T = eltype(A)
+    _is_explicit_complex_eltype(T) && return true
+    T <: Real && return false
+    return in_complex
+end
+
 """
 $(SIGNATURES)
 
@@ -997,14 +1136,21 @@ A helper function for computing the derivative of the expression `O` with respec
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function derivative(O, var; simplify = false, kwargs...)
+    d(o) = expand_derivatives(Differential(var)(_diff_raw(o)), simplify; kwargs...)
     return if O isa AbstractArray
-        Num[Num(expand_derivatives(Differential(var)(unwrap(o)), simplify; kwargs...)) for o in O]
+        wrap_array_as(result_wrapper(typeof(O), typeof(var)), SymbolicT[d(o) for o in O])
     else
-        Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...))
+        wrap(d(O))
     end
 end
-derivative(f::Function, var::Union{SymbolicT, Num}) = derivative(f(var), var)
-derivative(::Function, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+function derivative(O::Union{SymbolicScalar, Complex{Num}}, var::SymbolicScalar; simplify = false, kwargs...)
+    return wrap_scalar(expand_derivatives(Differential(var)(_diff_raw(O)), simplify; kwargs...))
+end
+function derivative(O::Num, var::Num; simplify = false, kwargs...)
+    return Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...), Val(false))
+end
+derivative(f::Function, var::Union{SymbolicT, Num, CNum}) = derivative(f(var), var)
+derivative(::Function, x::Any) = throw(TypeError(:derivative, "2nd argument", Union{Num, CNum, SymbolicT}, x))
 
 """
 $(SIGNATURES)
@@ -1019,7 +1165,9 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
-    return Num[Num(expand_derivatives(Differential(vars[vi])(unwrap(O)), simplify; kwargs...)) for vi in eachindex(vars)]
+    raw = _diff_raw(O)
+    derivs = SymbolicT[expand_derivatives(Differential(vars[vi])(raw), simplify; kwargs...) for vi in eachindex(vars)]
+    return wrap_array_as(result_wrapper(typeof(O), typeof(vars)), derivs)
 end
 
 """
@@ -1043,6 +1191,7 @@ function jacobian(
         ops = Symbolics.scalarize(ops)
         vars = Symbolics.scalarize(vars)
     end
+    ops isa AbstractVector{SymbolicT} || (ops = map(_diff_raw, ops))
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
     result = fill(COMMON_ZERO, length(ops), length(vars))
@@ -1093,29 +1242,21 @@ end
 # unwrap to `Vector{SymbolicT}` (suboptimal for `Arr`, but prevents wrong
 # results — an `Arr` from a symbolic function would fail on unknown size)
 function _normalize_jacobian_args(ops, vars)
-    ops = vec(scalarize(ops))
-    ops isa Vector || (ops = collect(ops))
-    if ops isa Vector{Num}
-        ops = unwrap.(ops)::Vector{SymbolicT}
-    elseif !(ops isa Vector{SymbolicT})
-        ops = ops::Vector{eltype(ops)}
+    ops = SymbolicT[_diff_raw(o) for o in vec(scalarize(ops))]
+    raw_vars = vec(scalarize(vars))
+    out_vars = Vector{SymbolicT}(undef, length(raw_vars))
+    for (i, v) in enumerate(raw_vars)
+        u = unwrap(v)
+        u isa SymbolicT || error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
+        out_vars[i] = u
     end
-    vars = vec(scalarize(vars))
-    vars isa Vector || (vars = collect(vars))
-    if vars isa Vector{Num}
-        vars = unwrap.(vars)::Vector{SymbolicT}
-    elseif !(vars isa Vector{SymbolicT})
-        error("This should not happen! `vars` must be convertible to Vector{SymbolicT}. \nReceived vars = $vars")
-    end
-    return ops, vars
+    return ops, out_vars
 end
 
 function jacobian(ops, vars; simplify = false, kwargs...)
-    ops, vars = _normalize_jacobian_args(ops, vars)
-    _res = jacobian(ops, vars; simplify = simplify, scalarize = Val(false), kwargs...)
-    res = similar(_res, Num)
-    map!(Num, res, _res)
-    return res
+    raw_ops, raw_vars = _normalize_jacobian_args(ops, vars)
+    res = jacobian(raw_ops, raw_vars; simplify = simplify, scalarize = Val(false), kwargs...)
+    return wrap_array_as(result_wrapper(typeof(ops), typeof(vars)), res)
 end
 
 function faster_maybe_scalarize!(arg::Vector)
@@ -1163,16 +1304,17 @@ an array of variable expressions given the sparsity structure.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
+    W = result_wrapper(typeof(ops), typeof(vars))
     ops = faster_maybe_scalarize!(ops)
     vars = faster_maybe_scalarize!(vars)
 
-    exprs = Num[]
+    exprs = SymbolicT[]
     sizehint!(exprs, length(I))
 
     for (i, j) in zip(I, J)
-        push!(exprs, Num(expand_derivatives(Differential(vars[j])(ops[i]), simplify; kwargs...)))
+        push!(exprs, expand_derivatives(Differential(vars[j])(_diff_raw(ops[i])), simplify; kwargs...))
     end
-    return exprs
+    return wrap_array_as(W, exprs)
 end
 
 """
@@ -1203,12 +1345,12 @@ julia> Symbolics.jacobian_sparsity(exprs, vars)
 function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
     exprs = collect(exprs)
     vars = collect(vars)
-    if any(iswrapped, exprs)
+    if any(is_symbolic_wrapped, exprs)
         du = map(value, exprs)
     else
         du = exprs
     end
-    if any(iswrapped, vars)
+    if any(is_symbolic_wrapped, vars)
         u = map(value, vars)
     else
         u = vars
@@ -1282,6 +1424,10 @@ Return the sparsity pattern of the Jacobian of the mutating function `f!`.
 The [eltype](https://docs.julialang.org/en/v1/base/collections/#Base.eltype)
 of `output` and `input` can be either symbolic or
 [primitive](https://docs.julialang.org/en/v1/manual/types/#Primitive-Types).
+When tracing real inputs into a complex output, pass an `output` array with an
+explicit complex element type (such as `ComplexF64` or `CNum`); ambiguous
+output templates (such as `Any` or `Number`) follow the input domain rather
+than inspecting stale workspace entries.
 
 # Examples
 ```jldoctest
@@ -1304,9 +1450,12 @@ function jacobian_sparsity(
         f!, output::AbstractArray, input::AbstractArray,
         args...; kwargs...
     )
-    exprs = similar(output, Num)
-    fill!(exprs, false)
-    vars = ArrayInterface.restructure(input, map(variable, eachindex(input)))
+    in_complex = _is_complex_sparsity_input(input)
+    outT = _is_complex_sparsity_output(output, in_complex) ? CNum : Num
+    exprs = similar(output, outT)
+    fill!(exprs, zero(outT))
+    inT = in_complex ? Complex{Real} : Real
+    vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     f!(exprs, vars, args...; kwargs...)
     return jacobian_sparsity(exprs, vars)
 end
@@ -1334,17 +1483,17 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
+    W = result_wrapper(typeof(O), typeof(vars))
     vars = map(value, vars)
     first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = false, kwargs...)))
     n = length(vars)
-    H = Array{Num, 2}(undef, (n, n))
-    fill!(H, 0)
+    H = fill(COMMON_ZERO, n, n)
     for i in 1:n
         for j in 1:i
             H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
         end
     end
-    return H
+    return wrap_array_as(W, H)
 end
 
 hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
@@ -1434,7 +1583,8 @@ julia> Symbolics.hessian_sparsity(f, input)
 ```
 """
 function hessian_sparsity(f::Function, input::AbstractVector, args...; full::Bool = true, kwargs...)
-    vars = ArrayInterface.restructure(input, map(variable, eachindex(input)))
+    inT = _is_complex_sparsity_input(input) ? Complex{Real} : Real
+    vars = ArrayInterface.restructure(input, map(i -> variable(i; T = inT), eachindex(input)))
     expr = f(vars, args...; kwargs...)
     return hessian_sparsity(expr, vars, full = full)
 end
@@ -1454,7 +1604,7 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
+    return isaffine(ex, u) && SU._iszero(substitute(ex, Dict(u .=> 0)))
 end
 
 """
@@ -1472,9 +1622,7 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::Bool = true, kwargs...)
-    op = value(op)
-    vars = map(value, vars)
-    S = hessian_sparsity(op, vars, full = full)
+    S = hessian_sparsity(_diff_raw(op), vars, full = full)
     I, J, _ = findnz(S)
 
     exprs = sparsehessian_vals(op, vars, I, J; simplify = simplify, kwargs...)
@@ -1502,10 +1650,11 @@ an array of variable expressions given the sparsity structure.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
+    W = result_wrapper(typeof(op), typeof(vars))
     vars = Symbolics.scalarize(vars)
+    op = _diff_raw(op)
 
-    exprs = Array{Num}(undef, length(I))
-    fill!(exprs, 0)
+    exprs = fill(COMMON_ZERO, length(I))
 
     prev_j = 0
     d = nothing
@@ -1518,18 +1667,18 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
         exprs[k] = expr
         prev_j = j
     end
-    return exprs
+    return wrap_array_as(W, exprs)
 end
 
 #######################################################################################################################
 # Vector Calculus
 #######################################################################################################################
 
-_check_der_wrt_const(x::Num) = _check_der_wrt_const(unwrap(x))
+_check_der_wrt_const(x::SymbolicScalar) = _check_der_wrt_const(unwrap(x))
 _check_der_wrt_const(x::SymbolicT) = SU.isconst(x) && throw(ArgumentError(lazy"Cannot take derivative w.r.t constant $x"))
 
-# Num validates for us
-_check_der_wrt_number(x::Num) = nothing
+# Num and CNum validate for us
+_check_der_wrt_number(x::SymbolicScalar) = nothing
 function _check_der_wrt_number(x::SymbolicT)
     T = symtype(x)
     T <: Number || throw(ArgumentError(lazy"Cannot take derivative w.r.t non-numeric variable $x with symtype $T"))
@@ -1569,7 +1718,7 @@ fields.
 struct Grad{E}
     vars::SArgsT
 
-    function Grad{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+    function Grad{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{SymbolicScalar, SymbolicT}}
         check || return new{E}(SArgsT(unwrap.(vars)))
         _multivariate_der_op_check(vars)
         return new{E}(SArgsT(unwrap.(vars)))
@@ -1600,6 +1749,7 @@ function (g::Grad{false})(x::SymbolicT)
     return STerm(g, SArgsT((x,)); type = SU.promote_symtype(g, symtype(x)), shape = SU.promote_shape(g, SU.shape(x)))
 end
 (g::Grad{false})(x::Num) = Arr{Num, 1}(g(unwrap(x)))
+(g::Grad{false})(x::CNum) = Arr{CNum, 1}(g(unwrap(x)))
 function (g::Grad{true})(x::SymbolicT)
     # For validation
     SU.promote_shape(g, SU.shape(x))
@@ -1612,6 +1762,8 @@ function (g::Grad{true})(x::SymbolicT)
     return res
 end
 (g::Grad{true})(x::Num) = Num.(g(unwrap(x)))
+(g::Grad{true})(x::CNum) = CNum.(g(unwrap(x)))
+(g::Grad)(x::Complex) = g(CNum(x))
 (g::Grad)(x::Number) = g(Num(x))
 function (g::Grad)(x::AbstractArray)
     throw(ArgumentError(lazy"`Grad` only applies to scalars. Got $x. Use `LinearAlgebra.dot($g, $x)` instead"))
@@ -1634,7 +1786,7 @@ interaction with [`expand_derivatives`](@ref).
 struct Divergence{E}
     vars::SArgsT
 
-    function Divergence{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+    function Divergence{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{SymbolicScalar, SymbolicT}}
         check || return new{E}(SArgsT(unwrap.(vars)))
         _multivariate_der_op_check(vars)
         return new{E}(SArgsT(unwrap.(vars)))
@@ -1685,7 +1837,7 @@ function (d::Divergence{true})(x::SymbolicT)
     return SU.add_worker(VartypeT, buffer)
 end
 (d::Divergence)(x::Arr{T}) where {T} = T(d(unwrap(x)))
-(d::Divergence)(x::Num) = d(unwrap(x))
+(d::Divergence)(x::SymbolicScalar) = d(unwrap(x))
 (d::Divergence)(x::Number) = d(SConst(x))
 function (d::Divergence{E})(arr::AbstractArray) where {E}
     # Derivative of a constant is zero
@@ -1712,7 +1864,7 @@ function (d::Divergence{E})(g::Grad{E}) where {E}
 end
 (d::Divergence)(g::Grad) = d ∘ g
 
-function LinearAlgebra.dot(g1::Grad{E}, x::Union{Grad, SymbolicT, Num, AbstractArray}) where {E}
+function LinearAlgebra.dot(g1::Grad{E}, x::Union{Grad, SymbolicT, SymbolicScalar, AbstractArray}) where {E}
     return Divergence{E}(g1.vars; check = false)(x)
 end
 
@@ -1724,7 +1876,7 @@ function LinearAlgebra.dot(v::AbstractVector, g::Grad{E}) where {E}
     return Base.Fix1(LinearAlgebra.dot, v) ∘ g
 end
 
-function LinearAlgebra.cross(g::Grad{E}, x::Union{Grad, SymbolicT, Num, AbstractArray}) where {E}
+function LinearAlgebra.cross(g::Grad{E}, x::Union{Grad, SymbolicT, SymbolicScalar, AbstractArray}) where {E}
     if !(2 <= length(g.vars) <= 3)
         throw(DimensionMismatch(lazy"`LinearAlgebra.cross` requires 2 or 3 independent variables. Got $(length(g.vars))."))
     end
@@ -1778,9 +1930,11 @@ function (lap::Laplacian{E})(x::SymbolicT) where {E}
     E && return lap.div(lap.grad(x))
     return STerm(lap, SArgsT((x,)); type = SU.promote_symtype(lap, symtype(x)), shape = SU.promote_shape(lap, shape))
 end
-(lap::Laplacian)(x::Num) = Num(lap(unwrap(x)))
+(lap::Laplacian)(x::Num) = Num(lap(unwrap(x)), Val(false))
+(lap::Laplacian)(x::CNum) = CNum(lap(unwrap(x)), Val(false))
 (lap::Laplacian)(x::Number) = lap(Num(x))
-(lap::Laplacian)(x::Complex) = Complex{Num}(lap(real(x)), lap(imag(x)))
+(lap::Laplacian)(x::Complex{Num}) = Complex{Num}(lap(real(x)), lap(imag(x)))
+(lap::Laplacian)(x::Complex) = lap(CNum(x))
 (lap::Laplacian{false})(x::Arr{T, 1}) where {T} = Arr{T, 1}(lap(unwrap(x)))
 (lap::Laplacian{true})(x::Arr{T, 1}) where {T} = T.(lap(unwrap(x)))
 function (lap::Laplacian)(x::AbstractArray)
@@ -1790,8 +1944,8 @@ function (lap::Laplacian)(x::AbstractArray)
 end
 
 # `Laplacian` is not a `Function`, so it needs its own methods to be applied by `derivative`
-derivative(lap::Laplacian, var::Union{SymbolicT, Num}; kwargs...) = derivative(lap(var), var; kwargs...)
-derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{Num, SymbolicT}, x))
+derivative(lap::Laplacian, var::Union{SymbolicT, SymbolicScalar}; kwargs...) = derivative(lap(var), var; kwargs...)
+derivative(::Laplacian, x::Any; kwargs...) = throw(TypeError(:derivative, "2nd argument", Union{SymbolicScalar, SymbolicT}, x))
 
 """
 $(TYPEDSIGNATURES)
@@ -1827,7 +1981,7 @@ struct Curl{E, N}
         return new{E, N}(vars)
     end
 
-    function Curl{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{Num, SymbolicT}}
+    function Curl{E}(vars::AbstractVector{T}; check = true) where {E, T <: Union{SymbolicScalar, SymbolicT}}
         2 <= length(vars) <= 3 || throw(ArgumentError(lazy"`Curl` is only defined for 2 or 3 independent variables. Got $(length(vars))"))
         if length(vars) == 2
             return Curl{E, 2}((unwrap(vars[1]), unwrap(vars[2])); check)
@@ -1899,7 +2053,7 @@ end
 (c::Curl{false, 3})(x::Arr{T, 1}) where {T} = Arr{T, 1}(c(unwrap(x)))
 (c::Curl{true, 2})(x::Arr{T, 1}) where {T} = T(c(unwrap(x)))
 (c::Curl{true, 3})(x::Arr{T, 1}) where {T} = T.(c(unwrap(x)))
-(c::Curl)(x::Num) = c(unwrap(x))
+(c::Curl)(x::SymbolicScalar) = c(unwrap(x))
 (c::Curl)(x::Number) = c(SConst(x))
 
 # Compose them for `∇ × ∇`
@@ -2127,7 +2281,7 @@ function executediff(op::LazyVectorOperator, arg::SymbolicT; simplify = false, t
     return SConst(res)
 end
 
-executediff(op::LazyVectorOperator, arg::Num; kw...) = executediff(op, unwrap(arg); kw...)
+executediff(op::LazyVectorOperator, arg::SymbolicScalar; kw...) = executediff(op, unwrap(arg); kw...)
 executediff(op::LazyVectorOperator, arg::Number; kw...) = executediff(op, SConst(arg); kw...)
 
 """
