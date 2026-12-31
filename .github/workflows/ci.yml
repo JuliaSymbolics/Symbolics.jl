@@ -33,7 +33,7 @@ jobs:
         include:
           - group: QA
             version: '1.10'
-          - group: Compat
+          - group: Core
             version: '1.10'
     steps:
       - uses: actions/checkout@v7
@@ -64,7 +64,7 @@ jobs:
           force_latest_compatible_version: 'false'
 
   test-x86:
-    name: Compat (julia 1, ubuntu-latest, x86)
+    name: Core (julia 1, ubuntu-latest, x86)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -90,13 +90,13 @@ jobs:
             ~/.julia/packages
             ~/.julia/compiled
             ~/.julia/scratchspaces
-          key: ${{ runner.os }}-x86-julia-${{ steps.setup-julia.outputs.julia-version }}-Compat-${{ hashFiles('**/Project.toml') }}
+          key: ${{ runner.os }}-x86-julia-${{ steps.setup-julia.outputs.julia-version }}-Core-${{ hashFiles('**/Project.toml') }}
           restore-keys: |
-            ${{ runner.os }}-x86-julia-${{ steps.setup-julia.outputs.julia-version }}-Compat-
+            ${{ runner.os }}-x86-julia-${{ steps.setup-julia.outputs.julia-version }}-Core-
             ${{ runner.os }}-x86-julia-${{ steps.setup-julia.outputs.julia-version }}-
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         env:
-          GROUP: Compat
+          GROUP: Core
         with:
           force_latest_compatible_version: 'false'
