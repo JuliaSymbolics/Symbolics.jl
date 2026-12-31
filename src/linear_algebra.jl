@@ -293,6 +293,9 @@ function linear_expansion(ts::AbstractArray{T}, xs::AbstractArray{S}; get_linear
     xs = vec(xs)
     A = Matrix{SymbolicT}(undef, length(ts), length(xs))
     bvec = Vector{SymbolicT}(undef, length(ts))
+    # To avoid `#undef` entries in case of an early exit `return`
+    fill!(A, COMMON_ZERO)
+    fill!(bvec, COMMON_ZERO)
     map!(bvec, ts) do t
         if t isa Equation
             return t.rhs - t.lhs

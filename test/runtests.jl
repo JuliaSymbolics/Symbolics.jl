@@ -77,6 +77,12 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Differentiation Test" begin
             include("diff.jl")
         end
+        @safetestset "D* differentiation Test" begin
+            include("derivativegraph.jl")
+        end
+        @safetestset "Benchmark suite" begin
+            include("benchmark_suite.jl")
+        end
         @safetestset "Utils Test" begin
             include("utils.jl")
         end
