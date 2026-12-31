@@ -437,6 +437,29 @@ function substitute_in_deriv_and_depvar(ex, rules; kw...)
     return substitute(ex, rules; kw..., filterer = deriv_and_depvar_substitute_filter)
 end
 
+# `substitute_in_deriv_and_depvar(ex, Dict(v => val))`, also in the limits of a nested
+# `Integral`, but not in the integrand of an integral over `v`, where `v` is bound
+function _substitute_with_limits(ex, v, val)
+    ex isa SymbolicT || return ex
+    iscall(ex) && _has_integral(ex) || return substitute_in_deriv_and_depvar(ex, Dict(v => val))
+    op = operation(ex)
+    rec(a) = _substitute_with_limits(unwrap(a), v, val)
+    if op isa Integral && op.domain.domain isa AbstractInterval
+        domain = op.domain.domain
+        a, b = unwrap.(IntervalSets.endpoints(domain))
+        lo, hi = rec(a), rec(b)
+        inner = only(arguments(ex))
+        isequal(op.domain.variables, v) || (inner = rec(inner))
+        if !(isequal(lo, a) && isequal(hi, b))
+            l, r = map(c -> c ? :closed : :open, IntervalSets.closedendpoints(domain))
+            op = Integral(VarDomainPairing(op.domain.variables, IntervalSets.Interval{l, r}(wrap(lo), wrap(hi))))
+        end
+        return unwrap(op(wrap(inner)))
+    end
+    args = map(a -> (b = rec(a); b isa SymbolicT ? b : Const{VartypeT}(b)), arguments(ex))
+    return maketerm(typeof(ex), op, args, metadata(ex))
+end
+
 function chain_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}; kw...)
     any(isequal(D.x), inner_args) && return D(arg)
 
@@ -761,12 +784,12 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 summed_args = SymbolicUtils.ArgsT{VartypeT}()
                 inner_function = arguments(arg)[1]
                 if iscall(a) || isequal(a, D.x)
-                    t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => a))
+                    t1 = _substitute_with_limits(inner_function, domainvars, a)
                     t2 = executediff(D, a; simplify, throw_no_derivative)
                     push!(summed_args, -t1 * t2)
                 end
                 if iscall(b) || isequal(b, D.x)
-                    t1 = substitute_in_deriv_and_depvar(inner_function, Dict(domainvars => b))
+                    t1 = _substitute_with_limits(inner_function, domainvars, b)
                     t2 = executediff(D, b; simplify, throw_no_derivative)
                     push!(summed_args, t1 * t2)
                 end

@@ -107,4 +107,20 @@ _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
         delete!(p.coeffs, 1 // 1)
         @test expand_series(sin(y), y, 4).coeffs == q.coeffs
     end
+    @testset "the series cache is removed after an error" begin
+        @variables y
+        t = Task() do
+            threw = try
+                expand_series(log(y), y, 3)
+                false
+            catch e
+                e isa ArgumentError
+            end
+            leaked = haskey(task_local_storage(), Symbolics._SERIES_CACHE)
+            return threw, leaked, expand_series(sin(y), y, 4).coeffs
+        end
+        schedule(t)
+        threw, leaked, coeffs = fetch(t)
+        @test threw && !leaked && coeffs == Dict(1 // 1 => 1, 3 // 1 => -1 // 6)
+    end
 end

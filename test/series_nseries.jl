@@ -946,12 +946,28 @@ end
     g = Integral(t in (0, 1))(t)
     h = expand_series(g, t, 3)
     @test collect(keys(h.coeffs)) == [0 // 1] && isequal(h.coeffs[0 // 1], value(g))
+    # a fixed-limit integral of a number is evaluated, and unchanged limits keep their hash
+    J = Integral(t in (0, 1))
+    for c in (0, 1)
+        @test expand_series(J(t + e), e, 2; x0 = c).coeffs[1 // 1] === 1
+    end
+    q = J(t + e) - J(t) - e + e^2
+    @test expand_series(q, e, 3).coeffs == Dict(2 // 1 => 1)
+    @test expand_series(1 / q, e, 0).coeffs == Dict(-2 // 1 => 1)
+    # an outer limit reaches the limits of a nested integral
+    @variables s
+    @test expand_series(Integral(s in (0, e))(Integral(t in (0, s))(t)), e, 5).coeffs == Dict(3 // 1 => 1 // 6)
 end
 
 @testset "clamp at equal bounds, Bool centers and sums without Core.Box" begin
     @test expand_series(clamp(1 + x, 1.0, 1), x, 3).coeffs[0 // 1] === 1.0
     @test expand_series(clamp(1 + x, 1, 1.0), x, 3).coeffs[0 // 1] === 1.0
     @test_throws ArgumentError expand_series(clamp(sqrt(-1 + x), 1, 1), x, 3)
+    # the operand is checked on the real domain, without a series of `abs` or `sign`
+    for f in (abs, sign)
+        @test expand_series(clamp(f(x), 1, 1), x, 3).coeffs == Dict(0 // 1 => 1)
+    end
+    @test_throws ArgumentError expand_series(clamp(abs(sqrt(-1 + x)), 1, 1), x, 3)
     @test_throws ArgumentError expand_series(sin(x), x, 2; x0 = true)
     args = Symbolics.arguments(value(x + x^2))
     T = Tuple{typeof(args), Symbolics.SymbolicT, Rational{Int}}
@@ -966,10 +982,14 @@ end
             (cosh(100.0a * x), cosh(100.0x), 160), (hypot(0.01, a * x), hypot(0.01, x), 156),
         )
         c = expand_series(f, x, k + 1).coeffs[k // 1]
-        c1 = Symbolics.value(substitute(Num(c), a => 1))
+        c1 = Symbolics.value(substitute(Num(c), a => 1; fold = Val(true)))
         @test isfinite(c1) && isapprox(c1, expand_series(g, x, k + 1).coeffs[k // 1]; rtol = 1.0e-12)
     end
     @test isapprox(Symbolics.value(substitute(Num(expand_series(exp(100.0a * x), x, 161).coeffs[160 // 1]), a => 1)), ref(160); rtol = 1.0e-12)
+    # a wide sum with float factors, `0.5q₁ + … + 0.5q₃₀`, is exactified term by term
+    qs = Symbolics.variables(:q, 1:30)
+    c = expand_series(exp(0.5 * sum(qs) * x), x, 7).coeffs[6 // 1]
+    @test isapprox(Symbolics.value(substitute(Num(c), Dict(qs .=> 1); fold = Val(true))), 15^6 / 720; rtol = 1.0e-12)
     # a symbolic center with a float increment
     c = expand_series(cosh(1 + 100.0x), x, 161).coeffs[160 // 1]
     @test isapprox(fval(c), Float64(cosh(big(1)) * big(100)^160 / factorial(big(160))); rtol = 1.0e-12)
@@ -1008,6 +1028,16 @@ end
     c = expand_series(exp10(100.0x), x, 161).coeffs[160 // 1]
     exact = Float64((100log(big(10)))^160 / factorial(big(160)))
     @test c isa Float64 && isapprox(c, exact; rtol = 200eps())
+    # `log(b)` stays exact next to the float in `0.5a`, so the linear term cancels
+    for (f, b) in ((exp2, 2), (exp10, 10))
+        h = 0.5a * x
+        d = f(h) - 1 - Symbolics.term(log, b) * h
+        @test !haskey(expand_series(d, x, 3).coeffs, 1 // 1)
+        s = expand_series(1 / d, x, 0)
+        @test minimum(keys(s.coeffs)) == -2
+        c2 = Symbolics.value(substitute(Num(s.coeffs[-2 // 1]), a => 1; fold = Val(true)))
+        @test isapprox(c2, 8 / log(big(b))^2; rtol = 1.0e-12)
+    end
 end
 
 @testset "hypot with a float constant is scaled in exact arithmetic" begin
@@ -1029,6 +1059,15 @@ end
     a8, a12 = @allocated(expand_series(f8, x, 2)), @allocated(expand_series(f12, x, 2))
     # repeated expansion at each level made this ratio 16
     @test a12 < 3a8
+    # a shared integral is shifted to `x0 = 1` once per node; revisiting it made 3 more
+    # levels cost 8x the allocations
+    @variables t
+    shared(f, n) = foldl((p, _) -> Symbolics.term(+, p, p), 1:n; init = f)
+    g8, g14 = shared(Integral(t in (0, x))(t^2), 8), shared(Integral(t in (0, x))(t^2), 14)
+    @test expand_series(g14, x, 4; x0 = 1).coeffs[3 // 1] == 2^14 // 3
+    expand_series(g8, x, 4; x0 = 1)
+    b8, b14 = @allocated(expand_series(g8, x, 4; x0 = 1)), @allocated(expand_series(g14, x, 4; x0 = 1))
+    @test b14 < 2b8
 end
 
 @testset "query-based traits and error messages" begin
@@ -1044,6 +1083,18 @@ end
     end
     msg = sprint(showerror, err)
     @test err isa ArgumentError && occursin("abs(x)", msg) && occursin("x = 0", msg)
+    for (f, text) in (
+            (() -> expand_series(sin(x), x + 1, 3), "got 1 + x"),
+            (() -> expand_series(sin(x), x, 3; x0 = a * x), "point a*x depends on x"),
+            (() -> expand_series(exp(1 / x), x, 3), "exp of an expression with a pole"),
+        )
+        err = try
+            f()
+        catch e
+            e
+        end
+        @test err isa ArgumentError && occursin(text, sprint(showerror, err))
+    end
 end
 
 @testset "generic derivative loop, wide sums and docstring examples" begin
