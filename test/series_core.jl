@@ -1,4 +1,5 @@
-# Unit tests for the TruncatedSeries core: hand-built series, no expression expansion.
+# Unit tests for the TruncatedSeries core, on hand-built series; `expand_series` is only used to
+# check that results have their own dictionaries and that its cache is removed.
 
 using Symbolics
 using Symbolics: TruncatedSeries, _series_monomial, _series_valuation, _ts_clean,
@@ -15,16 +16,13 @@ function _truncated_series(pairs, order)
     )
 end
 
-# tolerant zero check for symbolic cancellation
-_ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
-
 @testset "TruncatedSeries core" begin
     @testset "construction + cleaning" begin
         s = _truncated_series([0 => 1, 1 => 2, 2 => 0, 3 => 4], 3)
         @test _series_coeff_at(s, 0) == 1
         @test _series_coeff_at(s, 1) == 2
-        @test _series_coeff_at(s, 2) == 0   # zero coeff dropped
-        @test _series_coeff_at(s, 3) == 0   # truncated at order 3
+        @test !haskey(s.coeffs, 2 // 1)   # zero coeff dropped
+        @test !haskey(s.coeffs, 3 // 1)   # truncated at order 3
         @test s.order == 3
     end
 
@@ -47,13 +45,13 @@ _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
         s3 = _truncated_series([0 => 1, 1 => 5], 4)
         s4 = _truncated_series([0 => -1, 1 => 5], 4)
         sc = s3 + s4
-        @test _series_coeff_at(sc, 0) == 0   # cancelled
+        @test !haskey(sc.coeffs, 0 // 1)   # cancelled
         @test _series_coeff_at(sc, 1) == 10
 
         lo = _truncated_series([0 => 1, 1 => 1, 2 => 1], 2)
         hi = _truncated_series([0 => 1, 1 => 1, 2 => 1], 5)
         @test (lo + hi).order == 2   # order is the min
-        @test _series_coeff_at(lo + hi, 2) == 0
+        @test !haskey((lo + hi).coeffs, 2 // 1)
     end
 
     @testset "multiplication" begin
@@ -84,7 +82,7 @@ _ts_or_zero(c) = (c == 0) || isequal(Symbolics.value(c), 0)
         @test _series_coeff_at(s, 2) == 1
 
         z = _truncated_series([0 => a], 2) + _truncated_series([0 => -a], 2)
-        @test _ts_or_zero(_series_coeff_at(z, 0))   # a + (-a) drops
+        @test isempty(z)   # a + (-a) drops
     end
 
     @testset "_series_scale" begin

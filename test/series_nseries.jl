@@ -1118,3 +1118,60 @@ end
     end
     @test length(collect(eachmatch(r"julia> expand_series", doc))) == 3
 end
+
+@testset "high orders, no BigFloat digits, non-finite floats and input checks" begin
+    # high derivatives of `tan` had `Int` coefficients that wrapped around from degree 25; `atan`
+    # is expanded from the series of `atan' = 1/(1 + x^2)`, without repeated derivatives
+    s = expand_series(tan(x), x, 41)
+    p, ref = BigInt[0, 1], Rational{BigInt}[]    # tan^(k) = p_k(tan), p_{k+1} = p_k' * (1 + t^2)
+    for k in 1:40
+        d = [p[i] * (i - 1) for i in 2:length(p)]
+        p = [get(d, i, 0) + get(d, i - 2, 0) for i in 1:(length(d) + 2)]
+        push!(ref, p[1] // factorial(big(k)))
+    end
+    @test all(get(s.coeffs, k // 1, 0) == ref[k] for k in 1:40)
+    s = expand_series(atan(x), x, 101)
+    @test all(s.coeffs[k // 1] == (-1)^((k - 1) ÷ 2) // k for k in 1:2:99) && length(s.coeffs) == 50
+    # an exact `1 // 23!` in a symbolic coefficient becomes `Float64` next to a float
+    long(c) = occursin(r"\d{25}", string(c))
+    s = expand_series((a * exp(x)) * (1 + 0.5x), x, 25)
+    @test !any(long, values(s.coeffs))
+    c = Symbolics.value(substitute(Num(s.coeffs[24 // 1]), a => 1))
+    @test isapprox(c, 1 / factorial(big(24)) + 0.5 / factorial(big(23)); rtol = 1.0e-12)
+    # a float center gives a float `log(2)`
+    s = expand_series(exp2(1.0 + x), x, 25)
+    @test all(c -> c isa Float64, values(s.coeffs))
+    @test isapprox(s.coeffs[24 // 1], 2 * log(big(2))^24 / factorial(big(24)); rtol = 1.0e-12)
+    @test all(c -> c isa Float64, values(expand_series(acos(1.0 - x), x, 2).coeffs))
+    # coefficients that overflow `Float64` are rejected, as for `cosh(1000.0 + x)`
+    for f in (exp(1000.0 + x), (1.0e200 + x)^2, 1 / (1.0e-320 + x))
+        @test_throws ArgumentError expand_series(f, x, 3)
+    end
+    @test_throws ArgumentError expand_series(exp(1000.0x), x, 401)
+    @test expand_series(exp(1000 + x), x, 2).coeffs[1 // 1] isa Symbolics.SymbolicT
+    # invalid cutoffs and centers
+    for order in (Inf, NaN, true)
+        @test_throws ArgumentError expand_series(sin(x), x, order)
+    end
+    @test_throws ArgumentError expand_series(sin(x), x, 3; x0 = 0 + 0im)
+    s = expand_series(sin(x), x, 3; x0 = log(Num(1)))
+    @test s.x0 === 0 && string(s) == "x + O(x^3)"
+    # the domain of the base of a held zeroth power is checked
+    @test_throws ArgumentError expand_series(Symbolics.term(^, sqrt(-1 + x), 0), x, 2)
+    @test expand_series(Symbolics.term(^, sqrt(1 + x), 0), x, 2).coeffs == Dict(0 // 1 => 1)
+    # `ifelse_eager` is a conditional like `ifelse`
+    for op in (ifelse, Symbolics.ifelse_eager)
+        @test !Symbolics._requires_positive_x(Symbolics.term(op, x > 0, sqrt(x), 0), x)
+    end
+    # constant helpers
+    @test Symbolics._exact_square(Symbolics.term(^, -4, 1 // 2)) === nothing
+    @test Symbolics._exact_square(Symbolics.term(^, 4, 1 // 2)) == 4
+    @test Symbolics._pi_multiple(Symbolics.unwrap(Symbolics.term(*, 1 // 0, Symbolics.term(identity, π)))) === nothing
+    # an error at a nonzero center names the shifted variable
+    err = try
+        expand_series(abs(x - 1), x, 3; x0 = 1)
+    catch e
+        e
+    end
+    @test err isa ArgumentError && occursin("where x stands for (x - 1)", sprint(showerror, err))
+end

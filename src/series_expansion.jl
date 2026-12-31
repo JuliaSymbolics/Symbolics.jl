@@ -60,9 +60,11 @@ end
     _float_like(a, b)
 
 `a` for arithmetic with `b`. An exact `a` too large for `Int` becomes `Float64` when `b`
-holds a float, so float inputs never promote to `BigFloat`.
+holds a float, so float inputs never promote to `BigFloat`; so do such numbers in a symbolic
+`a`, as the `1 // factorial(big(23))` of `a/23!`.
 """
 function _float_like(a, b)
+    a isa SymbolicT && return _has_float(b) ? _map_numbers(n -> _float_like(n, b), a) : a
     a isa _Exact || return a
     n = _narrow_coeff(a)
     n isa Union{Int, Rational{Int}} && return n
@@ -523,8 +525,7 @@ function _nseries_impl(expr, x, order::Rational{Int})
         if length(args) != 1
             op in (max, min) && return _nseries_extremum(op, u, x, order)
             op === atan && return _nseries_atan2(u, x, order)
-            op in (ifelse, ifelse_eager, ifelse_branching) &&
-                return _nseries_ifelse(u, x, order)
+            op in _IFELSE_OPS && return _nseries_ifelse(u, x, order)
             op === hypot && length(args) == 2 && return _nseries_hypot(u, x, order)
             if op === clamp && length(args) == 3
                 # equal bounds give a constant, also at a kink of the inner `max`
@@ -562,6 +563,8 @@ function _nseries_impl(expr, x, order::Rational{Int})
 
     return _nseries_diff(expr, x, order)
 end
+
+const _IFELSE_OPS = (ifelse, ifelse_eager, ifelse_branching)
 
 # Operators that are real and finite at every real argument, though not always smooth
 const _REAL_TOTAL_OPS = (+, -, *, abs, sign, max, min, clamp, floor, ceil)
@@ -783,6 +786,8 @@ end
 
 function _nseries_pow(base, q::Rational{Int}, x, order::Rational{Int}; real_root = false)
     if q == 0
+        # `base^0` is 1, but `base` must still be real
+        _check_real_operand(base, x, order)
         return _series_one(order)
     end
     if q > 0 && denominator(q) == 1
@@ -859,7 +864,7 @@ function _requires_positive_x(expr, x)
     u, ux = unwrap(expr), unwrap(x)
     u isa SymbolicT || return false
     # the branches of a conditional are not visited
-    unbranched(t) = iscall(t) && !(operation(t) in (ifelse, ifelse_branching))
+    unbranched(t) = iscall(t) && !(operation(t) in _IFELSE_OPS)
     return SymbolicUtils.query(u; recurse = unbranched) do t
         unbranched(t) && !isequal(t, ux) || return false
         power = _rational_power(t)
@@ -930,8 +935,8 @@ function _sym_call(op, c)
     return _fold_exact_numeric(unwrap(sc))
 end
 
-# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly. A float coefficient of `d`
-# is multiplied by a float `log(b)`, so `exp2(100.0x)` takes the overflow-safe path of
+# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly. A float coefficient of `d`,
+# or a float `c0`, gives a float `log(b)`, so `exp2(100.0x)` takes the overflow-safe path of
 # `exp(100.0x)`. Other coefficients, also symbolic ones with a float such as `0.5a`, keep
 # `log(b)` exact, so `exp2(0.5a*x) - 1 - log(2)*0.5a*x` cancels its linear term.
 function _nseries_exp_base(op, arg, x, order::Rational{Int})
@@ -939,7 +944,8 @@ function _nseries_exp_base(op, arg, x, order::Rational{Int})
     c0, delta = _split_const(op, arg, x, order)
     lb = Symbolics.term(log, b)
     d = SeriesDict(
-        e => _ts_mul(c isa AbstractFloat ? log(Float64(b)) : lb, c) for (e, c) in delta.coeffs
+        e => _ts_mul(c isa AbstractFloat || c0 isa AbstractFloat ? log(Float64(b)) : lb, c)
+            for (e, c) in delta.coeffs
     )
     s = _compose_exact(_exp_coeff, TruncatedSeries(_ts_clean(d, delta.order), delta.order), order)
     _iszero(c0) && return s
@@ -1066,6 +1072,8 @@ function _taylor_coeffs(ds)
     function scale(k, d)
         f = 1 // factorial(big(k))
         d isa Number || _has_float(d) && (d = _fold_exact_numeric(d))
+        # a derivative that overflows `Float64` is left for the caller to reject or rewrite
+        d isa Number || !_has_float(d) || _is_finite_coeff(d) || return d
         return d isa Number ? f * d : _ts_mul(f, d)
     end
     return SeriesCoeff[
@@ -1084,12 +1092,38 @@ function _taylor_derivs(f, y, c0, K::Int)
     # `substitute` does not enter the limits of an integral, so integrals are handled apart
     integrals = _has_integral(unwrap(f))
     ds = Vector{Union{Number, SymbolicT}}(undef, K + 1)
-    cur = expand_derivatives(f)
+    # in `Int`, the coefficients of high derivatives wrap around, as in the 22nd of `tan`; a
+    # `BigInt` factor keeps them in `BigInt`, and is divided out exactly
+    cur = expand_derivatives(unwrap(_DERIV_SEED * wrap(f)))
     for k in 0:K
         k > 0 && (cur = expand_derivatives(D(cur)))
-        ds[k + 1] = value(integrals ? _subst_integrals(cur, y, at_c0) : at_c0(cur))
+        d = value(integrals ? _subst_integrals(cur, y, at_c0) : at_c0(cur))
+        ds[k + 1] = _unseed(d)
     end
     return ds
+end
+const _DERIV_SEED = big(2)^64
+# `d / _DERIV_SEED`, dividing the numeric factor of each term of a sum
+function _unseed(d)
+    d isa Number && return _narrow_coeff(_ts_div(d, _DERIV_SEED))
+    op = d isa SymbolicT && iscall(d) ? operation(d) : nothing
+    (op === (+) || op === (*)) || return _ts_mul(1 // _DERIV_SEED, d)
+    args = SymbolicUtils.ArgsT{VartypeT}()
+    seen = false
+    for a in arguments(d)
+        n = unwrap_const(a)
+        # in a product, only its numeric factor is divided
+        if op === (+) || (n isa Number && !seen)
+            v = _unseed(n)
+            seen = true
+            push!(args, v isa SymbolicT ? v : SConst(v))
+        else
+            push!(args, a)
+        end
+    end
+    op === (*) && !seen && return _ts_mul(1 // _DERIV_SEED, d)
+    return op === (+) ? SymbolicUtils.add_worker(VartypeT, args) :
+        SymbolicUtils.mul_worker(VartypeT, args)
 end
 
 """
@@ -1438,18 +1472,19 @@ const _pole_rewrites = Dict{Any, Function}(
 
 Inverse functions with a square-root branch point at `c = ±1`, mapped to a function of the
 argument `y` and the constant term `c` that gives an equivalent expression in a square root
-vanishing there (`nothing` away from the branch points). Used only when the Taylor
-coefficients are not finite. Outside the real domain the square root has a negative leading
-coefficient and is rejected.
+vanishing there (`nothing` away from the branch points). Tried before the Taylor
+coefficients, which are not finite at a branch point. Outside the real domain the square
+root has a negative leading coefficient and is rejected.
 """
 const _branch_rewrites = Dict{Any, Function}(
-    acosh => (y, c) -> c == 1 ? 2asinh(sqrt((y - 1) / 2)) : nothing,
+    acosh => (y, c) -> c == 1 ? 2asinh(sqrt((y - c) / 2c)) : nothing,
+    # written in `c`, so a float center, as in `acos(1.0 - x)`, keeps the series in floats
     acos =>
-        (y, c) -> c == 1 ? 2asin(sqrt((1 - y) / 2)) :
-        c == -1 ? Num(π) - 2asin(sqrt((1 + y) / 2)) : nothing,
+        (y, c) -> c == 1 ? 2asin(sqrt((c - y) / 2c)) :
+        c == -1 ? Num(π) * -c - 2asin(sqrt((y - c) / -2c)) : nothing,
     asin =>
-        (y, c) -> c == 1 ? Num(π) / 2 - 2asin(sqrt((1 - y) / 2)) :
-        c == -1 ? 2asin(sqrt((1 + y) / 2)) - Num(π) / 2 : nothing
+        (y, c) -> c == 1 ? Num(π) * c / 2 - 2asin(sqrt((c - y) / 2c)) :
+        c == -1 ? 2asin(sqrt((y - c) / -2c)) - Num(π) * -c / 2 : nothing
 )
 
 # `true` if `ex` still contains a `Differential`, i.e. a derivative that has no rule
@@ -1512,6 +1547,10 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
     # When the variable part of `arg` lies beyond `order`, the first derivative of `g` is still
     # checked: at a branch point such as `acos(1 - x)` the series has a term below `x`
     K == 0 && !_has_differential(expand_derivatives(Differential(y)(g(y)))) && (K = 1)
+    cs = _integrated_coeffs(g, y, c0, K)
+    if cs !== nothing && all(_is_finite_coeff, cs)
+        return _compose_exact(k -> cs[k + 1], delta, order)
+    end
     ds = _taylor_derivs(g(y), unwrap(y), c0, K)
     cs = _taylor_coeffs(ds)
     if !all(_is_finite_coeff, cs)
@@ -1531,6 +1570,35 @@ function _nseries_unary(g, arg, x, order::Rational{Int})
 end
 
 _fits_int(n) = typemin(Int) <= n <= typemax(Int)
+
+# The operations that `_nseries` expands by composition, without derivatives
+const _COMPOSED_OPS = (+, *, /, ^, sqrt, exp, log, sin, cos)
+
+# The Taylor coefficients `[g(c0), g'(c0), g''(c0)/2!, …]` through order `K`, from the series of
+# `g'` at `c0`, integrated term by term, when `g'` is built from `_COMPOSED_OPS` only, as
+# `atan'(y) = 1/(1 + y^2)`. Unlike repeated differentiation, whose expressions grow with each
+# order, composition is fast at high orders. `nothing` for other `g`, and when the series of
+# `g'` has a pole or a fractional power, as `acos'` at 1.
+function _integrated_coeffs(g, y, c0, K::Int)
+    K >= 1 || return nothing
+    yu = unwrap(y)
+    dg = unwrap(expand_derivatives(Differential(y)(g(y))))
+    SymbolicUtils.query(dg) do t
+        iscall(t) && _series_has_var(t, yu) && !(operation(t) in _COMPOSED_OPS)
+    end && return nothing
+    t = Symbolics.variable(:__series_t)
+    s = try
+        _nseries(substitute(dg, Dict(yu => wrap(c0) + t)), t, Rational{Int}(K))
+    catch err
+        err isa ArgumentError || rethrow()
+        return nothing
+    end
+    all(e -> e >= 0 && denominator(e) == 1, keys(s.coeffs)) || return nothing
+    return SeriesCoeff[
+        k == 0 ? _ts_coeff(_sym_call(g, c0)) : _ts_div(_series_coeff_at(s, k - 1), k)
+            for k in 0:K
+    ]
+end
 function _narrow_coeff(@nospecialize(c))
     if c isa Integer
         return _fits_int(c) ? Int(c) : c
@@ -1596,7 +1664,7 @@ function _pi_multiple(a)
     vals = map(t -> unwrap_const(unwrap(t)), args)
     if op === /
         d = vals[2]
-        d isa _Exact && !iszero(d) || return nothing
+        d isa _Exact && isfinite(d) && !iszero(d) || return nothing
         k = _pi_multiple(vals[1])
         return k === nothing ? nothing : k / d
     elseif op === *
@@ -1604,7 +1672,8 @@ function _pi_multiple(a)
         length(i) == 1 || return nothing
         k = _pi_multiple(vals[only(i)])
         k === nothing && return nothing
-        return k * prod(v for v in vals if v isa _Exact; init = 1 // big(1))
+        f = prod(v for v in vals if v isa _Exact; init = 1 // big(1))
+        return isfinite(f) ? k * f : nothing
     elseif op === +
         total = 0 // big(1)
         for v in vals
@@ -1675,6 +1744,9 @@ function _exact_square(c)
         # `(b^e)^2 == (b^2)^e`, exact when `_pow_const` finds the root, as for `4^(1//2)`
         b2, e = _exact_square(args[1]), unwrap_const(unwrap(args[2]))
         (b2 === nothing || !(e isa _Exact) || iszero(b2)) && return nothing
+        # a fractional power of a negative base is not real, as `(-4)^(1//2)`
+        isinteger(e) || _structural_sign(args[1]) === 1 && _fits_int(numerator(e)) &&
+            _fits_int(denominator(e)) || return nothing
         # integer powers go through `_exact_arith`, which keeps huge powers symbolic
         r = isinteger(e) ? _exact_arith(^, (b2, e)) : _pow_const(b2, Rational{Int}(e))
         return r isa _Exact ? Rational{BigInt}(r) : nothing
@@ -1855,13 +1927,17 @@ function expand_series(expr, x, order; x0 = 0)
     # a center such as a ForwardDiff dual number, through which the series is not differentiated
     v0 isa Number && (v0 isa Bool || !(v0 isa Union{_Real, AbstractIrrational, Complex})) &&
         throw(ArgumentError(lazy"the expansion point must be a real number or a symbolic constant, got a $(typeof(v0))"))
+    order isa Real && !(order isa Bool) && isfinite(order) ||
+        throw(ArgumentError(lazy"the cutoff must be a finite real number, got $order"))
     _series_has_var(x0, xu) && throw(ArgumentError(lazy"the expansion point $x0 depends on $x"))
     _has_differential(e) && (e = expand_derivatives(e))
-    if !_iszero(unwrap(x0))
-        _closed_const(unwrap(x0))
+    # also for `0im`, which is rejected as complex; a center proven zero, as `log(1)`, is 0
+    c0 = _closed_const(unwrap(x0))
+    c0 = _iszero(c0) ? 0 : unwrap(x0)
+    if !_iszero(c0)
         # subtrees without `x` are kept; rebuilding them evaluates a held `10^20` in `Int`
         shift = SymbolicUtils.Substituter{false}(
-            xu => xu + unwrap(x0), t -> symdiff_substitute_filter(t) && _series_has_var(t, xu)
+            xu => xu + c0, t -> symdiff_substitute_filter(t) && _series_has_var(t, xu)
         )
         e = _subst_integrals(e, xu, shift)
     end
@@ -1870,10 +1946,19 @@ function expand_series(expr, x, order; x0 = 0)
     own && (tls[_SERIES_CACHE] = IdDict{Tuple{Any, Any}, TruncatedSeries}())
     s = try
         _drop_exact_zeros!(_nseries(e, x, Rational{Int}(order)); leading_only = false)
+    catch err
+        # the error names the shifted expression at `x = 0`
+        err isa ArgumentError && !_iszero(c0) &&
+            throw(ArgumentError(lazy"$(err.msg), where $x stands for $(_shifted_var(xu, c0))"))
+        rethrow()
     finally
         own && delete!(tls, _SERIES_CACHE)
     end
-    return TruncatedSeries(s.coeffs, s.order, xu, unwrap_const(unwrap(x0)))
+    for (k, c) in s.coeffs
+        _has_float(c) && !_is_finite_coeff(c) &&
+            throw(ArgumentError(lazy"the coefficient of $(_shifted_var(xu, c0))^$(_fmt_exp(k)) in the series of $expr is not finite in Float64: $c"))
+    end
+    return TruncatedSeries(s.coeffs, s.order, xu, unwrap_const(c0))
 end
 
 function _shifted_var(x, x0)
