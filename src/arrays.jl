@@ -77,8 +77,20 @@ SymbolicUtils.getmetadata(x::Arr, t) = SymbolicUtils.getmetadata(unwrap(x), t)
 SymbolicUtils.hasmetadata(x::Arr, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
 SymbolicUtils.infer_vartype(::Type{Arr{T, N}}) where {T, N} = VartypeT
 
-function (s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T, N}
-    return Arr{T, N}(s(unwrap(x)))
+(s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T, N} = Arr{T, N}(s(unwrap(x)))
+function (s::SymbolicUtils.Substituter)(x::Arr{<:SymbolicScalar, N}) where {N}
+    res = s(unwrap(x))
+    return eltype(symtype(res)) <: Real ? Arr{Num, N}(res) : Arr{CNum, N}(res)
+end
+(s::RealSubstituter)(x::Arr{Num, N}) where {N} = Arr{Num, N}(s(unwrap(x)))
+(s::RealSubstituter)(ex::AbstractArray{Num}) = map(s, ex)
+(s::RealSubstituter)(ex::SparseArrays.SparseMatrixCSC{Num}) = invoke(s, Tuple{SparseArrays.SparseMatrixCSC}, ex)
+function (s::SymbolicUtils.Substituter)(ex::AbstractArray{<:Union{SymbolicScalar, Complex{Num}}})
+    return promote_array_eltype([s(x) for x in ex])
+end
+# Disambiguate against SymbolicUtils's `(::Substituter)(::SparseMatrixCSC)` method.
+function (s::SymbolicUtils.Substituter)(ex::SparseArrays.SparseMatrixCSC{<:Union{SymbolicScalar, Complex{Num}}})
+    return invoke(s, Tuple{SparseArrays.SparseMatrixCSC}, ex)
 end
 
 maybewrap(T) = has_symwrapper(T) ? wrapper_type(T) : T
@@ -191,17 +203,25 @@ function Base.:(\)(
     return wrap(unwrap(A) \ unwrap(b))
 end
 
-Base.ifelse(x::Num, y::Arr{T, N}, z) where {T, N} = Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y, z::Arr{T, N}) where {T, N} = Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+wrap_array_as(::Type{W}, x::SymbolicT, ::Val{N}) where {W <: SymbolicScalar, N} = Arr{W, N}(x)
+wrap_array_as(::Type{SymbolicT}, x, ::Val) = wrap(x)
+
 function Base.ifelse(x::Num, y::Arr, z::Arr)
     size(y) == size(z) || error("Both branches of `ifelse` must have the same shape.")
     return Arr(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 end
-Base.ifelse(x::Num, y::Arr{T, N}, z::Num) where {T, N} = Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::Num, z::Arr{T, N}) where {T, N} = Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+for Z in (Any, Num, CNum)
+    @eval begin
+        Base.ifelse(x::Num, y::Arr{T, N}, z::$Z) where {T, N} =
+            wrap_array_as(result_wrapper(T, typeof(z)), ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(N))
+        Base.ifelse(x::Num, y::$Z, z::Arr{T, N}) where {T, N} =
+            wrap_array_as(result_wrapper(typeof(y), T), ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(N))
+    end
+end
 
 Base.exp(A::Arr{T, 2}) where {T} = Arr{T, 2}(exp(unwrap(A)))
 Base.:^(A::Arr{<:Any, 2}, x::Num) = wrap(unwrap(A)^unwrap(x))
+Base.:^(A::Arr{<:Any, 2}, x::CNum) = wrap(unwrap(A)^unwrap(x))
 # `Arr` has no `similar`; Base generics that `copy` an intermediate (e.g. `/`) need this.
 Base.copy(x::Arr) = wrap(copy(unwrap(x)))
 Base.inv(A::Arr{T, 2}) where {T} = Arr{T, 2}(inv(unwrap(A)))
@@ -209,33 +229,39 @@ LinearAlgebra.det(A::Arr{T, 2}) where {T} = T(det(unwrap(A)))
 Base.adjoint(A::Arr{T, 2}) where {T} = Arr{T, 2}(adjoint(unwrap(A)))
 Base.adjoint(A::Arr{T, 1}) where {T} = Arr{T, 2}(adjoint(unwrap(A)))
 function LinearAlgebra.norm(A::Arr{T}) where {T}
-    return if is_wrapper_type(T)
+    return if T <: SymbolicScalar
+        Num(norm(unwrap(A)), Val(false))
+    elseif is_wrapper_type(T)
         T(norm(unwrap(A)))
     else
         norm(unwrap(A))
     end
 end
 function LinearAlgebra.norm(A::Arr{T}, p::Num) where {T}
-    return if is_wrapper_type(T)
+    return if T <: SymbolicScalar
+        Num(norm(unwrap(A), unwrap(p)), Val(false))
+    elseif is_wrapper_type(T)
         T(norm(unwrap(A), unwrap(p)))
     else
         norm(unwrap(A), unwrap(p))
     end
 end
 function LinearAlgebra.norm(A::Arr{T}, p::Real) where {T}
-    return if is_wrapper_type(T)
+    return if T <: SymbolicScalar
+        Num(norm(unwrap(A), unwrap(p)), Val(false))
+    elseif is_wrapper_type(T)
         T(norm(unwrap(A), unwrap(p)))
     else
         norm(unwrap(A), unwrap(p))
     end
 end
 
-# A scalarized vector is an ordinary `AbstractVector{<:Num}`, not an `Arr`, so it
+# A scalarized vector is an ordinary `AbstractVector{<:SymbolicScalar}`, not an `Arr`, so it
 # missed the methods above and fell into the generic implementation, which expands
 # to `sqrt(sum(abs2, v))`. That is a different expression: the `norm` atom is gone,
 # which matters to anything analysing the result rather than evaluating it.
-function LinearAlgebra.norm(v::AbstractVector{<:Num}, p::Real = 2)
-    return wrap(Symbolics.term(norm, map(unwrap, v), p; type = Real))
+function LinearAlgebra.norm(v::AbstractVector{<:SymbolicScalar}, p::Real = 2)
+    return Num(Symbolics.term(norm, map(unwrap, v), p; type = Real), Val(false))
 end
 
 function SymbolicUtils.scalarize(x::Arr{T, N}, ::Val{toplevel}) where {toplevel, T, N}
@@ -297,7 +323,7 @@ function inplace_builtin(term, outsym)
 end
 
 hasnode(r::Function, y::Arr) = _hasnode(r, y)
-hasnode(r::Union{Num, Arr}, y::Arr) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
+hasnode(r::Union{SymbolicScalar, Arr}, y::Arr) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
 hasnode(r::Arr, y::BasicSymbolic) = SymbolicUtils.query(isequal(unwrap(r)), unwrap(y))
 
 #=

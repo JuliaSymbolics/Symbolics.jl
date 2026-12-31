@@ -864,3 +864,40 @@ end
         @test Nemo.big_primes == cached
     end
 end
+
+@testset "symbolic_solve and Nemo/Groebner extensions on CNum" begin
+    @variables z::Complex w::Complex
+    @test sort_roots(eval.(Symbolics.toexpr.(symbolic_solve(z^2 - 1, z)))) == [-1, 1]
+    @test isequal(Symbolics.unwrap_const(only(symbolic_solve(z, z))), 0)
+
+    roots_im = eval.(Symbolics.toexpr.(symbolic_solve(z^2 + im * z + 1, z)))
+    @test length(roots_im) == 2
+    @test all(r -> isapprox(r^2 + im * r + 1, 0; atol = 1.0e-12), roots_im)
+
+    c_fac, facs = Symbolics.factor_use_nemo(z^2 - 1)
+    @test isone(c_fac)
+    @test length(facs) == 2
+
+    @test Symbolics.is_groebner_basis([z^2 - 1]) isa Bool
+    @test length(Symbolics.groebner_basis([z^2 - 1, w - z])) == 2
+    msols = symbolic_solve([z^2 - 1, w - z], [z, w])
+    @test length(msols) == 2
+end
+
+@testset "Complex cubic and quartic coefficients" begin
+    # The two cube roots in Cardano's formula must be paired on the same branch.
+    @variables x
+    for coeffs in ([1, im, 0, 1], [2 - im, 3im, 1, 1], [5 + 4im, 3 + 3im, -5 + 2im, 4 + 4im], [im, 1, 0, 0, 1], [1 + im, 0, 2im, 1, 2im])
+        n = length(coeffs) - 1
+        poly = sum(c * x^(i - 1) for (i, c) in enumerate(coeffs))
+        roots = ComplexF64.(eval.(Symbolics.toexpr.(symbolic_solve(poly, x))))
+        @test length(roots) == n
+        @test all(r -> abs(evalpoly(r, coeffs)) < 1.0e-10, roots)
+        @test sum(roots) ≈ -coeffs[end - 1] / coeffs[end] atol = 1.0e-10
+    end
+end
+
+@testset "Complex constants in nested sums" begin
+    @variables z::Complex
+    @test Set(ComplexF64.(eval.(Symbolics.toexpr.(symbolic_solve(z * (z - im), z))))) == Set([0, im])
+end

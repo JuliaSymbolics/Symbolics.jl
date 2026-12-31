@@ -157,7 +157,7 @@ function semipolynomial_form(exprs::AbstractArray, vars, degree::Real; consts = 
         @warn "Degree for semi-polynomial form should be ≥ 0"
         return fill(SemipolyDictT(), size(exprs)), exprs
     end
-    if any(iswrapped, vars)
+    if any(is_symbolic_wrapped, vars)
         vars = map(unwrap, vars)
     end
     if !(vars isa AbstractSet)
@@ -192,13 +192,14 @@ Returns a tuple of a sparse matrix `A`, and a residual vector `c` such that,
 `A * vars + c` is the same as `exprs`.
 """
 function semilinear_form(exprs::AbstractArray, vars)
+    W = result_wrapper(typeof(exprs), typeof(vars))
     ds, nls = semipolynomial_form(exprs, vars, 1; consts = false)
 
-    idxmap = Dict(v => i for (i, v) in enumerate(vars))
+    idxmap = Dict(unwrap(v) => i for (i, v) in enumerate(vars))
 
     I = Int[]
     J = Int[]
-    V = Num[]
+    V = BasicSymbolic{VartypeT}[]
 
     for (i, d) in enumerate(ds)
         for (k, v) in d
@@ -208,7 +209,7 @@ function semilinear_form(exprs::AbstractArray, vars)
         end
     end
 
-    return sparse(I, J, V, length(exprs), length(vars)), wrap.(nls)
+    return sparse(I, J, wrap_array_as(W, V), length(exprs), length(vars)), wrap_array_as(W, nls)
 end
 
 """
@@ -227,21 +228,22 @@ where `n == length(exprs)` and `m == length(vars)`.
 The result is arranged such that, `A * vars + B * v2 + c` is the same as `exprs`.
 """
 function semiquadratic_form(exprs, vars)
+    W = result_wrapper(typeof(exprs), typeof(vars))
     ds, nls = semipolynomial_form(exprs, vars, 2; consts = false)
 
-    idxmap = Dict(v => i for (i, v) in enumerate(vars))
+    idxmap = Dict(unwrap(v) => i for (i, v) in enumerate(vars))
 
     m, n = length(exprs), length(vars)
     I1 = Int[]
     J1 = Int[]
-    V1 = Num[]
+    V1 = BasicSymbolic{VartypeT}[]
 
     I2 = Int[]
     J2 = Int[]
-    V2 = Num[]
+    V2 = BasicSymbolic{VartypeT}[]
 
     v2_I = Int[]
-    v2_V = Num[]
+    v2_V = BasicSymbolic{VartypeT}[]
 
     for (i, d) in enumerate(ds)
         for (k, v) in d
@@ -275,17 +277,20 @@ function semiquadratic_form(exprs, vars)
         end
     end
 
+    V1 = wrap_array_as(W, V1)
+    V2 = wrap_array_as(W, V2)
+    v2_V = wrap_array_as(result_wrapper(typeof(vars)), v2_V)
 
     #v2 = SparseVector(div(n * (n + 1), 2), v2_I, v2_V) # When it works in the future
     # until then
-    v2 = zeros(Num, div(n * (n + 1), 2))
+    v2 = zeros(eltype(v2_V), div(n * (n + 1), 2))
     v2[v2_I] .= v2_V
 
     return tuple(
         sparse(I1, J1, V1, m, n),
         sparse(I2, J2, V2, m, div(n * (n + 1), 2)),
         v2,
-        wrap.(nls)
+        wrap_array_as(W, nls)
     )
 end
 

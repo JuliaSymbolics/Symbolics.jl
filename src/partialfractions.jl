@@ -19,7 +19,7 @@ end
 """
     partial_frac_decomposition(expr, x)
 
-Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Can't currently handle irrational roots.
+Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Can't currently handle irrational roots. If `x` or the denominator is complex, the denominator is split into linear factors only.
 
 When leading coefficient of the denominator is not 1, it will be factored out and then put back in at the end, often leading to non-integer coefficients in the result. Will return `nothing` if the expression is not a valid polynomial fraction, or if it has irrational roots.
 
@@ -70,6 +70,10 @@ function partial_frac_decomposition(expr, x; warns = true)
         return expr
     end
 
+    if splits_over_complex(B, x)
+        return linear_factor_decomposition(A, collect(facs), leading_coeff, x)
+    end
+
     result = []
     c_idx = 0 # index to keep track of which C subscript to use
     if length(facs) == 1
@@ -93,7 +97,7 @@ function partial_frac_decomposition(expr, x; warns = true)
 
             # cover up method
             other_facs = filter(f -> !isequal(f, fac), facs)
-            numerator = rationalize(unwrap_const(substitute(A / prod((f -> f.expr^f.multiplicity).(other_facs)), Dict(x => fac.root)))) # plug in root to expression without its factor in denominator
+            numerator = rationalize(value(substitute(A / prod((f -> f.expr^f.multiplicity).(other_facs)), Dict(x => fac.root)))) # plug in root to expression without its factor in denominator
             push!(result, numerator / fac.expr^fac.multiplicity)
 
             if fac.multiplicity > 1
@@ -153,31 +157,69 @@ function count_multiplicities(facs)
     return counts
 end
 
+# Over the complex numbers every factor is linear.
+splits_over_complex(expr, x) = !_is_real_symtype(unwrap(expr)) || !_is_real_symtype(unwrap(x))
+
+# Roots with multiplicity. Keeps the given factors, as `symbolic_solve` only factors over the rationals.
+function factored_roots(expr::SymbolicT, x::SymbolicT)
+    any(isequal(x), get_variables(expr)) || return []
+    if iscall(expr) && operation(expr) === (*)
+        return reduce(vcat, [factored_roots(arg, x) for arg in arguments(expr)])
+    elseif iscall(expr) && operation(expr) === (^)
+        base, exponent = arguments(expr)
+        return repeat(factored_roots(base, x), unwrap_const(exponent))
+    end
+    return symbolic_solve(wrap(expr), wrap(x), dropmultiplicity = false)
+end
+
+# With `f = g / (x - r)^m`, the coefficient of `1 / (x - r)^(m - k)` is `g^(k)(r) / k!`.
+function linear_factor_decomposition(A, facs, leading_coeff, x)
+    result = []
+    for fac in facs
+        others = [f.expr^f.multiplicity for f in facs if f !== fac]
+        g = A / prod(others; init = leading_coeff)
+        for k in 0:(fac.multiplicity - 1)
+            coeff = value(substitute(g, Dict(x => fac.root)) / factorial(k))
+            coeff = coeff isa Number ? rationalize(coeff) : wrap(coeff)
+            push!(result, coeff / fac.expr^(fac.multiplicity - k))
+            g = derivative(g, x)
+        end
+    end
+    return sum(result)
+end
+
 # for partial fractions, into linear and irreducible quadratic factors
 function factorize(expr, x; warns = true)
-    roots = symbolic_solve(expr, x, dropmultiplicity = false)
+    over_complex = splits_over_complex(expr, x)
+    roots = over_complex ? factored_roots(unwrap(expr), unwrap(x)) : symbolic_solve(expr, x, dropmultiplicity = false)
 
     counts = count_multiplicities(roots)
     facs = Set()
 
-    for root in keys(counts)
-        if !_iszero(imag(root))
-            fac_expr = expand((x - root) * (x - conj(root)))
-            if _iszero(real(root))
-                # workaround for purely imaginary roots
-                # otherwise, the fac_expr expansion will be real but imag(fac_expr) doesn't evaluate properly
-                fac_expr = imag(root)^2 + x^2
+    for (root, multiplicity) in counts
+        if over_complex
+            push!(facs, Factor(x - wrap(root), wrap(root), multiplicity, x))
+            continue
+        end
+
+        wrapped_root = wrap(root)
+        real_root, imag_root = reim(wrapped_root)
+        if !_iszero(imag_root)
+            fac_expr = if _iszero(real_root)
+                wrap(postprocess_root(unwrap(imag_root^2))) + x^2
+            else
+                expand((x - wrapped_root) * (x - conj(wrapped_root)))
             end
 
             if !_iszero(imag(fac_expr))
                 warns && @warn "Encountered issue with complex irrational roots. Returning nothing."
                 return nothing
             end
-            push!(facs, Factor(real(fac_expr), counts[root], x))
+            push!(facs, Factor(real(fac_expr), multiplicity, x))
             continue
         end
 
-        push!(facs, Factor(x - root, root, counts[root], x))
+        push!(facs, Factor(x - root, root, multiplicity, x))
     end
 
     return facs
