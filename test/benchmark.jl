@@ -1,11 +1,11 @@
 # A little trick for travis
 using PkgBenchmark, Symbolics
 
+include(joinpath(@__DIR__, "benchmark_staging.jl"))
+
 pkgpath = dirname(dirname(pathof(Symbolics)))
 # move it out of the repository so that you can check out different branches
-script = tempname() * ".jl"
-benchpath = joinpath(pkgpath, "benchmark", "benchmarks.jl")
-cp(benchpath, script)
+script = stage_benchmark_suite(pkgpath)
 
 j = judge(pkgpath, "master", retune = true, script = script)
 
