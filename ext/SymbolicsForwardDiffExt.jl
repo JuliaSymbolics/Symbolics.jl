@@ -135,6 +135,11 @@ end
 Base.floor(d::Dual{T, Num}) where {T} = floor(value(d))
 Base.ceil(d::Dual{T, Num}) where {T} = ceil(value(d))
 
+function Base.hypot(d::Dual{T, Num}) where {T}
+    x = value(d)
+    return Dual{T}(hypot(x), Symbolics._abs_derivative(x) * partials(d))
+end
+
 ###################################
 # General Mathematical Operations #
 ###################################
