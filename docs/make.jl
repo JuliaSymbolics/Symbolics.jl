@@ -31,6 +31,10 @@ makedocs(
     authors = "Chris Rackauckas",
     modules = [Symbolics],
     clean = true, doctest = true, linkcheck = true, checkdocs = :public,
+    linkcheck_ignore = [
+        "http://smtlib.cs.uiowa.edu/",
+        "https://openreview.net/forum?id=rJlPdcY38B",
+    ],
     format = Documenter.HTML(
         assets = ["assets/favicon.ico"],
         mathengine = mathengine,
