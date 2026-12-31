@@ -883,3 +883,16 @@ end
     msols = symbolic_solve([z^2 - 1, w - z], [z, w])
     @test length(msols) == 2
 end
+
+@testset "Complex cubic and quartic coefficients" begin
+    # The two cube roots in Cardano's formula must be paired on the same branch.
+    @variables x
+    for coeffs in ([1, im, 0, 1], [2 - im, 3im, 1, 1], [5 + 4im, 3 + 3im, -5 + 2im, 4 + 4im], [im, 1, 0, 0, 1], [1 + im, 0, 2im, 1, 2im])
+        n = length(coeffs) - 1
+        poly = sum(c * x^(i - 1) for (i, c) in enumerate(coeffs))
+        roots = ComplexF64.(eval.(Symbolics.toexpr.(symbolic_solve(poly, x))))
+        @test length(roots) == n
+        @test all(r -> abs(evalpoly(r, coeffs)) < 1.0e-10, roots)
+        @test sum(roots) ≈ -coeffs[end - 1] / coeffs[end] atol = 1.0e-10
+    end
+end
