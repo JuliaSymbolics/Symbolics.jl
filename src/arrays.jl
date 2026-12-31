@@ -77,12 +77,14 @@ SymbolicUtils.getmetadata(x::Arr, t) = SymbolicUtils.getmetadata(unwrap(x), t)
 SymbolicUtils.hasmetadata(x::Arr, t) = SymbolicUtils.hasmetadata(unwrap(x), t)
 SymbolicUtils.infer_vartype(::Type{Arr{T, N}}) where {T, N} = VartypeT
 
-function (s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T, N}
-    return wrap(s(unwrap(x)))
+(s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T, N} = Arr{T, N}(s(unwrap(x)))
+function (s::SymbolicUtils.Substituter)(x::Arr{<:SymbolicScalar, N}) where {N}
+    res = s(unwrap(x))
+    return eltype(symtype(res)) <: Real ? Arr{Num, N}(res) : Arr{CNum, N}(res)
 end
-function (s::SymbolicUtils.Substituter)(x::Arr{T, N}) where {T <: Union{SymbolicScalar, Complex{Num}}, N}
-    return wrap(s(unwrap(x)))
-end
+(s::RealSubstituter)(x::Arr{Num, N}) where {N} = Arr{Num, N}(s(unwrap(x)))
+(s::RealSubstituter)(ex::AbstractArray{Num}) = map(s, ex)
+(s::RealSubstituter)(ex::SparseArrays.SparseMatrixCSC{Num}) = invoke(s, Tuple{SparseArrays.SparseMatrixCSC}, ex)
 function (s::SymbolicUtils.Substituter)(ex::AbstractArray{<:Union{SymbolicScalar, Complex{Num}}})
     return promote_array_eltype([s(x) for x in ex])
 end
@@ -201,20 +203,21 @@ function Base.:(\)(
     return wrap(unwrap(A) \ unwrap(b))
 end
 
-Base.ifelse(x::Num, y::Arr{T, N}, z) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y, z::Arr{T, N}) where {T, N} = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+wrap_array_as(::Type{W}, x::SymbolicT, ::Val{N}) where {W <: SymbolicScalar, N} = Arr{W, N}(x)
+wrap_array_as(::Type{SymbolicT}, x, ::Val) = wrap(x)
+
 function Base.ifelse(x::Num, y::Arr, z::Arr)
     size(y) == size(z) || error("Both branches of `ifelse` must have the same shape.")
     return Arr(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 end
-Base.ifelse(x::Num, y::Arr{T, N}, z::Num) where {T, N} =
-    T <: SymbolicScalar ? Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::Num, z::Arr{T, N}) where {T, N} =
-    T <: SymbolicScalar ? Arr{T, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::Arr{T, N}, z::CNum) where {T, N} =
-    T <: SymbolicScalar ? Arr{CNum, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y::CNum, z::Arr{T, N}) where {T, N} =
-    T <: SymbolicScalar ? Arr{CNum, N}(ifelse(unwrap(x), unwrap(y), unwrap(z))) : wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+for Z in (Any, Num, CNum)
+    @eval begin
+        Base.ifelse(x::Num, y::Arr{T, N}, z::$Z) where {T, N} =
+            wrap_array_as(result_wrapper(T, typeof(z)), ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(N))
+        Base.ifelse(x::Num, y::$Z, z::Arr{T, N}) where {T, N} =
+            wrap_array_as(result_wrapper(typeof(y), T), ifelse(unwrap(x), unwrap(y), unwrap(z)), Val(N))
+    end
+end
 
 Base.exp(A::Arr{T, 2}) where {T} = Arr{T, 2}(exp(unwrap(A)))
 Base.:^(A::Arr{<:Any, 2}, x::Num) = wrap(unwrap(A)^unwrap(x))

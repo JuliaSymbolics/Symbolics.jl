@@ -305,13 +305,9 @@ SymbolicIndexingInterface.symbolic_type(::Type{CNum}) = ScalarSymbolic()
 SymbolicIndexingInterface.hasname(x::CNum) = hasname(unwrap(x))
 SymbolicIndexingInterface.getname(x::CNum) = getname(unwrap(x))
 
-function (s::SymbolicUtils.Substituter)(x::CNum)
-    return wrap(s(unwrap(x)))
-end
-
-Base.exp(A::Matrix{CNum}) = wrap(exp(SConst(A)))
+Base.exp(A::Matrix{CNum}) = Arr{CNum, 2}(exp(SConst(A)))
 
 function linear_expansion(t, x::CNum)
     a, b, islinear = linear_expansion(t, unwrap(x))
-    return wrap(a), wrap(b), islinear
+    return wrap_expansion(t, a), wrap_expansion(t, b), islinear
 end

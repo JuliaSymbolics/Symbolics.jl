@@ -586,7 +586,7 @@ end
     @test isequal(c_mixed, CNum[yr, zc])
 
     A1, B2, v2, cq = semiquadratic_form([xr^2 + yr, im * xr^2 + zc], [xr])
-    @test eltype(A1) === Num
+    @test eltype(A1) === CNum
     @test eltype(B2) === CNum
     @test v2 isa Vector{Num}
     @test cq isa Vector{CNum}

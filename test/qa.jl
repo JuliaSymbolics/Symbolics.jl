@@ -6,7 +6,7 @@ basic_symbolic = symbolic_utils.BasicSymbolic{symbolic_utils.SymReal}
 basic_symbolic_wrapper = getfield(parentmodule(basic_symbolic), nameof(basic_symbolic))
 
 const QUALIFIED_ACCESS_IGNORE = (
-    :BlasInt, :Cartesian, :Experimental, :ParseError, :ReshapedArray,
+    :BlasInt, :Cartesian, :DefaultSubstituter, :Experimental, :ParseError, :ReshapedArray,
     :Unknown, :acos, :acosh, :alignment, :asin, :atanh, :checknonsingular,
     :cos, :decompose, :diffrule, :diffrules, :eval, :getdoc, :lgamma, :log,
     :log10, :log1p, :log2, :max, :min, :nocolor, :pow, :power_by_squaring,

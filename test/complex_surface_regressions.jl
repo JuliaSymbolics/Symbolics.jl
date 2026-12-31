@@ -818,8 +818,8 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test (z ∈ zv_arr) isa SymbolicUtils.BasicSymbolic
 
         a_zx, b_zx, islin_zx = Symbolics.linear_expansion(z * x + y, z)
-        @test islin_zx && Symbolics.wrap(a_zx) isa Num && isequal(Symbolics.wrap(a_zx), x)
-        @test Symbolics.wrap(b_zx) isa Num && isequal(Symbolics.wrap(b_zx), y)
+        @test islin_zx && a_zx isa CNum && isequal(a_zx, x)
+        @test b_zx isa CNum && isequal(b_zx, y)
         a_re, b_re, islin_re = Symbolics.linear_expansion(real((1 + 2im) * x + z), x)
         @test islin_re && isone(a_re) && isequal(b_re, real(z))
         a_im, b_im, islin_im = Symbolics.linear_expansion(imag((1 + 2im) * x + z), x)
@@ -842,5 +842,56 @@ _reg_cplx_fn(x::Complex) = abs2(x)
         @test Dn(cart) isa Complex{Num}
         @test Symbolics.rename(Complex(z), :z_renamed) isa Complex{Num}
         @test Symbolics.SymbolicIndexingInterface.symbolic_evaluate(cart, Dict(a => 1.0, b => 2.0)) == 1.0 + 2.0im
+    end
+
+    @testset "simplify and expand narrow exactly real results to Num" begin
+        @variables x::Real y::Real z::Complex
+        for f in (simplify, expand)
+            for (ex, expected) in (
+                    ((im * x)^2, -x^2),
+                    (im * im * x, -x),
+                    ((1 + im) * x + (1 - im) * x, 2x),
+                    ((im * x)^2 + (im * y)^2, -x^2 - y^2),
+                )
+                result = f(ex)
+                @test result isa Num
+                @test isequal(f(result - expected), 0)
+            end
+            for ex in (im * x, z + conj(z), 2z + z, (2.0 - 0.0im) * x, sqrt((im * x)^2))
+                @test f(ex) isa CNum
+            end
+        end
+        @test simplify_fractions((im * x)^2 / x) isa Num
+    end
+
+    @testset "result types follow from the input types" begin
+        @variables x::Real y::Real z::Complex w::Complex
+        xs, zs = [x, y], [z, w]
+        real_rules, complex_rules = Dict(x => 2.0), Dict(x => 2.0im)
+        for f in (simplify, expand, simplify_fractions, expand_derivatives)
+            @test @inferred(f(x * y)) isa Num
+            @test @inferred(Symbolics.SymbolicScalar, f(z * w)) isa CNum
+        end
+        @test @inferred(Symbolics.gradient(x^2 * y, xs)) isa Vector{Num}
+        @test @inferred(Symbolics.gradient(z^2 * w, zs)) isa Vector{CNum}
+        @test @inferred(Symbolics.jacobian(xs, xs)) isa Matrix{Num}
+        @test @inferred(Symbolics.jacobian([im * x, z], xs)) isa Matrix{CNum}
+        @test @inferred(Symbolics.hessian(x^2 * y, xs)) isa Matrix{Num}
+        @test @inferred(Symbolics.sparsejacobian(xs, xs)) isa SparseMatrixCSC{Num, Int}
+        @test @inferred(Symbolics.sparsehessian(x^2 * y, xs)) isa SparseMatrixCSC{Num, Int}
+        @test @inferred(semilinear_form([x + y], xs)) isa Tuple{SparseMatrixCSC{Num, Int}, Vector{Num}}
+        @test @inferred(Symbolics.linear_expansion(x * y, x)) isa Tuple{Num, Num, Bool}
+        @test @inferred(Symbolics.linear_expansion(z * x, x)) isa Tuple{CNum, CNum, Bool}
+        @test @inferred(substitute(x * y, real_rules)) isa Num
+        @test @inferred(Symbolics.SymbolicScalar, substitute(x * y, complex_rules)) isa CNum
+        @test @inferred(substitute(xs, real_rules)) isa Vector{Num}
+        @test @inferred(substitute(sparse([x 0; 0 y]), real_rules)) isa SparseMatrixCSC{Num, Int}
+        # Folding can leave the real line, so the result type depends on the value.
+        root = substitute(Num(Symbolics.ssqrt(x)), Dict(x => -4); fold = Val(true))
+        @test root isa CNum && isequal(root, 2.0im)
+        @test isequal(substitute([Num(Symbolics.ssqrt(x)), y], Dict(x => -4); fold = Val(true)), [2.0im, y])
+        @test @inferred(ifelse(x > y, x, 1)) isa Num
+        @test @inferred(ifelse(x > y, x, 1im)) isa CNum
+        @test @inferred(exp([z w; w z])) isa Symbolics.Arr{CNum, 2}
     end
 end

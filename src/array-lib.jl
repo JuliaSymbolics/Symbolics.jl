@@ -220,7 +220,7 @@ for T in (LinearAlgebra.Adjoint, LinearAlgebra.Transpose)
 end
 
 Base.exp(m::Matrix{Num}) = Arr{Num, 2}(exp(SConst(m)))
-Base.exp(m::Matrix{Complex{Num}}) = wrap(exp(SConst(m)))
+Base.exp(m::Matrix{Complex{Num}}) = Arr{CNum, 2}(exp(SConst(m)))
 
 function Base.transpose(x::Arr{T, N}) where {T, N}
     return Arr{T, 2}(Base.transpose(unwrap(x)))
@@ -332,13 +332,9 @@ end
 # `log(det(x))` because the two differ for a negative determinant.
 for fname in (:tr, :logdet)
     @eval @wrapped function LinearAlgebra.$fname(x::AbstractMatrix)
-        return if x isa Union{BasicSymbolic{VartypeT}, AbstractArray{BasicSymbolic{VartypeT}}}
-            cx = Const{VartypeT}(x)
-            retT = promote_symtype(LinearAlgebra.$fname, symtype(cx))
-            Term{VartypeT}(LinearAlgebra.$fname, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
-        else
-            LinearAlgebra.$fname(x)
-        end
+        cx = Const{VartypeT}(x)
+        retT = promote_symtype(LinearAlgebra.$fname, symtype(cx))
+        return Term{VartypeT}(LinearAlgebra.$fname, SArgsT((cx,)); type = retT, shape = SymbolicUtils.ShapeVecT())
     end
     @eval SymbolicUtils.promote_shape(::typeof(LinearAlgebra.$fname), @nospecialize(sh::SymbolicUtils.ShapeT)) = SymbolicUtils.ShapeVecT()
 end

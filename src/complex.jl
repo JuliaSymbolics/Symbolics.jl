@@ -23,6 +23,79 @@ function wrap(x::SymbolicT)
 end
 wrap(x::Complex{Num}) = x
 
+"""
+    narrow_real(x::SymbolicT)
+
+Drop exactly zero imaginary parts from the coefficients of a sum or product, so that e.g.
+`(-1 + 0im) * x^2` becomes the real `-x^2`. Returns `x` unchanged unless the whole
+expression becomes real. Floating-point coefficients keep their (signed) zero imaginary part.
+"""
+function narrow_real(x::SymbolicT)::SymbolicT
+    _is_real_symtype(x) && return x
+    if SymbolicUtils.isconst(x)
+        val = unwrap_const(x)
+        val isa Complex{<:Union{Integer, Rational}} && iszero(imag(val)) || return x
+        return Const{VartypeT}(real(val))
+    end
+    iscall(x) || return x
+    op = operation(x)
+    op === (+) || op === (*) || return x
+    args = SArgsT()
+    for arg in arguments(x)
+        narrowed = narrow_real(arg)
+        _is_real_symtype(narrowed) || return x
+        push!(args, narrowed)
+    end
+    return op === (+) ? SymbolicUtils.add_worker(VartypeT, args) : SymbolicUtils.mul_worker(VartypeT, args)
+end
+
+"""
+    result_wrapper(Ts::Type...)
+
+The wrapper of a value computed from inputs of types `Ts`: `Num` if all are real, `CNum` if
+all are numeric, and `SymbolicT` if the domain of an input is only known from its value.
+Array types count as their element type.
+"""
+result_wrapper(::Type{<:Real}) = Num
+result_wrapper(::Type{<:Number}) = CNum
+result_wrapper(::Type) = SymbolicT
+result_wrapper(::Type{<:AbstractArray{T}}) where {T} = result_wrapper(T)
+result_wrapper(::Type{T}, ::Type{S}) where {T, S} = join_wrappers(result_wrapper(T), result_wrapper(S))
+
+join_wrappers(::Type{Num}, ::Type{Num}) = Num
+join_wrappers(::Type{<:SymbolicScalar}, ::Type{<:SymbolicScalar}) = CNum
+join_wrappers(::Type, ::Type) = SymbolicT
+
+"""
+    wrap_as(W, x)
+
+Wrap `x` in the wrapper `W` returned by [`result_wrapper`](@ref). `W === SymbolicT` falls
+back to [`wrap`](@ref), which looks at the value. Throws an `InexactError` if `W === Num`
+and `x` is not known to be real.
+"""
+function wrap_as(::Type{Num}, x::SymbolicT)
+    narrowed = narrow_real(x)
+    _is_real_symtype(narrowed) || throw(InexactError(:Num, Num, x))
+    return Num(narrowed, Val(false))
+end
+wrap_as(::Type{CNum}, x::SymbolicT) = CNum(x, Val(false))
+wrap_as(::Type{W}, x::Number) where {W <: SymbolicScalar} = wrap_as(W, Const{VartypeT}(unwrap(x)))
+wrap_as(::Type{SymbolicT}, x) = wrap(x)
+
+wrap_array_as(::Type{W}, xs::AbstractArray{SymbolicT}) where {W <: SymbolicScalar} =
+    map(x -> wrap_as(W, x), xs)
+wrap_array_as(::Type{SymbolicT}, xs::AbstractArray{SymbolicT}) = wrap_symbolic_array(xs)
+
+"""
+    wrap_scalar(x::SymbolicT)
+
+Wrap a numeric scalar in `Num` if it is known to be real, and in `CNum` otherwise.
+"""
+function wrap_scalar(x::SymbolicT)
+    x = narrow_real(x)
+    return _is_real_symtype(x) ? Num(x, Val(false)) : CNum(x, Val(false))
+end
+
 function promote_array_eltype(res::AbstractArray)
     (isempty(res) || isconcretetype(eltype(res))) && return res
     T = mapreduce(typeof, promote_type, res)

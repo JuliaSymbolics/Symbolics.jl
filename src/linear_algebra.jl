@@ -146,8 +146,8 @@ function __solve(a::SymbolicT, b::SymbolicT, simplify::Bool)
     end
     return a \ -b
 end
-function __solve(a::SymbolicScalar, b::SymbolicScalar, simplify::Bool)
-    return wrap(__solve(unwrap(a), unwrap(b), simplify))
+function __solve(a::T, b::S, simplify::Bool) where {T <: SymbolicScalar, S <: SymbolicScalar}
+    return wrap_as(result_wrapper(T, S), __solve(unwrap(a), unwrap(b), simplify))
 end
 
 symbolic_linear_solve(eq::Equation, var::T; x...) where {T <: AbstractArray} = symbolic_linear_solve([eq], var; x...)
@@ -293,8 +293,12 @@ When `islinear`, return `a` and `b` such that `a * x + b == t`. Instead of calli
 """
 function linear_expansion(t, x::Num)
     a, b, islin = linear_expansion(t, unwrap(x))
-    return wrap(a), wrap(b), islin
+    return wrap_expansion(t, a), wrap_expansion(t, b), islin
 end
+
+# The coefficients have the domain of `t`, which an `Equation` or `SymbolicT` only knows by value.
+wrap_expansion(::T, coeff) where {T <: Number} = wrap_as(result_wrapper(T), coeff)
+wrap_expansion(t, coeff) = wrap_scalar(coeff)
 
 @inline function linear_expansion(t, x::SymbolicT)
     return LinearExpander(x)(unwrap(t))
@@ -485,7 +489,9 @@ function (lex::LinearExpander)(t::SymbolicT; need_remainder::Bool = true)
                     return a, t, true
                 end
                 b_type = _is_real_symtype(type) ? type :
-                    foldl((T, (kk, vv)) -> promote_type(T, promote_type(symtype(kk), typeof(vv))), b_newdict; init = typeof(coeff))
+                    foldl(b_newdict; init = typeof(coeff)) do T, (term, c)
+                        SymbolicUtils.promote_symtype(+, T, SymbolicUtils.promote_symtype(*, symtype(term), typeof(c)))
+                end
                 b = SymbolicUtils.Add{VartypeT}(coeff, b_newdict; type = b_type, shape)
                 if !isempty(b_extras)
                     push!(b_extras, b)

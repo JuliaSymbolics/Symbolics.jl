@@ -130,9 +130,17 @@ include("wrapper-types.jl")
     include("num.jl")
     include("complex.jl")
 end
-function (s::SymbolicUtils.Substituter)(x::Num)
-    return wrap(s(unwrap(x)))
-end
+
+"""
+Rules whose replacement values are all real, by type.
+"""
+const RealRules = AbstractDict{<:Any, <:Union{Real, AbstractArray{<:Real}}}
+const RealSubstituter = SymbolicUtils.DefaultSubstituter{false, <:RealRules}
+
+(s::SymbolicUtils.Substituter)(x::SymbolicScalar) = wrap_scalar(s(unwrap(x)))
+# Real replacements keep a real expression real, unless folding evaluates a function such as
+# `ssqrt` that is complex for some real arguments.
+(s::RealSubstituter)(x::Num) = wrap_as(Num, s(unwrap(x)))
 
 include("rewrite-helpers.jl")
 
@@ -291,12 +299,12 @@ for T in (Num, CNum, Complex{Num})
         Broadcast.broadcastable(x::$T) = x
     end
 end
-for T in (Num, CNum)
+for (T, wrap_result) in ((Num, x -> wrap_as(Num, x)), (CNum, wrap_scalar))
     @eval begin
-        SymbolicUtils.simplify(n::$T; kw...) = wrap(SymbolicUtils.simplify(unwrap(n); kw...))
-        SymbolicUtils.simplify_fractions(n::$T; kw...) = wrap(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
-        SymbolicUtils.expand(n::$T) = wrap(SymbolicUtils.expand(unwrap(n)))
-        SymbolicUtils.scalarize(x::$T) = wrap(SymbolicUtils.scalarize(unwrap(x)))
+        SymbolicUtils.simplify(n::$T; kw...) = $wrap_result(SymbolicUtils.simplify(unwrap(n); kw...))
+        SymbolicUtils.simplify_fractions(n::$T; kw...) = $wrap_result(SymbolicUtils.simplify_fractions(unwrap(n); kw...))
+        SymbolicUtils.expand(n::$T) = $wrap_result(SymbolicUtils.expand(unwrap(n)))
+        SymbolicUtils.scalarize(x::$T) = $T(SymbolicUtils.scalarize(unwrap(x)))
     end
 end
 SymbolicUtils.simplify(n::Complex{Num}; kw...) = Complex{Num}(SymbolicUtils.simplify(unwrap(n); kw...))

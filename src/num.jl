@@ -252,8 +252,8 @@ ifelse(a > b, c, 0)  # Returns c if a > b, otherwise 0
 ```
 """
 Base.ifelse(x::Num, y, z) = ifelse(unwrap(x), unwrap(y), unwrap(z))
-Base.ifelse(x::Num, y::Num, z) = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
-Base.ifelse(x::Num, y, z::Num) = wrap(ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y::Num, z) = wrap_as(result_wrapper(Num, typeof(z)), ifelse(unwrap(x), unwrap(y), unwrap(z)))
+Base.ifelse(x::Num, y, z::Num) = wrap_as(result_wrapper(typeof(y), Num), ifelse(unwrap(x), unwrap(y), unwrap(z)))
 Base.ifelse(x::Num, y::Num, z::Num) = Num(ifelse(unwrap(x), unwrap(y), unwrap(z)))
 
 Base.promote_rule(::Type{Bool}, ::Type{Num}) = Num

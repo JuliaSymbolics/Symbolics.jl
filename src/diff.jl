@@ -1021,10 +1021,10 @@ function expand_derivatives(O::BasicSymbolic, simplify = false; throw_no_derivat
     end
 end
 function expand_derivatives(n::Num, simplify = false; kwargs...)
-    return Num(expand_derivatives(value(n), simplify; kwargs...))
+    return wrap_as(Num, expand_derivatives(unwrap(n), simplify; kwargs...))
 end
 function expand_derivatives(n::CNum, simplify = false; kwargs...)
-    return wrap(expand_derivatives(value(n), simplify; kwargs...))
+    return wrap_scalar(expand_derivatives(unwrap(n), simplify; kwargs...))
 end
 function expand_derivatives(x::Arr, simplify = false; kwargs...)
     return Arr(expand_derivatives(unwrap(x), simplify; kwargs...))
@@ -1138,10 +1138,13 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 function derivative(O, var; simplify = false, kwargs...)
     d(o) = expand_derivatives(Differential(var)(_diff_raw(o)), simplify; kwargs...)
     return if O isa AbstractArray
-        wrap_symbolic_array(SymbolicT[d(o) for o in O])
+        wrap_array_as(result_wrapper(typeof(O), typeof(var)), SymbolicT[d(o) for o in O])
     else
         wrap(d(O))
     end
+end
+function derivative(O::Union{SymbolicScalar, Complex{Num}}, var::SymbolicScalar; simplify = false, kwargs...)
+    return wrap_scalar(expand_derivatives(Differential(var)(_diff_raw(O)), simplify; kwargs...))
 end
 function derivative(O::Num, var::Num; simplify = false, kwargs...)
     return Num(expand_derivatives(Differential(var)(unwrap(O)), simplify; kwargs...), Val(false))
@@ -1162,8 +1165,9 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function gradient(O, vars::AbstractVector; simplify = false, kwargs...)
-    O = _diff_raw(O)
-    return wrap_symbolic_array(SymbolicT[expand_derivatives(Differential(vars[vi])(O), simplify; kwargs...) for vi in eachindex(vars)])
+    raw = _diff_raw(O)
+    derivs = SymbolicT[expand_derivatives(Differential(vars[vi])(raw), simplify; kwargs...) for vi in eachindex(vars)]
+    return wrap_array_as(result_wrapper(typeof(O), typeof(vars)), derivs)
 end
 
 """
@@ -1250,9 +1254,9 @@ function _normalize_jacobian_args(ops, vars)
 end
 
 function jacobian(ops, vars; simplify = false, kwargs...)
-    ops, vars = _normalize_jacobian_args(ops, vars)
-    _res = jacobian(ops, vars; simplify = simplify, scalarize = Val(false), kwargs...)
-    return wrap_symbolic_array(_res)
+    raw_ops, raw_vars = _normalize_jacobian_args(ops, vars)
+    res = jacobian(raw_ops, raw_vars; simplify = simplify, scalarize = Val(false), kwargs...)
+    return wrap_array_as(result_wrapper(typeof(ops), typeof(vars)), res)
 end
 
 function faster_maybe_scalarize!(arg::Vector)
@@ -1300,6 +1304,7 @@ an array of variable expressions given the sparsity structure.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
+    W = result_wrapper(typeof(ops), typeof(vars))
     ops = faster_maybe_scalarize!(ops)
     vars = faster_maybe_scalarize!(vars)
 
@@ -1309,7 +1314,7 @@ function sparsejacobian_vals(ops::AbstractVector, vars::AbstractVector, I::Abstr
     for (i, j) in zip(I, J)
         push!(exprs, expand_derivatives(Differential(vars[j])(_diff_raw(ops[i])), simplify; kwargs...))
     end
-    return wrap_symbolic_array(exprs)
+    return wrap_array_as(W, exprs)
 end
 
 """
@@ -1478,6 +1483,7 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
+    W = result_wrapper(typeof(O), typeof(vars))
     vars = map(value, vars)
     first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = false, kwargs...)))
     n = length(vars)
@@ -1487,7 +1493,7 @@ function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
             H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
         end
     end
-    return wrap_symbolic_array(H)
+    return wrap_array_as(W, H)
 end
 
 hessian(O, vars::Arr; kwargs...) = hessian(O, collect(vars); kwargs...)
@@ -1598,7 +1604,7 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
-    return isaffine(ex, u) && iszero(wrap(substitute(ex, Dict(u .=> 0))))
+    return isaffine(ex, u) && SU._iszero(substitute(ex, Dict(u .=> 0)))
 end
 
 """
@@ -1616,9 +1622,7 @@ an array of variable expressions.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::Bool = true, kwargs...)
-    op = _diff_raw(op)
-    vars = map(value, vars)
-    S = hessian_sparsity(op, vars, full = full)
+    S = hessian_sparsity(_diff_raw(op), vars, full = full)
     I, J, _ = findnz(S)
 
     exprs = sparsehessian_vals(op, vars, I, J; simplify = simplify, kwargs...)
@@ -1646,6 +1650,7 @@ an array of variable expressions given the sparsity structure.
 All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
+    W = result_wrapper(typeof(op), typeof(vars))
     vars = Symbolics.scalarize(vars)
     op = _diff_raw(op)
 
@@ -1662,7 +1667,7 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
         exprs[k] = expr
         prev_j = j
     end
-    return wrap_symbolic_array(exprs)
+    return wrap_array_as(W, exprs)
 end
 
 #######################################################################################################################

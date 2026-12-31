@@ -406,7 +406,7 @@ function laplace(expr, f, t, F, s; rules = nothing, trig_reduce = false)
 end
 
 function laplace(expr::CNum, f, t, F, s; kwargs...)
-    return wrap(laplace(unwrap(expr), f, t, F, s; kwargs...))
+    return CNum(laplace(unwrap(expr), f, t, F, s; kwargs...))
 end
 
 function laplace(expr::Equation, f, t, F, s; kwargs...)
