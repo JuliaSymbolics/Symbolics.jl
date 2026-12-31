@@ -794,6 +794,22 @@ end
         A_dense64 = Num.(dense_block_system(32))
         ldlt_allocated(A_dense64)
         @test ldlt_allocated(A_dense64) < 30_000_000
+
+        # Float blocks with one zero diagonal: intermediate products must not overflow
+        A_half = Float16[256 512; 512 0]
+        b_half = Float16[-49152, 49152]
+        F_half = ldlt(Num.(A_half))
+        @test F_half.block_sizes == [2]
+        @test isequal(F_half \ Num.(b_half), Num[96, -144])
+        @test isequal(F_half \ Num.([b_half b_half]), Num[96 96; -144 -144])
+
+        A_half3 = Float16[25600 51200 -49152; 51200 0 34000; -49152 34000 -24576]
+        A_half3_sym = Num.(A_half3)
+        A_half3_sym[3, 3] += a
+        F_half3 = ldlt(A_half3_sym)
+        @test F_half3.block_sizes == [2, 1]
+        A_perm = Float64.(A_half3)[F_half3.p, F_half3.p]
+        @test Float64.(Symbolics.value.(F_half3.L[3, 1:2])) ≈ A_perm[1:2, 1:2] \ A_perm[1:2, 3] rtol = 1.0e-2
     end
 
     @testset "ForwardDiff Dual entries preserve generic pivoting and derivatives" begin

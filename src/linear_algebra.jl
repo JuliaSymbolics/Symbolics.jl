@@ -260,6 +260,8 @@ function scaled_float_2x2_block(d11::T, b::T, d22::T) where {T <: Union{Num, Com
     d22_v = standard_numeric_value(d22)
     (d11_v === nothing || b_v === nothing || d22_v === nothing) && return nothing
     (is_inexact_float(d11_v) || is_inexact_float(b_v) || is_inexact_float(d22_v)) || return nothing
+    # Anti-diagonal blocks only need divisions by `b`.
+    iszero(d11_v) && iszero(d22_v) && return nothing
     s = max(abs(real(d11_v)), abs(b_v), abs(real(d22_v)))
     (iszero(s) || !isfinite(s)) && return nothing
     d1 = real(d11_v) / s
@@ -675,7 +677,23 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
         @inbounds D[k, k + 1] = b
         @inbounds D[k + 1, k] = bc
         @inbounds D[k + 1, k + 1] = d22
-        if _iszero(d22)
+        scaled = scaled_float_2x2_block(d11, b, d22)
+        if scaled !== nothing
+            s, d1, bn, d2, det_n = scaled
+            bnc = conj(bn)
+            @inbounds for i in (k + 2):n
+                wik = W[i, k]
+                wik1 = W[i, k + 1]
+                (_iszero(wik) && _iszero(wik1)) && continue
+                l_ik, l_ik1 = ldlt_2x2_solve_row_scaled(s, d1, bn, bnc, d2, det_n, wik, wik1)
+                if !_iszero(l_ik)
+                    L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
+                end
+                if !_iszero(l_ik1)
+                    L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
+                end
+            end
+        elseif _iszero(d22)
             record_assumed_nonzero!(assumed, b)
             @inbounds for i in (k + 2):n
                 wik1 = W[i, k + 1]
@@ -693,42 +711,24 @@ function ldlt_work!(W::Matrix{T}; simplify::Bool = false) where {T <: Union{Num,
                 end
             end
         else
-            scaled = scaled_float_2x2_block(d11, b, d22)
-            if scaled !== nothing
-                s, d1, bn, d2, det_n = scaled
-                bnc = conj(bn)
-                @inbounds for i in (k + 2):n
-                    wik = W[i, k]
-                    wik1 = W[i, k + 1]
-                    (_iszero(wik) && _iszero(wik1)) && continue
-                    l_ik, l_ik1 = ldlt_2x2_solve_row_scaled(s, d1, bn, bnc, d2, det_n, wik, wik1)
-                    if !_iszero(l_ik)
-                        L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
-                    end
-                    if !_iszero(l_ik1)
-                        L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
-                    end
+            det_B = ldlt_2x2_det(d11, b, d22)
+            if simplify
+                det_B = simplify_ldlt_entry(det_B)
+            end
+            record_assumed_nonzero!(assumed, det_B)
+            @inbounds for i in (k + 2):n
+                wik = W[i, k]
+                wik1 = W[i, k + 1]
+                (_iszero(wik) && _iszero(wik1)) && continue
+                num1 = wik * d22 - wik1 * bc
+                num2 = wik1 * d11 - wik * b
+                if !_iszero(num1)
+                    l_ik = ldlt_div(num1, det_B)
+                    L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
                 end
-            else
-                det_B = ldlt_2x2_det(d11, b, d22)
-                if simplify
-                    det_B = simplify_ldlt_entry(det_B)
-                end
-                record_assumed_nonzero!(assumed, det_B)
-                @inbounds for i in (k + 2):n
-                    wik = W[i, k]
-                    wik1 = W[i, k + 1]
-                    (_iszero(wik) && _iszero(wik1)) && continue
-                    num1 = wik * d22 - wik1 * bc
-                    num2 = wik1 * d11 - wik * b
-                    if !_iszero(num1)
-                        l_ik = ldlt_div(num1, det_B)
-                        L[i, k] = simplify ? simplify_ldlt_entry(l_ik) : l_ik
-                    end
-                    if !_iszero(num2)
-                        l_ik1 = ldlt_div(num2, det_B)
-                        L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
-                    end
+                if !_iszero(num2)
+                    l_ik1 = ldlt_div(num2, det_B)
+                    L[i, k + 1] = simplify ? simplify_ldlt_entry(l_ik1) : l_ik1
                 end
             end
         end
@@ -811,7 +811,12 @@ function ldlt_solve_permuted!(F::SymbolicLDLT{T}, y::AbstractVector{T_out}) wher
             bc_val = F.D[k + 1, k]
             d22 = F.D[k + 1, k + 1]
             z1, z2 = y[k], y[k + 1]
-            if _iszero(d22)
+            scaled = scaled_float_2x2_block(d11, b_val, d22)
+            if scaled !== nothing
+                s, d1, bn, d2, det_n = scaled
+                iszero(det_n) && throw(SingularException(k))
+                y[k], y[k + 1] = ldlt_2x2_solve_col_scaled(s, d1, bn, conj(bn), d2, det_n, z1, z2, z0)
+            elseif _iszero(d22)
                 (_iszero(b_val) || _iszero(bc_val)) && throw(SingularException(k))
                 y[k] = _iszero(z2) ? z0 : ldlt_div(z2, bc_val)
                 if !(_iszero(d11) || _iszero(y[k]))
@@ -819,19 +824,12 @@ function ldlt_solve_permuted!(F::SymbolicLDLT{T}, y::AbstractVector{T_out}) wher
                 end
                 y[k + 1] = _iszero(z1) ? z0 : ldlt_div(z1, b_val)
             else
-                scaled = scaled_float_2x2_block(d11, b_val, d22)
-                if scaled !== nothing
-                    s, d1, bn, d2, det_n = scaled
-                    iszero(det_n) && throw(SingularException(k))
-                    y[k], y[k + 1] = ldlt_2x2_solve_col_scaled(s, d1, bn, conj(bn), d2, det_n, z1, z2, z0)
-                else
-                    det_B = ldlt_2x2_det(d11, b_val, d22)
-                    _iszero(det_B) && throw(SingularException(k))
-                    num1 = d22 * z1 - b_val * z2
-                    num2 = d11 * z2 - bc_val * z1
-                    y[k] = _iszero(num1) ? z0 : ldlt_div(num1, det_B)
-                    y[k + 1] = _iszero(num2) ? z0 : ldlt_div(num2, det_B)
-                end
+                det_B = ldlt_2x2_det(d11, b_val, d22)
+                _iszero(det_B) && throw(SingularException(k))
+                num1 = d22 * z1 - b_val * z2
+                num2 = d11 * z2 - bc_val * z1
+                y[k] = _iszero(num1) ? z0 : ldlt_div(num1, det_B)
+                y[k + 1] = _iszero(num2) ? z0 : ldlt_div(num2, det_B)
             end
         end
         k += bs
