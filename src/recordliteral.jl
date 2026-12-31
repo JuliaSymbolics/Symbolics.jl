@@ -10,11 +10,11 @@ Argument types which mark a constructor call as symbolic, causing it to build a
 [`RecordLiteral`](@ref) rather than calling the struct's own constructor.
 """
 const RecordLiteralArg = Union{
-    Num, Arr, SymStruct, SymbolicT,
+    Num, CNum, Arr, SymStruct, SymbolicT,
     # An array of symbolics is a symbolic argument too, the same way `@register_symbolic`
     # treats one. Without this a field written as `[1.0, q]` is taken for a concrete
     # vector and the struct's own constructor tries to convert `q` to the field's type.
-    AbstractArray{<:Union{Num, SymbolicT, SymStruct}},
+    AbstractArray{<:Union{Num, CNum, SymbolicT, SymStruct}},
 }
 
 """
@@ -182,7 +182,7 @@ function check_record_field_symtype(::Type{T}, i::Int, aT) where {T}
         # A container of symbolics says nothing about what its elements stand for - the
         # symtype lives on each element, not on the container - so there is nothing to
         # check against the field. Containers of ordinary values still are checked.
-        ae <: Union{Num, SymbolicT, SymStruct} && return nothing
+        ae <: Union{Num, CNum, SymbolicT, SymStruct} && return nothing
         ae <: fe || fe <: ae || throw(
             ArgumentError(
                 LazyString(

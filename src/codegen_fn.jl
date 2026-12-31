@@ -210,7 +210,7 @@ function codegen_function(
 end
 
 function codegen_function(
-        ir::IRStructure{VartypeT}, expr::Union{Arr, Num, CallAndWrap, SymStruct},
+        ir::IRStructure{VartypeT}, expr::Union{Arr, Num, CNum, Complex{Num}, CallAndWrap, SymStruct},
         args::Vector, opts::CodegenFunctionOptions
     )
     return codegen_function(ir, unwrap(expr), args, opts)

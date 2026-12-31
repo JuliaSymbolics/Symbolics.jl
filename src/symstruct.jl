@@ -616,7 +616,7 @@ function symstruct_field_getindex(s::SymStruct{T}, ::Val{field}, i::Integer) whe
         return getindex(SymbolicGetproperty{T, field}()(s), i)
     end
     fval = SymbolicGetproperty{T, field}()(s)
-    if fval isa Num
+    if fval isa SymbolicScalar
         return unwrap(fval)
     elseif fval isa SymbolicT
         return fval

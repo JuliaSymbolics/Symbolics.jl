@@ -39,6 +39,25 @@ function get_roots_deg2(expression, x)
     return [root1, root2]
 end
 
+"""
+    cardano_cube_roots(Q, R)
+
+The cube roots `S` and `T` of `R ± √(Q^3 + R^2)` in Cardano's formula, which must satisfy
+`S * T == -Q`. The cube roots of `scbrt` do so for real `Q` and `R`. For complex constants
+their branches are independent, so `T` follows from the larger, and hence nonzero, root `S`.
+"""
+function cardano_cube_roots(Q, R)
+    D = term(ssqrt, Q^3 + R^2)
+    plus, minus = R + D, R - D
+    q, r = symbolic_to_float(Q), symbolic_to_float(R)
+    if !(q isa Number && r isa Number) || (q isa Real && r isa Real) || (iszero(q) && iszero(r))
+        return term(scbrt, plus), term(scbrt, minus)
+    end
+    larger = abs(symbolic_to_float(plus)) >= abs(symbolic_to_float(minus)) ? plus : minus
+    S = term(scbrt, larger)
+    return S, -Q / S
+end
+
 function get_roots_deg3(expression, x)
     subs, filtered_expr = filter_poly(expression, x)
     coeffs, constant = polynomial_coeffs(filtered_expr, [x])
@@ -51,8 +70,7 @@ function get_roots_deg3(expression, x)
     Q = (((3 * a * c) - b^2)) / (9a^2)
     R = ((9 * a * b * c - ((27 * (a^2) * d) + 2b^3))) / (54a^3)
 
-    S = term(scbrt, (R + term(ssqrt, (Q^3 + R^2))))
-    T = term(scbrt, (R - term(ssqrt, (Q^3 + R^2))))
+    S, T = cardano_cube_roots(Q, R)
 
     root1 = S + T - (b / (3 * a))
     root2 = -((S + T) / 2) - exact_div(b, 3 * a) + (im * (term(ssqrt, 3)) / 2) * (S - T)
