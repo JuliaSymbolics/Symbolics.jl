@@ -204,6 +204,23 @@ end
     @test isequal(unwrap_const.(bvec), [0])
 end
 
+@testset "array `linear_expansion` returns no `#undef` entries" begin
+    @variables a b
+    A, bvec, islin = Symbolics.linear_expansion([2a + 1 ~ 0, a * b ~ 0, b ~ 0], [a, b])
+    @test !islin
+    @test all(isassigned(A, i) for i in eachindex(A))
+    @test all(isassigned(bvec, i) for i in eachindex(bvec))
+    @test isequal(unwrap_const.(A[:, 1]), [-2, 0, 0])
+    @test isequal(bvec, [-1, -a * b, -b])
+
+    A, bvec, islin = Symbolics.linear_expansion([a + 1 ~ 0, a * b ~ 0], [a, b])
+    @test !islin
+    @test all(isassigned(A, i) for i in eachindex(A))
+    @test all(isassigned(bvec, i) for i in eachindex(bvec))
+    @test isequal(unwrap_const.(A), [-1 0; 0 0])
+    @test isequal(bvec, [-1, -a * b])
+end
+
 @testset "array `linear_expansion` with `get_linear_expander_of`" begin
     @variables a b
 
