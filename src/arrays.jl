@@ -243,7 +243,8 @@ function SymbolicUtils.scalarize(x::Arr{T, N}, ::Val{toplevel}) where {toplevel,
     if is_wrapper_type(T)
         scal = map(T, scal)
     elseif T === Equation && !(scal isa AbstractArray{Equation})
-        scal = map!(_wrap_equation, similar(scal, Equation), scal)
+        isempty(scal) && return similar(scal, Equation)
+        scal = map(_wrap_equation, scal)
     end
     return scal
 end

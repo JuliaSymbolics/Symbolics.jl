@@ -8,10 +8,10 @@ inner_unwrap(x) = x isa AbstractArray ? unwrap.(x) : x
 # Indexing a lazy broadcast yields a binary term. A folded result can
 # already contain equations, and a slice still needs its array wrapper.
 function _wrap_equation(x)
-    if iscall(x) && operation(x) === (~) && length(arguments(x)) == 2
-        return Equation(arguments(x)...)
+    return @match x begin
+        BSImpl.Term(; f, args) && if f === (~) && length(args) == 2 end => Equation(args[1], args[2])
+        _ => wrap(unwrap_const(x))
     end
-    return wrap(unwrap_const(x))
 end
 
 function wrapper_fn_from_idxs(x::Arr{T, N}, idxs...) where {T, N}

@@ -60,6 +60,10 @@ Create an [`Equation`](@ref) out of two [`Num`](@ref) instances, or a
 
 For symbolic arrays, `A .~ B` creates a lazy array of equations. Indexing it
 with an integer or a symbolic integer gives the corresponding `Equation`.
+If substitution folds the broadcast into stored equations, an unresolved
+symbolic index remains a symbolic array access.
+With complex elements, the broadcast produces one equation per element,
+including when scalar `~` would split the real and imaginary parts.
 
 # Examples
 

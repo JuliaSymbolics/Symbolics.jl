@@ -30,8 +30,10 @@ Symbolics.option_to_metadata_type(::Val{:test_meta}) = TestMetaT
     @test (A .~ 3t) isa AbstractMatrix{Equation}
     @test isequal((A .~ 3t)[2, 1], A[2, 1] ~ 3t)
     rules = Dict(x => [1, 2], y => [2, 3])
-    @test isequal(substitute(x .~ y, rules; fold = Val(true))[1], 1 ~ 2)
-    @test isequal(collect(substitute(x .~ y, rules; fold = Val(true))), [1 ~ 2, 2 ~ 3])
+    folded = substitute(x .~ y, rules; fold = Val(true))
+    @test isequal(folded[1], 1 ~ 2)
+    @test isequal(collect(folded), [1 ~ 2, 2 ~ 3])
+    @test isequal(unwrap_const(substitute(folded[i], i => 1; fold = Val(true))), 1 ~ 2)
     D = Differential(t)
     @test isequal(collect(D.(x) .~ x), [D(x[j]) ~ x[j] for j in 1:2])
     @test (A ~ A) isa Equation
@@ -40,6 +42,22 @@ Symbolics.option_to_metadata_type(::Val{:test_meta}) = TestMetaT
     @test operation((~).(b)[i]) === (~)
     @test isequal(only(arguments((~).(b)[i])), b[i])
     @test isequal(scalarize((~).(b)[i], Val(true)), ~b[i])
+end
+
+equation_array(x) = [v ~ v for v in x]
+@register_array_symbolic equation_array(x::AbstractVector) begin
+    size = size(x)
+    eltype = Equation
+    ndims = 1
+end
+
+@testset "Unresolved equation arrays" begin
+    @variables x[1:2] y[1:2] eqs[1:2]::Equation flag::Bool
+    for a in (equation_array(x), eqs, ifelse(flag, x .~ y, y .~ x))
+        expected = [a[1], a[2]]
+        @test isequal(collect(a), expected)
+        @test isequal(scalarize(a), expected)
+    end
 end
 
 @testset "arrays" begin

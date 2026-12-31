@@ -3,7 +3,9 @@
 ### Behavior changes
 
 - Broadcasting `A .~ B` over symbolic arrays now gives a lazy `Arr{Equation, N}`.
-  Scalar indices return an `Equation`, including when the index is symbolic.
+  Scalar indices into a lazy broadcast return an `Equation`, including when
+  the index is symbolic. If substitution folds the broadcast into stored
+  equations, an unresolved symbolic index remains a symbolic array access.
   Code dispatching on the old `Arr{Any, N}` should accept `AbstractArray{Equation, N}`
   or `Arr{Equation, N}` instead. Use `A ~ B` for one array-valued equation.
 
