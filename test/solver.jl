@@ -896,3 +896,8 @@ end
         @test sum(roots) ≈ -coeffs[end - 1] / coeffs[end] atol = 1.0e-10
     end
 end
+
+@testset "Complex constants in nested sums" begin
+    @variables z::Complex
+    @test Set(ComplexF64.(eval.(Symbolics.toexpr.(symbolic_solve(z * (z - im), z))))) == Set([0, im])
+end

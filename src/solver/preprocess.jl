@@ -233,8 +233,10 @@ function _filter_poly(expr, var)
         if oper === (/) || oper === (+)
             for (j, x) in enumerate(monomial)
                 new_subs, new_filtered = _filter_poly(monomial[j], var)
+                monomial[j] = Const{VartypeT}(new_filtered)
                 merge!(subs, new_subs)
             end
+            args[i] = maketerm(typeof(arg), oper, monomial, metadata(arg))
             continue
         end
     end

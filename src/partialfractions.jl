@@ -19,7 +19,7 @@ end
 """
     partial_frac_decomposition(expr, x)
 
-Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Can't currently handle irrational roots.
+Performs partial fraction decomposition for expressions with linear, repeated, or irreducible quadratic factors in the denominator. Can't currently handle irrational roots. If `x` or the denominator is complex, the denominator is split into linear factors only.
 
 When leading coefficient of the denominator is not 1, it will be factored out and then put back in at the end, often leading to non-integer coefficients in the result. Will return `nothing` if the expression is not a valid polynomial fraction, or if it has irrational roots.
 
@@ -68,6 +68,10 @@ function partial_frac_decomposition(expr, x; warns = true)
     # already in partial fraction form
     if length(facs) == 1 && only(facs).multiplicity == 1 && degree(A) <= 1
         return expr
+    end
+
+    if splits_over_complex(B, x)
+        return linear_factor_decomposition(A, collect(facs), leading_coeff, x)
     end
 
     result = []
@@ -153,14 +157,51 @@ function count_multiplicities(facs)
     return counts
 end
 
+# Over the complex numbers every factor is linear.
+splits_over_complex(expr, x) = !_is_real_symtype(unwrap(expr)) || !_is_real_symtype(unwrap(x))
+
+# Roots with multiplicity. Keeps the given factors, as `symbolic_solve` only factors over the rationals.
+function factored_roots(expr::SymbolicT, x::SymbolicT)
+    any(isequal(x), get_variables(expr)) || return []
+    if iscall(expr) && operation(expr) === (*)
+        return reduce(vcat, [factored_roots(arg, x) for arg in arguments(expr)])
+    elseif iscall(expr) && operation(expr) === (^)
+        base, exponent = arguments(expr)
+        return repeat(factored_roots(base, x), unwrap_const(exponent))
+    end
+    return symbolic_solve(wrap(expr), wrap(x), dropmultiplicity = false)
+end
+
+# With `f = g / (x - r)^m`, the coefficient of `1 / (x - r)^(m - k)` is `g^(k)(r) / k!`.
+function linear_factor_decomposition(A, facs, leading_coeff, x)
+    result = []
+    for fac in facs
+        others = [f.expr^f.multiplicity for f in facs if f !== fac]
+        g = A / prod(others; init = leading_coeff)
+        for k in 0:(fac.multiplicity - 1)
+            coeff = value(substitute(g, Dict(x => fac.root)) / factorial(k))
+            coeff = coeff isa Number ? rationalize(coeff) : wrap(coeff)
+            push!(result, coeff / fac.expr^(fac.multiplicity - k))
+            g = derivative(g, x)
+        end
+    end
+    return sum(result)
+end
+
 # for partial fractions, into linear and irreducible quadratic factors
 function factorize(expr, x; warns = true)
-    roots = symbolic_solve(expr, x, dropmultiplicity = false)
+    over_complex = splits_over_complex(expr, x)
+    roots = over_complex ? factored_roots(unwrap(expr), unwrap(x)) : symbolic_solve(expr, x, dropmultiplicity = false)
 
     counts = count_multiplicities(roots)
     facs = Set()
 
     for (root, multiplicity) in counts
+        if over_complex
+            push!(facs, Factor(x - wrap(root), wrap(root), multiplicity, x))
+            continue
+        end
+
         wrapped_root = wrap(root)
         real_root, imag_root = reim(wrapped_root)
         if !_iszero(imag_root)
