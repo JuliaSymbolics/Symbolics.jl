@@ -69,7 +69,7 @@ function parse_expr_to_symbolic end
 parse_expr_to_symbolic(x::Number, mod::Union{Module, AbstractDict}) = x
 
 function parse_expr_to_symbolic(x::Symbol, mod::Module)
-    if isdefined(mod, x)
+    return if isdefined(mod, x)
         getfield(mod, x)
     else
         (@variables $x)[1]
@@ -77,19 +77,19 @@ function parse_expr_to_symbolic(x::Symbol, mod::Module)
 end
 
 function parse_expr_to_symbolic(x::Symbol, dict::AbstractDict)
-    if haskey(dict, x)
+    return if haskey(dict, x)
         dict[x]
     else
         (@variables $x)[1]
     end
 end
 
-function parse_expr_to_symbolic(ex::Expr, mod::Union{Module,AbstractDict})
+function parse_expr_to_symbolic(ex::Expr, mod::Union{Module, AbstractDict})
     if ex.head == :call
         op = ex.args[1]
         args = ex.args[2:end]
         parsed_args = parse_expr_to_symbolic.(args, Ref(mod))
-        
+
         # Handle built-in operators
         if op in (:+, :-, :*, :/, :^)
             if op == :- && length(args) == 1  # Unary minus
@@ -97,7 +97,7 @@ function parse_expr_to_symbolic(ex::Expr, mod::Union{Module,AbstractDict})
             end
             return getfield(Base, op)(parsed_args...)
         end
-        
+
         # Handle common mathematical functions
         math_functions = Dict(
             :sqrt => Base.sqrt,
@@ -110,7 +110,7 @@ function parse_expr_to_symbolic(ex::Expr, mod::Union{Module,AbstractDict})
         if op in keys(math_functions)
             return math_functions[op](parsed_args...)
         end
-        
+
         # Handle oth defined functions or symbols
         if (mod isa Module && isdefined(mod, op)) || (mod isa AbstractDict && haskey(mod, op))
             func = mod isa Module ? getfield(mod, op) : mod[op]
@@ -137,7 +137,7 @@ function parse_expr_to_symbolic(ex::Expr, mod::Union{Module,AbstractDict})
 end
 
 # Handle non-Expr inputs
-parse_expr_to_symbolic(ex, mod::Union{Module,AbstractDict}) = ex
+parse_expr_to_symbolic(ex, mod::Union{Module, AbstractDict}) = ex
 
 """
 ```julia
@@ -165,5 +165,5 @@ The same limitations apply as for the function `parse_expr_to_symbolic`.
 See its docstring for more details.
 """
 macro parse_expr_to_symbolic(ex)
-    :(parse_expr_to_symbolic($ex, @__MODULE__))
+    return :(parse_expr_to_symbolic($ex, @__MODULE__))
 end

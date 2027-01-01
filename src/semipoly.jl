@@ -1,15 +1,110 @@
-
 export semipolynomial_form, semilinear_form, semiquadratic_form, polynomial_coeffs
 
 const SemipolyDictT = Dict{BasicSymbolic{VartypeT}, BasicSymbolic{VartypeT}}
 
+# Flatten fractions in the rational algebraic structure without recursing into
+# opaque terms (such as function calls or array literals), whose `type`/`shape`
+# would be dropped when `SymbolicUtils.flatten_fractions` rebuilds them via
+# `maketerm`.
+function _semipoly_flatten_fractions(x::SymbolicT, cache::Dict{SymbolicT, SymbolicT})::SymbolicT
+    cached = get(cache, x, nothing)
+    cached !== nothing && return cached
+    res = @match x begin
+        BSImpl.Div(; num, den) => begin
+            fnum = _semipoly_flatten_fractions(num, cache)
+            fden = _semipoly_flatten_fractions(den, cache)
+            if fnum === num && fden === den
+                x
+            else
+                combined = fnum / fden
+                @match combined begin
+                    BSImpl.Div(; num = n, den = d) => begin
+                        n2, d2 = SymbolicUtils.quick_cancel(n, d)
+                        (n2 === n && d2 === d) ? combined : (n2 / d2)
+                    end
+                    _ => combined
+                end
+            end
+        end
+        BSImpl.AddMul(; coeff, dict, variant) => begin
+            changed = false
+            isadd_v = variant === SymbolicUtils.AddMulVariant.ADD
+            dens = SArgsT()
+            keys_flat = SArgsT()
+            vals = Number[]
+            sizehint!(keys_flat, length(dict))
+            sizehint!(vals, length(dict))
+            for (k, v) in dict
+                fk = _semipoly_flatten_fractions(k, cache)
+                changed |= fk !== k
+                if isadd_v
+                    @match fk begin
+                        BSImpl.Div(; den) => push!(dens, den)
+                        _ => nothing
+                    end
+                end
+                push!(keys_flat, fk)
+                push!(vals, v)
+            end
+            if isadd_v && !isempty(dens)
+                den = SymbolicUtils.mul_worker(VartypeT, dens)
+                nums = SArgsT()
+                sizehint!(nums, length(keys_flat) + 1)
+                _iszero(coeff) || push!(nums, den * Const{VartypeT}(coeff))
+                div_idx = 1
+                for (fk, v) in zip(keys_flat, vals)
+                    @match fk begin
+                        BSImpl.Div(; num = fn) => begin
+                            _den = dens[div_idx]
+                            dens[div_idx] = _isone(v) ? fn : v * fn
+                            push!(nums, SymbolicUtils.mul_worker(VartypeT, dens))
+                            dens[div_idx] = _den
+                            div_idx += 1
+                        end
+                        _ => push!(nums, _isone(v) ? den * fk : den * (v * fk))
+                    end
+                end
+                num = SymbolicUtils.add_worker(VartypeT, nums)
+                num, den = SymbolicUtils.quick_cancel(num, den)
+                num / den
+            elseif !changed
+                x
+            elseif isadd_v
+                terms = SArgsT()
+                sizehint!(terms, length(keys_flat) + 1)
+                _iszero(coeff) || push!(terms, Const{VartypeT}(coeff))
+                for (fk, v) in zip(keys_flat, vals)
+                    push!(terms, _isone(v) ? fk : v * fk)
+                end
+                SymbolicUtils.add_worker(VartypeT, terms)
+            else
+                terms = SArgsT()
+                sizehint!(terms, length(keys_flat) + 1)
+                _isone(coeff) || push!(terms, Const{VartypeT}(coeff))
+                for (fk, v) in zip(keys_flat, vals)
+                    push!(terms, _isone(v) ? fk : fk^v)
+                end
+                SymbolicUtils.mul_worker(VartypeT, terms)
+            end
+        end
+        BSImpl.Term(; f, args) && if f === (^) && length(args) == 2 end => begin
+            fbase = _semipoly_flatten_fractions(args[1], cache)
+            fbase === args[1] ? x : fbase^args[2]
+        end
+        _ => x
+    end
+    cache[x] = res
+    return res
+end
+
 function canonicalize_poly(poly_to_bs, bs_to_poly, poly, degree, vars::AbstractSet)
     subskeys = SymbolicUtils.PolyVarT[]
     subsvals = SymbolicUtils.PolynomialT[]
+    flatten_cache = Dict{SymbolicT, SymbolicT}()
     for pvar in MP.variables(poly)
         var = poly_to_bs[pvar]
         if isdiv(var)
-            var = SymbolicUtils.flatten_fractions(var)
+            var = _semipoly_flatten_fractions(var, flatten_cache)
         end
         @match var begin
             BSImpl.Div(; num, den) => begin
@@ -57,7 +152,7 @@ function canonicalize_poly(poly_to_bs, bs_to_poly, poly, degree, vars::AbstractS
 end
 
 function _semipoly_query_recurse(ex::SymbolicT)
-    @match ex begin
+    return @match ex begin
         BSImpl.Term(; f, args) && if f === getindex && hasmetadata(args[1], VariableSource) end => false
         _ => true
     end
@@ -86,7 +181,7 @@ function semipolynomial_form(expr, vars, degree::Real; consts = true)
         v isa BasicSymbolic{VartypeT} || continue
         @match v begin
             BSImpl.Term(; f, args) && if f === getindex end => push!(vars, args[1])
-            _ => nothing 
+            _ => nothing
         end
     end
     expr = unwrap(expr)
@@ -110,12 +205,16 @@ function semipolynomial_form(expr, vars, degree::Real; consts = true)
     for t in MP.terms(poly)
         is_monomial_in_vars = true
         monomial_degree = 0
-        true_monomial = SymbolicUtils.MonomialT()
-        coeff_monomial = SymbolicUtils.MonomialT()
+        true_monomial = MP.constant_monomial(SymbolicUtils.MonomialT)
+        coeff_monomial = MP.constant_monomial(SymbolicUtils.MonomialT)
         for (i, exp) in enumerate(MP.exponents(t))
             iszero(exp) && continue
             monomial_degree += in_vars_mask[i] * exp
-            MA.operate!(*, in_vars_mask[i] ? true_monomial : coeff_monomial, MP.variables(t)[i] ^ exp)
+            if in_vars_mask[i]
+                true_monomial = MA.operate!!(*, true_monomial, MP.variables(t)[i]^exp)
+            else
+                coeff_monomial = MA.operate!!(*, coeff_monomial, MP.variables(t)[i]^exp)
+            end
             is_monomial_in_vars &= !nonpoly_mask[i]
         end
         if is_monomial_in_vars && monomial_degree <= degree
@@ -191,7 +290,7 @@ Returns a tuple of a sparse matrix `A`, and a residual vector `c` such that,
 function semilinear_form(exprs::AbstractArray, vars)
     ds, nls = semipolynomial_form(exprs, vars, 1; consts = false)
 
-    idxmap = Dict(v=>i for (i, v) in enumerate(vars))
+    idxmap = Dict(v => i for (i, v) in enumerate(vars))
 
     I = Int[]
     J = Int[]
@@ -205,7 +304,7 @@ function semilinear_form(exprs::AbstractArray, vars)
         end
     end
 
-    sparse(I,J,V, length(exprs), length(vars)), wrap.(nls)
+    return sparse(I, J, V, length(exprs), length(vars)), wrap.(nls)
 end
 
 """
@@ -226,7 +325,7 @@ The result is arranged such that, `A * vars + B * v2 + c` is the same as `exprs`
 function semiquadratic_form(exprs, vars)
     ds, nls = semipolynomial_form(exprs, vars, 2; consts = false)
 
-    idxmap = Dict(v=>i for (i, v) in enumerate(vars))
+    idxmap = Dict(v => i for (i, v) in enumerate(vars))
 
     m, n = length(exprs), length(vars)
     I1 = Int[]
@@ -253,14 +352,14 @@ function semiquadratic_form(exprs, vars)
                     e = unwrap_const(e)
                     @assert e == 2
                     q = idxmap[b]
-                    j = div(q*(q+1), 2)
+                    j = div(q * (q + 1), 2)
                     push!(J2, j) # or div(q*(q-1), 2) + q
                     push!(V2, v)
                 else
                     @assert isop(k, *)
                     a, b = arguments(k)
                     p, q = extrema((idxmap[a], idxmap[b]))
-                    j = div(q*(q-1), 2) + p
+                    j = div(q * (q - 1), 2) + p
                     push!(J2, j)
                     push!(V2, v)
                 end
@@ -278,10 +377,12 @@ function semiquadratic_form(exprs, vars)
     v2 = zeros(Num, div(n * (n + 1), 2))
     v2[v2_I] .= v2_V
 
-    tuple(sparse(I1,J1,V1, m, n),
-          sparse(I2,J2,V2, m, div(n * (n + 1), 2)),
-          v2,
-          wrap.(nls))
+    return tuple(
+        sparse(I1, J1, V1, m, n),
+        sparse(I2, J2, V2, m, div(n * (n + 1), 2)),
+        v2,
+        wrap.(nls)
+    )
 end
 
 isop(x, op) = iscall(x) && operation(x) === op
@@ -302,7 +403,7 @@ function pdegrees(x)
         degrees = map(degree -> degree * unwrap_const(exp), values(dict))
         Dict(keys(dict) .=> degrees)
     elseif issym(x) || iscall(x)
-        return Dict(x=>1)
+        return Dict(x => 1)
     elseif SymbolicUtils.isconst(x) || x isa Number
         return Dict()
     else
@@ -316,5 +417,5 @@ function pdegree(x)
     if isempty(degree_dict)
         return 0
     end
-    sum(values(degree_dict))
+    return sum(values(degree_dict))
 end

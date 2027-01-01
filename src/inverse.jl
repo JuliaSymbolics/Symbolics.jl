@@ -49,7 +49,7 @@ macro register_inverse(f, g, dir::QuoteNode = :(:both))
     dir = dir.value
     f = esc(f)
     g = esc(g)
-    if dir == :both
+    return if dir == :both
         quote
             (::$typeof($inverse))(::$typeof($f)) = $g
             (::$typeof($inverse))(::$typeof($g)) = $f
@@ -103,7 +103,7 @@ has_right_inverse(::T) where {T} = hasmethod(right_inverse, Tuple{T})
 A simple utility function which returns the square of the input. Used to define
 the inverse of `sqrt`.
 """
-square(x) = x ^ 2
+square(x) = x^2
 
 """
     $(TYPEDSIGNATURES)
@@ -111,7 +111,7 @@ square(x) = x ^ 2
 A simple utility function which returns the cube of the input. Used to define
 the inverse of `cbrt`.
 """
-cube(x) = x ^ 3
+cube(x) = x^3
 
 """
     $(TYPEDSIGNATURES)

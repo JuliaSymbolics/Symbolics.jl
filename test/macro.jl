@@ -9,14 +9,14 @@ using Test
 Symbolics.@register_symbolic fff(t)
 @test isequal(fff(t), Symbolics.Num(Symbolics.Term{SymReal}(fff, [Symbolics.value(t)]; type = Real)))
 
-const SymMatrix{T,N} =  Symmetric{T, AbstractArray{T, N}}
-many_vars = @variables t=0 a=1 x[1:4] y(t)[1:4] w[1:4] = 1:4 z(t)[1:4] = 2:5 p(..)[1:4]
+const SymMatrix{T, N} = Symmetric{T, AbstractArray{T, N}}
+many_vars = @variables t = 0 a = 1 x[1:4] y(t)[1:4] w[1:4] = 1:4 z(t)[1:4] = 2:5 p(..)[1:4]
 
 let
     @register_array_symbolic ggg(x::AbstractVector) begin
-        container_type=SymMatrix
-        size=(length(x) * 2, length(x) * 2)
-        eltype=eltype(x)
+        container_type = SymMatrix
+        size = (length(x) * 2, length(x) * 2)
+        eltype = eltype(x)
     end false
 
     ## @variables
@@ -24,7 +24,7 @@ let
     gg = ggg(x)
 
     @test ndims(gg) == 2
-    @test size(gg) == (8,8)
+    @test size(gg) == (8, 8)
     @test eltype(gg) == Num
     @test symtype(unwrap(gg)) == SymMatrix{Real, 2}
     @test promote_symtype(ggg, symtype(unwrap(x))) == Any # no promote_symtype defined
@@ -47,9 +47,9 @@ end
 let
     # redefine with promote_symtype
     @register_array_symbolic ggg(x::AbstractVector) begin
-        container_type=SymMatrix
-        size=(length(x) * 2, length(x) * 2)
-        eltype=eltype(x)
+        container_type = SymMatrix
+        size = (length(x) * 2, length(x) * 2)
+        eltype = eltype(x)
     end
     @test promote_symtype(ggg, symtype(unwrap(x))) == SymMatrix{Real, 2}
 end
@@ -58,17 +58,17 @@ end
 
 # in terms of argument
 @register_array_symbolic ggg(x::AbstractVector) begin
-    container_type=SymMatrix
-    size=(length(x) * 2, length(x) * 2)
-    eltype=eltype(x)
+    container_type = SymMatrix
+    size = (length(x) * 2, length(x) * 2)
+    eltype = eltype(x)
     ndims = ndims(x) + 1
 end
 @test promote_symtype(ggg, symtype(unwrap(x))) == SymMatrix{Real, 2}
 
 @register_array_symbolic ggg(x::AbstractVector) begin
-    container_type=SymMatrix
-    size=(length(x) * 2, length(x) * 2)
-    eltype=eltype(x)
+    container_type = SymMatrix
+    size = (length(x) * 2, length(x) * 2)
+    eltype = eltype(x)
     ndims = 2
 end
 @test promote_symtype(ggg, symtype(unwrap(x))) == SymMatrix{Real, 2}
@@ -79,14 +79,14 @@ struct CanCallWithArray{T}
     params::T
 end
 
-ccwa = CanCallWithArray((length=10,))
+ccwa = CanCallWithArray((length = 10,))
 @register_array_symbolic (c::CanCallWithArray)(x::AbstractArray, b::AbstractVector) begin
-    size=(size(x, 1), length(b), c.params.length)
-    eltype=Real
+    size = (size(x, 1), length(b), c.params.length)
+    eltype = Real
 end false # without promote_symtype
 
 hh = ccwa(gg, x)
-@test size(hh) == (8,4,10)
+@test size(hh) == (8, 4, 10)
 @test eltype(hh) == Num
 @test isequal(arguments(unwrap(hh)), unwrap.([gg, x]))
 
@@ -96,24 +96,24 @@ hh = ccwa(_args...)
 @test eltype(hh) == Num
 @test isequal(arguments(unwrap(hh)), Const{SymReal}.(unwrap.(_args)))
 
-@test all(t->getsource(t)[1] === :variables, many_vars)
+@test all(t -> getsource(t)[1] === :variables, many_vars)
 @test getdefaultval(t) == 0
 @test getdefaultval(a) == 1
 @test getdefaultval(w[2]) == 2
 @test getdefaultval(w[4]) == 4
 @test getdefaultval(z[3]) == 4
 
-@test symtype(p) <: FnType{Tuple, Array{Real,1}}
+@test symtype(p) <: FnType{Tuple, Array{Real, 1}}
 @test promote_symtype(ccwa, symtype(unwrap(gg)), symtype(unwrap(x))) == Any
 
 struct CanCallWithArray2{T}
     params::T
 end
 
-ccwa = CanCallWithArray2((length=10,))
+ccwa = CanCallWithArray2((length = 10,))
 @register_array_symbolic (c::CanCallWithArray2)(x::AbstractArray, b::AbstractVector) begin
-    size=(size(x, 1), length(b), c.params.length)
-    eltype=Real
+    size = (size(x, 1), length(b), c.params.length)
+    eltype = Real
 end
 @test promote_symtype(ccwa, symtype(unwrap(gg)), symtype(unwrap(x))) == Array{Real, 3}
 
@@ -121,11 +121,11 @@ struct CanCallWithArray3{T}
     params::T
 end
 
-ccwa = CanCallWithArray3((length=10,))
+ccwa = CanCallWithArray3((length = 10,))
 # ndims specified
 @register_array_symbolic (c::CanCallWithArray3)(x::AbstractArray, b::AbstractVector) begin
-    size=(size(x, 1), length(b), c.params.length)
-    eltype=Real
+    size = (size(x, 1), length(b), c.params.length)
+    eltype = Real
     ndims = 3
 end
 @test promote_symtype(ccwa, symtype(unwrap(gg)), symtype(unwrap(x))) == Array{Real, 3}
@@ -134,7 +134,7 @@ end
 
 abstract type AbstractFoo{T} end
 
-struct Foo{T}<:AbstractFoo{T}
+struct Foo{T} <: AbstractFoo{T}
 end
 @symbolic_wrap struct FooWrap{T} <: AbstractFoo{T}
     val::Foo{T}
@@ -144,9 +144,9 @@ Symbolics.unwrap(r::FooWrap) = r.val
 
 @test Symbolics.wrapper_type(AbstractFoo) == FooWrap
 @test Symbolics.wrapper_type(AbstractFoo{Int}) == FooWrap # removes the type param.
-                                                          # If required,
-                                                          # a new method must be defined
-                                                          # by the user of @symbolic_wrap
+# If required,
+# a new method must be defined
+# by the user of @symbolic_wrap
 
 x = Foo{Int}()
 @test wrap(x) isa FooWrap{Int}
@@ -192,6 +192,45 @@ end
     end
 end
 
+@wrapped wrapped_five(a::Real, b::Real, c::Real, d::Real, e::Real) = a + 2b + 3c + 4d + 5e
+@register_symbolic registered_five(a, b, c, d, e) false
+@register_array_symbolic registered_array_five(a, b, c, d, e) begin
+    size = (2,)
+    eltype = Real
+end false
+
+@testset "Five-argument symbolic overloads" begin
+    for f in (wrapped_five, registered_five, registered_array_five)
+        signatures = [method.sig for method in methods(f)]
+        @test length(signatures) == length(Set(signatures)) == 242
+        @test !applicable(f, 1, 2, 3, 4, 5)
+    end
+
+    @variables x y
+    raw_args = (1, unwrap(x), 2, unwrap(y), 3)
+    mixed_args = (1, unwrap(x), 2, y, 3)
+    @test isequal(wrapped_five(raw_args...), unwrap(22 + 2x + 4y))
+    @test isequal(wrapped_five(mixed_args...), 22 + 2x + 4y)
+
+    for (f, wrapper) in ((registered_five, Num), (registered_array_five, Symbolics.Arr))
+        raw = f(raw_args...)
+        mixed = f(mixed_args...)
+        @test raw isa BasicSymbolic{SymReal}
+        @test mixed isa wrapper
+        @test operation(raw) === f
+        @test isequal(Tuple(arguments(raw)), map(Const{SymReal}, raw_args))
+        @test isequal(unwrap(mixed), raw)
+    end
+    @test size(registered_array_five(mixed_args...)) == (2,)
+end
+
+@testset "Five-argument wrapper expansion allocations" begin
+    def = :(f(a::Real, b::Real, c::Real, d::Real, e::Real) = a + b + c + d + e)
+    expand() = Symbolics.wrap_func_expr(@__MODULE__, def)
+    expand()
+    @test (@allocated expand()) < 1_150_000
+end
+
 
 let
     vars = @variables t a b(a) c(..) x[1:2] y(t)[1:3] z(..)[1:2]
@@ -216,11 +255,11 @@ end
 
 let
     s = :y
-    x = (1:2,1:3)
+    x = (1:2, 1:3)
     t, y = @variables t $s(t)[x...]
 
     @test ndims(y) == 2
-    @test size(y) == (2,3)
+    @test size(y) == (2, 3)
 end
 
 
@@ -317,12 +356,12 @@ function test_all_functions(fns)
     f1, f2, f3, f4, f5, f6, f7, f8, f9, f10 = fns
     @variables x y::Int z::Function w[1:3, 1:3] v[1:3, 1:3]::String
     @test symtype(unwrap(f1)) === FnType{Tuple, Real, Nothing}
-    @test all(x -> symtype(x) <: Real, [f1(), f1(1), f1(x), f1(x, y), f1(x, y, x+y)])
+    @test all(x -> symtype(x) <: Real, [f1(), f1(1), f1(x), f1(x, y), f1(x, y, x + y)])
     @test symtype(unwrap(f2)) === FnType{Tuple{Any, Vararg{Any}}, Int, Nothing}
-    @test all(x -> symtype(x) <: Int, [f2(1), f2(z), f2(x), f2(x, y), f2(x, y, x+y)])
+    @test all(x -> symtype(x) <: Int, [f2(1), f2(z), f2(x), f2(x, y), f2(x, y, x + y)])
     @test_throws ErrorException f2()
     @test symtype(unwrap(f3)) === FnType{Tuple, Real, typeof(max)}
-    @test all(x -> symtype(x) <: Real, [f3(), f3(1), f3(x), f3(x, y), f3(x, y, x+y)])
+    @test all(x -> symtype(x) <: Real, [f3(), f3(1), f3(x), f3(x, y), f3(x, y, x + y)])
     @test symtype(unwrap(f4)) === FnType{Tuple{Int}, Real, Nothing}
     @test all(x -> symtype(x) <: Real, [f4(1), f4(y), f4(2y)])
     @test_throws ErrorException f4(x)
@@ -345,19 +384,21 @@ function test_all_functions(fns)
     @test all(x -> symtype(unwrap(x)) <: Vector{Real} && size(x) == (3,), [f9(), f9(1), f9(x), f9(x + y), f9(z), f9(1, x)])
     @test symtype(unwrap(f10)) === FnType{Tuple{Matrix{<:Real}, Matrix{<:Real}}, Matrix{Real}, typeof(*)}
     @test all(x -> symtype(unwrap(x)) <: Matrix{Real} && size(x) == (3, 3), [f10(w, w), f10(w, ones(3, 3)), f10(ones(3, 3), ones(3, 3)), f10(w + w, w)])
-    @test_throws ErrorException f10(w, v)
+    return @test_throws ErrorException f10(w, v)
 end
 
 function test_functions_defaults(fns)
     for (fn, def) in zip(fns, fn_defaults)
         @test Symbolics.getdefaultval(fn, nothing) == def
     end
+    return
 end
 
 function test_functions_metadata(fns)
     for (i, fn) in enumerate(fns)
         @test Symbolics.getmetadata(fn, VariableFoo, nothing) == i
     end
+    return
 end
 
 fns = @test_nowarn @variables begin
@@ -410,16 +451,16 @@ test_functions_defaults(fns)
 test_functions_metadata(fns)
 
 fns = @test_nowarn @variables begin
-    f1(..), [foo = 1,]
-    f2(::Any, ..)::Int, [foo = 2,]
-    (f3::typeof(max))(..), [foo = 3,]
-    f4(::Int), [foo = 4,]
-    f5(::Int, (..)::Int), [foo = 5,]
-    f6(::Int, ::Int)::Int, [foo = 6,]
-    (f7::typeof(max))(::Int, ::Int)::Int, [foo = 7,]
-    (f8::typeof(sum))(::Function, ..), [foo = 8,]
-    f9(..)[1:3], [foo = 9,]
-    (f10::typeof(*))(::Matrix{<:Real}, ::Matrix{<:Real})[1:3, 1:3], [foo = 10,]
+    f1(..), [foo = 1]
+    f2(::Any, ..)::Int, [foo = 2]
+    (f3::typeof(max))(..), [foo = 3]
+    f4(::Int), [foo = 4]
+    f5(::Int, (..)::Int), [foo = 5]
+    f6(::Int, ::Int)::Int, [foo = 6]
+    (f7::typeof(max))(::Int, ::Int)::Int, [foo = 7]
+    (f8::typeof(sum))(::Function, ..), [foo = 8]
+    f9(..)[1:3], [foo = 9]
+    (f10::typeof(*))(::Matrix{<:Real}, ::Matrix{<:Real})[1:3, 1:3], [foo = 10]
 end
 
 test_all_functions(fns)
@@ -451,7 +492,7 @@ let
     v2 = only(@variables X(args1...))
     @test isequal(v1, v2)
 
-    v1 = only(@variables X(x,y))
+    v1 = only(@variables X(x, y))
     v2 = only(@variables X(args3[1:2]...))
     @test isequal(v1, v2)
 

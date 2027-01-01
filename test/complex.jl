@@ -10,7 +10,7 @@ using SymbolicIndexingInterface: getname, hasname
     @test b isa Num
     @test eltype(Z) <: Complex{Num}
 
-    for x in [z, Z[1], z+a, z*a, z^2, z/z] # z/z is sus
+    for x in [z, Z[1], z + a, z * a, z^2, z / z] # z/z is sus
         @test x isa Complex{Num}
         @test real(x) isa Num
         @test imag(x) isa Num
@@ -18,8 +18,8 @@ using SymbolicIndexingInterface: getname, hasname
     end
 
     # issue #314
-    bi = a+a*im
-    bs = substitute(bi, (Dict(a=>1.0))) # returns 1.0 + im
+    bi = a + a * im
+    bs = substitute(bi, (Dict(a => 1.0))) # returns 1.0 + im
     @test bs isa Complex{Num}
     bv = unwrap_const(Symbolics.value(bs))
     @test typeof(bv) == ComplexF64
@@ -27,15 +27,15 @@ end
 
 @testset "repr" begin
     @test repr(z) == "z"
-    @test repr(a + b*im) == "a + b*im"
+    @test repr(a + b * im) == "a + b*im"
 end
 
 @testset "metadata" begin
-    z1 = z+1.0
-    @test_nowarn substitute(z1, z=>1.0im)
+    z1 = z + 1.0
+    @test_nowarn substitute(z1, z => 1.0im)
     @test metadata(z1) == unwrap(z1.im).metadata
     @test metadata(z1) == unwrap(z1.re).metadata
-    z2 = 1.0 + z*im
+    z2 = 1.0 + z * im
     @test isnothing(metadata(unwrap(z1.re)))
 end
 

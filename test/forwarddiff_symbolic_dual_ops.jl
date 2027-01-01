@@ -12,8 +12,8 @@ SF = SymbolicUtils.SpecialFunctions
 # Test functions from Symbolics #
 #-------------------------------#
 
-for f ∈ SymbolicUtils.basic_monadic
-    fun = eval(:(ξ ->($f)(ξ)))
+for f in SymbolicUtils.basic_monadic
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -21,7 +21,7 @@ for f ∈ SymbolicUtils.basic_monadic
     @test isequal(fd, sym)
 end
 
-for f ∈ SymbolicUtils.monadic
+for f in SymbolicUtils.monadic
     # The polygamma and trigamma functions seem to be missing rules in ForwardDiff.
     # The abs rule uses conditionals and cannot be used with Symbolics.Num.
     # acsc, asech, NanMath.log2 and NaNMath.log10 are tested separately
@@ -29,17 +29,23 @@ for f ∈ SymbolicUtils.monadic
         continue
     end
 
-    fun = eval(:(ξ ->($f)(ξ)))
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
-    @test isequal(SymbolicUtils.evaluate(fd), SymbolicUtils.evaluate(sym))
+    if f in (cis, cispi)
+        at_point = Dict(x => 0.125)
+        @test Symbolics.value(substitute(fd, at_point; fold = Val(true))) ≈
+            Symbolics.value(substitute(sym, at_point; fold = Val(true)))
+    else
+        @test isequal(SymbolicUtils.evaluate(fd), SymbolicUtils.evaluate(sym))
+    end
 end
 
 # These are evaluated numerically. For some reason isequal evaluates to false for the symbolic expressions.
-for f ∈ (acsc, asech, NaNMath.log2, NaNMath.log10)
-    fun = eval(:(ξ ->($f)(ξ)))
+for f in (acsc, asech, NaNMath.log2, NaNMath.log10)
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, 1.0)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -47,12 +53,12 @@ for f ∈ (acsc, asech, NaNMath.log2, NaNMath.log10)
     @test fd ≈ Symbolics.value(substitute(sym, Dict(x => 1.0); fold = Val(true)))
 end
 
-for f ∈ SymbolicUtils.basic_diadic
+for f in SymbolicUtils.basic_diadic
     if f ∈ (//,)
         continue
     end
 
-    fun = eval(:(ξ ->($f)(ξ, 2.0)))
+    fun = eval(:(ξ -> ($f)(ξ, 2.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -60,12 +66,12 @@ for f ∈ SymbolicUtils.basic_diadic
     @test isequal(fd, unwrap_const(sym))
 end
 
-for f ∈ SymbolicUtils.diadic
+for f in SymbolicUtils.diadic
     if f ∈ (max, min, NaNMath.atanh, mod, rem, copysign, besselj, bessely, besseli, besselk)
         continue
     end
 
-    fun = eval(:(ξ ->($f)(ξ, 2.0)))
+    fun = eval(:(ξ -> ($f)(ξ, 2.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -73,8 +79,8 @@ for f ∈ SymbolicUtils.diadic
     @test isequal(fd, sym)
 end
 
-for f ∈ (NaNMath.atanh,)
-    fun = eval(:(ξ ->($f)(ξ)))
+for f in (NaNMath.atanh,)
+    fun = eval(:(ξ -> ($f)(ξ)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -82,8 +88,8 @@ for f ∈ (NaNMath.atanh,)
     @test isequal(fd, sym)
 end
 
-for f ∈ (besselj, bessely, besseli, besselk)
-    fun = eval(:(ξ ->($f)(ξ, 2)))
+for f in (besselj, bessely, besseli, besselk)
+    fun = eval(:(ξ -> ($f)(ξ, 2)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, x)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
@@ -97,13 +103,13 @@ end
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/d3002093beb88ff0b98ed178377961dfd55c1247/src/dual.jl#L599
 # and
 # https://github.com/JuliaDiff/ForwardDiff.jl/blob/d3002093beb88ff0b98ed178377961dfd55c1247/src/dual.jl#L683
-for f ∈ (hypot, muladd, fma)
-    fun = eval(:(ξ ->($f)(ξ, 2.0, 3.0)))
+for f in (hypot, muladd, fma)
+    fun = eval(:(ξ -> ($f)(ξ, 2.0, 3.0)))
 
     fd = @invokelatest ForwardDiff.derivative(fun, 5.0)
     sym = Symbolics.Differential(x)(@invokelatest fun(x)) |> expand_derivatives
 
-    @test Num(fd) ≈ substitute(sym, Dict(x => 5.0); fold = Val(true)) atol=1e-15
+    @test Num(fd) ≈ substitute(sym, Dict(x => 5.0); fold = Val(true)) atol = 1.0e-15
 end
 
 @testset "fma and muladd on Num" begin
@@ -120,7 +126,8 @@ end
 
             wrapped = ntuple(
                 i -> iszero(mask & (1 << (i - 1))) ? values[i] :
-                     Num(values[i]), 3)
+                    Num(values[i]), 3
+            )
             numeric = f(wrapped...)
             @test numeric isa Num
             @test isequal(unwrap_const(unwrap(numeric)), f(values...))
@@ -196,4 +203,62 @@ end
     @variables y
     @test iszero(ForwardDiff.derivative(floor, y))
     @test iszero(ForwardDiff.derivative(ceil, y))
+end
+
+@testset "Phase derivatives" begin
+    @variables x y
+    @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
+
+    xu = Symbolics.unwrap(x)
+    cis_rule = @derivative_rule cis(xu) 1
+    cispi_rule = @derivative_rule cispi(xu) 1
+    @test isequal((@derivative_rule cis(x) 1), cis_rule)
+    @test isequal((@derivative_rule cispi(x) 1), cispi_rule)
+
+    for (f, rule, scale) in ((cis, cis_rule, 1), (cispi, cispi_rule, π))
+        phase = term(f, xu; type = Complex{Real}, shape = shape(xu))
+        slope = expand_derivatives(Differential(xu)(phase))
+        wrapped_phase = f(x)
+        wrapped_slope = expand_derivatives(Differential(x)(wrapped_phase))
+        uses_phase_rule = operation(unwrap(wrapped_phase)) === f
+        @test isequal(slope, rule)
+        for point in (0.0f0, -0.375, 0.125, BigFloat(0), BigFloat(1) / 8)
+            expected = im * oftype(point, scale) * f(point)
+            evaluated = Symbolics.value(substitute(slope, Dict(xu => point); fold = Val(true)))
+            @test evaluated isa Complex{typeof(point)}
+            @test evaluated ≈ expected
+            # Older versions differentiate trigonometric components for wrapped phases.
+            if uses_phase_rule || point isa Float64
+                @test Symbolics.value(substitute(wrapped_slope, Dict(x => point); fold = Val(true))) ≈ expected
+            end
+        end
+    end
+
+    if pkgversion(Symbolics.SymbolicUtils) >= v"4.59"
+        z_sym = SymbolicUtils.Sym{Symbolics.VartypeT}(:z_angle; type = Complex{Real})
+        d_angle = Differential(z_sym)(angle(z_sym))
+        @test isequal(expand_derivatives(d_angle), d_angle)
+
+        @test isequal(expand_derivatives(Differential(xu)(cis(xu))), cis_rule)
+        @test isequal(expand_derivatives(Differential(xu)(cispi(xu))), cispi_rule)
+
+        for f in (cis, cispi)
+            phase = f(x)
+            staged = substitute(phase, Dict(x => x + im * y))
+            for point in (0.125 + 0.25im, 0.125 + 50im)
+                @test Symbolics.value(substitute(phase, Dict(x => point); fold = Val(true))) ≈ f(point)
+                values = Dict(x => real(point), y => imag(point))
+                @test Symbolics.value(substitute(staged, values; fold = Val(true))) ≈ f(point)
+            end
+        end
+    end
+end
+
+@testset "Unary hypot on symbolic reals" begin
+    @variables x
+    slope = expand_derivatives(Differential(x)(hypot(x)))
+    @test isequal(ForwardDiff.derivative(hypot, x), slope)
+    for (point, expected) in ((-3.0, -1), (3.0, 1))
+        @test isequal(Symbolics.value(substitute(slope, Dict(x => point); fold = Val(true))), expected)
+    end
 end
