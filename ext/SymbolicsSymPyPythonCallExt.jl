@@ -1,12 +1,7 @@
 module SymbolicsSymPyPythonCallExt
 
-if isdefined(Base, :get_extension)
-    using Symbolics
-    using SymPyPythonCall
-else
-    using ..Symbolics
-    using ..SymPyPythonCall
-end
+using Symbolics
+using SymPyPythonCall
 
 using Symbolics: value, Differential, Num, SymbolicT
 import SymbolicUtils
