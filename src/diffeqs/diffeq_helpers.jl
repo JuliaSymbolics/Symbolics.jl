@@ -20,10 +20,6 @@ function _get_der_order(expr::SymbolicT, x, t)
 end
 _get_der_order(eq::Equation, x, t) = max(_get_der_order(eq.lhs, x, t), _get_der_order(eq.rhs, x, t))
 
-function reduce_rule(expr, Dt)
-    return iscall(expr) && isequal(operation(expr), Dt) ? wrap(arguments(expr)[1]) : nothing
-end
-
 """
     unwrap_der(expr, Dt)
 

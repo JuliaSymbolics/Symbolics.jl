@@ -46,6 +46,7 @@ import PrecompileTools: @recompile_invalidations
     import SymbolicUtils.Code: toexpr
 
     import ArrayInterface
+    import DataStructures
     import RuntimeGeneratedFunctions
     using RuntimeGeneratedFunctions: @RuntimeGeneratedFunction, RuntimeGeneratedFunction, drop_expr
     import MacroTools
@@ -217,6 +218,7 @@ export Grad, Divergence, Curl, Laplacian
 @public is_vector_operator, is_laplacian
 include("register_derivatives.jl")
 include("diff.jl")
+include("derivativegraph.jl")
 
 export SymbolicsSparsityDetector
 
@@ -249,7 +251,6 @@ include("symstruct.jl")
 include("recordliteral.jl")
 include("symzero.jl")
 
-import Libdl
 include("build_function.jl")
 include("codegen_fn.jl")
 export build_function
@@ -657,7 +658,7 @@ include("distributions.jl")
 include("despecialize.jl")
 
 @public Arr, NAMESPACE_SEPARATOR, VariableDefaultValue, VariableSource
-@public _parse_vars, derivative, gradient, jacobian, sparsejacobian, hessian, sparsehessian
+@public _parse_vars, derivative, dstar_derivative, gradient, jacobian, sparsejacobian, dstar_jacobian, dstar_sparsejacobian, hessian, sparsehessian
 @public get_variables, get_variables!, get_differential_vars, option_to_metadata_type
 @public variable, wrap, linear_expansion, LinearExpander
 @public _toexpr_metadata, _toexpr_op
@@ -735,6 +736,8 @@ include("despecialize.jl")
         # expand((x + y) ^ 2)
         # simplify(x ^ (1//2) + (sin(x) ^ 2 + cos(x) ^ 2) + 2(x + y) - x - y)
         ex = x + 2y + sin(x)
+        expand_derivatives(Differential(x)(ex))
+        jacobian([ex, x - y], [x, y])
         rules1 = Dict(x => y)
         # rules2 = Dict(x => 1)
         # Running `fold = Val(true)` invalidates the precompiled statements

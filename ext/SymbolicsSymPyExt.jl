@@ -1,12 +1,7 @@
 module SymbolicsSymPyExt
 
-if isdefined(Base, :get_extension)
-    using Symbolics
-    using SymPy
-else
-    using ..Symbolics
-    using ..SymPy
-end
+using Symbolics
+using SymPy
 
 using Symbolics: value, symbolics_to_sympy, sympy_to_symbolics, Differential, Num, SymbolicT
 import SymbolicUtils
