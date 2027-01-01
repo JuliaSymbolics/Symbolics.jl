@@ -341,7 +341,11 @@ end
         for Ti in (Int, Int32), entry in (3, b)
             vector = view(sparsevec(Ti[2], [entry], 3), :)
             @test only(parentindices(vector)) isa Base.Slice{Base.OneTo{Ti}}
-            @test isequal(division_call(vector / a), (/, (Const{SymReal}(vector), value(a))))
+            quotient = vector / a
+            @test isequal(division_call(quotient), (/, (Const{SymReal}(vector), value(a))))
+            if Ti !== Int
+                @test isequal(quotient, unwrap(vector) / value(a))
+            end
         end
     end
 end

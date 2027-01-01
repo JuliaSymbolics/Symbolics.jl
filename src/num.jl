@@ -139,7 +139,8 @@ function Base.:(/)(
             },
         }, x2::Num
     ) where {T <: Real, Ti}
-    return SymbolicUtils.term(/, x1, unwrap(x2))
+    # Keep the generic symbolic division used for views with non-Int axes.
+    return invoke(/, Tuple{AbstractArray{<:Real}, Num}, x1, x2)
 end
 function Base.:(/)(
         x1::SubArray{
@@ -194,8 +195,8 @@ const _SparseMatrixCSCStorage = Union{
     SparseArrays.AbstractSparseMatrixCSC{T, Ti},
     SubArray{
         T, 2, <:SparseArrays.AbstractSparseMatrixCSC{T, Ti},
-        Tuple{Base.Slice{Base.OneTo{Int}}, I},
-    } where {I <: AbstractUnitRange{<:Integer}},
+        Tuple{Base.Slice{Base.OneTo{Int}}, ColumnRange},
+    } where {ColumnRange <: AbstractUnitRange{<:Integer}},
 } where {T, Ti}
 for (T, Storage) in (
         (LinearAlgebra.LowerTriangular, _StridedMatrixStorage),
