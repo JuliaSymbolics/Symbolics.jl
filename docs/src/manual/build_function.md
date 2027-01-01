@@ -33,6 +33,12 @@ functions. Each shard needs to be independent of bindings introduced by
 `postprocess_fbody`, such as observed variables. Symbolic arrays (`Arr`) ignore
 `parallel`. Use serial code generation for sparse vectors.
 
+The `cutoff` of `ShardedForm(cutoff, ncalls)` splits the out-of-place function further only
+in serial builds without `cse = true` or `optimize`, with at most 32 arguments and 256 leaf
+functions, and, at run time, for `Array` outputs of arguments with `Base` number element
+types. Other builds and inputs run each of the `ncalls` groups as one array, with the same
+values and type.
+
 ```jldoctest
 julia> using Symbolics
 

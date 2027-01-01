@@ -13,6 +13,8 @@ const QUALIFIED_ACCESS_IGNORE = (
     :AbstractCompressedVector, :AbstractSparseMatrixCSC, :AbstractTriangular,
     :Slice, :StaticArray, :TwicePrecision, :TypedEndpointsInterval,
     :sin, :sqrt, :striplines, :tan,
+    # Symbolics' own hook, for which its ChainRulesCore extension has a rule.
+    :_fill_parts,
     # Public on Julia 1.12+; ExplicitImports exception only needed on 1.11.
     (VERSION < v"1.12" ? (:map, :parse, :require_one_based_indexing, :reverse) : ())...,
 )

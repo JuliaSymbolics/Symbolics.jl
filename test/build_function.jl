@@ -1,7 +1,9 @@
 using Symbolics, SparseArrays, LinearAlgebra, Test
 using ReferenceTests
 using RuntimeGeneratedFunctions: RuntimeGeneratedFunction
+using StaticArrays: SArray, SVector, MVector
 using Symbolics: value
+using ForwardDiff, Zygote
 using SymbolicUtils.Code: DestructuredArgs, Func, NameState, Let, LiteralExpr, cse
 @variables a b c1 c2 c3 d e g
 oop, iip = Symbolics.build_function([sqrt(a), sin(b)], [a, b], nanmath = true)
@@ -519,6 +521,388 @@ end
             f!(out, 3)
             @test out == expected
         end
+    end
+end
+
+@testset "Out-of-place ShardedForm leaf functions respect the cutoff" begin
+    # a split group holds the whole group first, then its parts
+    leaf_lengths(f) = f isa Symbolics.SpawnFetch{Symbolics.ShardGroup} ?
+        mapreduce(leaf_lengths, vcat, f.exprs[2:end]) : [length(f.body.elems)]
+    @variables x
+    # (length, cutoff, ncalls), including lengths that do not divide evenly
+    for (n, cutoff, ncalls) in ((1501, 80, 4), (1000, 7, 3), (17, 1, 2), (10, 0, 4))
+        expressions = [x + i for i in 1:n]
+        form = Symbolics.ShardedForm(cutoff, ncalls)
+        top = Symbolics.make_array(form, [Symbolics.unwrap(x)], Symbolics.unwrap.(expressions), Array)
+        lengths = mapreduce(leaf_lengths, vcat, top.exprs)
+        @test sum(lengths) == n
+        @test maximum(lengths) <= max(cutoff, 1)
+        # each group is partitioned once, into contiguous parts of `cutoff` items
+        groups = Iterators.partition(1:n, cld(n, ncalls))
+        @test lengths == [
+            length(part) for group in groups
+                for part in Iterators.partition(group, max(cutoff, 1))
+        ]
+
+        f = build_function(
+            expressions, x; parallel = form, expression = Val(false), iip_config = (true, false)
+        )[1]
+        @test f(3)::Vector{Int} == [3 + i for i in 1:n]
+    end
+
+    matrix = reshape([x + i for i in 1:391], 17, 23)
+    form = Symbolics.ShardedForm(5, 3)
+    f = build_function(matrix, x; parallel = form, expression = Val(false))[1]
+    @test f(3.0)::Matrix{Float64} == reshape(4.0:394.0, 17, 23)
+
+    # element types are promoted once, so no value is rounded on the way to the output type
+    @variables a b c d
+    f = build_function(
+        [a, b, c, d, a, b, c, d], a, b, c, d;
+        parallel = Symbolics.ShardedForm(1, 2), expression = Val(false), iip_config = (true, false)
+    )[1]
+    out = f(9007199254740993, 0.0, big(0), big(0))::Vector{BigFloat}
+    @test out[1] == out[5] == 9007199254740993
+
+    f = build_function(
+        [x + i for i in 1:12], x; parallel = Symbolics.ShardedForm(1, 2), similarto = SArray,
+        expression = Val(false), iip_config = (true, false)
+    )[1]
+    @test f(3)::SArray == 4:15
+end
+
+@testset "Out-of-place ShardedForm promotes each call's elements like one array literal" begin
+    @variables a b c d
+    sharded(exprs, form, args...) = build_function(
+        exprs, args...; parallel = form, expression = Val(false), iip_config = (true, false)
+    )[1]
+    # The output is that of `ncalls` array literals concatenated, whatever the cutoff.
+    function expected(values, ncalls)
+        groups = Iterators.partition(values, cld(length(values), ncalls))
+        return vcat([[group...] for group in groups]...)
+    end
+
+    # Promotion is not associative: π with 2049 gives Float64, but 2049 with Float16 gives
+    # Float16, and an array literal folds from the left on Julia 1.11 and from the right on 1.10.
+    # Each pattern rounds 2049 to 2048 if the fold runs in the wrong direction on one of them.
+    for pattern in ([1, 1, 2, 3, 3, 3, 3, 3], [3, 1, 2, 3, 3, 3])
+        f = sharded([a, b, c][pattern], Symbolics.ShardedForm(1, 2), a, b, c)
+        out = f(π, 2049, Float16(0))
+        reference = expected((π, 2049, Float16(0))[pattern], 2)
+        @test typeof(out) == typeof(reference) && isequal(out, reference)
+    end
+
+    f = sharded([a, b, c, d, a, b, c, d], Symbolics.ShardedForm(2, 2), a, b, c, d)
+    out = f(9007199254740993, 0.0, big(0), big(0))
+    @test out isa Vector{BigFloat}
+    @test out[1] == out[5] == 9007199254740993
+
+    pattern = [1, 1, 2, 3, 3, 3, 3, 3, 2, 1, 3, 2, 1]
+    exprs = [a, b, c][pattern]
+    pool = (π, 2049, Float16(0.5), 0.5f0, 1 // 3)
+    forms = [Symbolics.ShardedForm(cutoff, 2) for cutoff in (1, 2)]
+    fs = [sharded(exprs, form, a, b, c) for form in forms]
+    for x in pool, y in pool, z in pool
+        values = (x, y, z)[pattern]
+        reference = expected(values, 2)
+        for f in fs
+            out = Base.invokelatest(f, x, y, z)
+            @test typeof(out) == typeof(reference) && isequal(out, reference)
+        end
+    end
+end
+
+# measured in a specialized function, like `_allocs` below
+_allocated(f::F, x) where {F} = (f(x); @allocated f(x))
+_allocated2(f::F, x, y) where {F} = (f(x, y); @allocated f(x, y))
+
+# the same `ncalls` groups, each built as one array
+sharded_without_cutoff(exprs, u) = build_function(
+    exprs, collect(u); parallel = Symbolics.ShardedForm(nothing, 4), expression = Val(false),
+    iip_config = (true, false)
+)[1]
+
+@testset "Out-of-place ShardedForm costs no more than without a cutoff" begin
+    @variables u[1:32]
+    exprs = [u[mod1(i, 32)] + i for i in 1:1501]
+    sharded(; kwargs...) = build_function(
+        exprs, collect(u); parallel = Symbolics.ShardedForm(), expression = Val(false),
+        iip_config = (true, false), kwargs...
+    )[1]
+    default = sharded()
+    unsplit = sharded_without_cutoff(exprs, u)
+    big = collect(1.0:100.0)
+    expected = [big[mod1(i, 32) + 1] + i for i in 1:1501]
+    row = reshape(big[2:33], 1, 32)
+    # every input type whose outputs `create_array` builds as a plain `Array`
+    for input in (
+            big[2:33], view(big, 2:33), reshape(view(big, 2:33), 4, 8), transpose(row),
+            adjoint(row), PermutedDimsArray(row, (2, 1)),
+            reshape(view(transpose(big), 1, 2:33), 4, 8),
+        )
+        @test default(input)::Vector{Float64} == expected
+        @test only(Base.return_types(default, (typeof(input),))) == Vector{Float64}
+        @test _allocated(default, input) <= _allocated(unsplit, input)
+    end
+
+    # other array types are built by one `create_array` call, as without a cutoff
+    for input in (SVector{32}(big[2:33]), MVector{32}(big[2:33]))
+        out = default(input)
+        @test out isa AbstractVector{Float64} && out == expected
+        @test _allocated(default, input) <= _allocated(unsplit, input)
+    end
+
+    # constant outputs among the others, and parts of `cutoff` elements
+    mixed = [i % 3 == 0 ? Num(i) : u[mod1(i, 32)] + i for i in 1:1280]
+    f = build_function(
+        mixed, collect(u); parallel = Symbolics.ShardedForm(), expression = Val(false),
+        iip_config = (true, false)
+    )[1]
+    g = sharded_without_cutoff(mixed, u)
+    input = big[2:33]
+    @test f(input)::Vector{Float64} == g(input)
+    @test only(Base.return_types(f, (typeof(input),))) == Vector{Float64}
+    @test _allocated(f, input) <= _allocated(g, input)
+end
+
+const COUNTED_CALLS = Ref(0)
+_counted_sin(x) = (COUNTED_CALLS[] += 1; sin(x))
+@register_symbolic _counted_sin(x::Real)
+
+@testset "Out-of-place ShardedForm eliminates common subexpressions" begin
+    @variables x
+    function calls(input, cutoff)
+        f = build_function(
+            fill(_counted_sin(x), 8), [x]; parallel = Symbolics.ShardedForm(cutoff, 2),
+            cse = true, expression = Val(false), iip_config = (true, false)
+        )[1]
+        COUNTED_CALLS[] = 0
+        @test Base.invokelatest(f, input) == fill(sin(1.0), 8)
+        return COUNTED_CALLS[]
+    end
+    # once in each of the `ncalls` groups, whatever the cutoff
+    @test calls([1.0], 2) == 2
+    @test calls([1.0], 4) == 2
+    @test calls(SVector(1.0), 2) == 2
+end
+
+@testset "Out-of-place ShardedForm handles large cutoffs, any variable names and abstract inputs" begin
+    sharded(exprs, args...; cutoff = 1) = build_function(
+        exprs, args...; parallel = Symbolics.ShardedForm(cutoff, 2), expression = Val(false),
+        iip_config = (true, false)
+    )[1]
+
+    # parts stay small whatever the cutoff, so that they can be compiled
+    @variables x
+    f = sharded(fill(x, 16000), x; cutoff = 5000)
+    @test f(2) == fill(2, 16000)
+    top = Symbolics.make_array(
+        Symbolics.ShardedForm(5000, 2), [Symbolics.unwrap(x)], fill(Symbolics.unwrap(x), 16000), Array
+    )
+    @test all(group -> group isa Symbolics.SpawnFetch{Symbolics.ShardGroup}, top.exprs)
+    @test all(group -> all(part -> length(part.body.elems) <= 128, group.exprs[2:end]), top.exprs)
+
+    # a build that needs too many parts keeps each group whole
+    for (n, splits) in ((256, true), (4000, false))
+        expr = build_function(
+            fill(x, n), x; parallel = Symbolics.ShardedForm(1, 2), iip_config = (true, false)
+        )[1]
+        @test occursin("_assemble_parts", string(expr)) == splits
+    end
+
+    # multithreaded and `optimize` builds keep each group whole
+    threaded = Symbolics.make_array(
+        Symbolics.MultithreadedForm(1, 2), [Symbolics.unwrap(x)], fill(Symbolics.unwrap(x), 8), Array
+    )
+    @test !any(group -> group isa Symbolics.SpawnFetch, threaded.exprs)
+    optimized = build_function(
+        fill(x, 8), x; parallel = Symbolics.ShardedForm(1, 2), iip_config = (true, false),
+        optimize = []
+    )[1]
+    @test !occursin("_assemble_parts", string(optimized))
+
+    # names that the generated code uses itself
+    vars = @variables Vector undef Union typeof
+    f = sharded(fill(sum(vars), 4), vars...)
+    @test f(1, 2, 3, 4) == fill(10, 4)
+
+    # abstractly typed inputs run each group as one array
+    @variables u[1:32] p[1:2]
+    exprs = [u[mod1(i, 32)] * p[mod1(i, 2)] for i in 1:400]
+    split = sharded(exprs, collect(u), collect(p); cutoff = 80)
+    unsplit = sharded(exprs, collect(u), collect(p); cutoff = nothing)
+    for (a, b) in ((Real[1:32;], [2, 3]), (collect(1.0:32.0), Real[2, 3]))
+        @test split(a, b) == unsplit(a, b)
+        @test _allocated2(split, a, b) <= _allocated2(unsplit, a, b)
+    end
+
+    # user variables named like the locals of the generated code
+    for name in ("##shard_part#1", "##shard_part#2", "##shard_eltype", "##shard_out")
+        v = Symbolics.variable(Symbol(name))
+        @test sharded(fill(v, 4), v)(3) == [3, 3, 3, 3]
+    end
+
+    # with more than 32 arguments each group is built as one array
+    @variables w[1:33]
+    for n in (32, 33)
+        g = sharded(fill(w[1], 4), collect(w)[1:n]...)
+        @test g(1:n...) == fill(1, 4)
+        @test (Symbolics._MAX_SHARD_ARGS >= n) ==
+            occursin(
+            "_assemble_parts", string(
+                build_function(
+                    fill(w[1], 4), collect(w)[1:n]...; parallel = Symbolics.ShardedForm(1, 2),
+                    iip_config = (true, false)
+                )[1]
+            )
+        )
+    end
+end
+
+# promotion, `convert` and `Base.vect` of these types all differ from one another
+abstract type AbstractVectValue <: Real end
+struct VectA <: AbstractVectValue
+    x::Int
+end
+struct VectB <: AbstractVectValue
+    x::Int
+end
+Base.vect(xs::AbstractVectValue...) = AbstractVectValue[xs...]
+Base.promote_rule(::Type{VectA}, ::Type{VectB}) = VectB
+Base.convert(::Type{VectB}, a::VectA) = VectB(100 + a.x)
+_vect_value(x) = isodd(x) ? VectA(Int(x)) : VectB(Int(x))
+@register_symbolic _vect_value(x::Real)
+
+@testset "Out-of-place ShardedForm keeps the array literal semantics of each group" begin
+    @variables a b c d
+    build(exprs, cutoff, expression; kwargs...) = build_function(
+        exprs, a, b, c, d; parallel = Symbolics.ShardedForm(cutoff, 2), expression,
+        iip_config = (true, false), kwargs...
+    )[1]
+    typed_values(out) = map(x -> (typeof(x), x.x), out)
+    # the custom values are passed in, or returned by a registered function of plain numbers
+    cases = (
+        (repeat([a, b, c, d], 2), (VectA(1), VectB(2), VectA(3), VectB(4))),
+        (repeat(_vect_value.([a, b, c, d]), 2), (1.0, 2.0, 3.0, 4.0)),
+    )
+    for (exprs, inputs) in cases, expression in (Val{false}, Val{true})
+        split, unsplit = map((1, nothing)) do cutoff
+            f = build(exprs, cutoff, expression)
+            @test (f isa Expr) == (expression === Val{true})
+            f = f isa Expr ? eval(f) : f
+            Base.invokelatest(f, inputs...)
+        end
+        @test typeof(split) == typeof(unsplit) == Vector{AbstractVectValue}
+        @test typed_values(split) == typed_values(unsplit) ==
+            repeat([(VectA, 1), (VectB, 2), (VectA, 3), (VectB, 4)], 2)
+    end
+end
+
+@testset "Out-of-place ShardedForm on wrapped array inputs" begin
+    @variables u[1:8]
+    exprs = [u[mod1(i, 8)] + i for i in 1:200]
+    data = collect(1.0:16.0)
+    inputs = (
+        reinterpret(Float64, collect(reinterpret(UInt64, data[1:8]))), view(data, 1:8),
+        view(data, 1:2:15), reshape(view(data, 1:8), 2, 4), transpose(reshape(data[1:8], 1, 8)),
+    )
+    split, unsplit = map((3, nothing)) do cutoff
+        build_function(
+            exprs, collect(u); parallel = Symbolics.ShardedForm(cutoff, 2),
+            expression = Val(false), iip_config = (true, false)
+        )[1]
+    end
+    for input in inputs
+        out = split(input)
+        @test out == unsplit(input) == [input[mod1(i, 8)] + i for i in 1:200]
+        @test typeof(out) == typeof(unsplit(input)) == Vector{Float64}
+    end
+end
+
+_build_allocations(form, x, exprs) =
+    @allocated Symbolics.make_array(form, x, exprs, Array)
+
+@testset "Out-of-place ShardedForm checks the part budget before slicing" begin
+    @variables x
+    args = [Symbolics.unwrap(x)]
+    exprs = fill(Symbolics.unwrap(x), 40_000)
+    split_form = Symbolics.ShardedForm(1, 2)
+    whole_form = Symbolics.ShardedForm(nothing, 2)
+    _build_allocations(split_form, args, exprs)
+    _build_allocations(whole_form, args, exprs)
+    # slicing 40000 one-element parts would allocate several megabytes
+    @test _build_allocations(split_form, args, exprs) <=
+        _build_allocations(whole_form, args, exprs) + 100_000
+    top = Symbolics.make_array(split_form, args, exprs, Array)
+    @test !any(group -> group isa Symbolics.SpawnFetch, top.exprs)
+end
+
+# outputs that `create_array` builds with a method and derivative of their own
+struct Squared <: Real
+    x::Float64
+end
+_to_square(x) = Squared(x)
+@register_symbolic _to_square(x::Real)
+function Symbolics.SymbolicUtils.Code.create_array(
+        ::Type{<:Array}, ::Nothing, ::Val{1}, ::Val{dims}, elems::Squared...
+    ) where {dims}
+    return [elem.x^2 for elem in elems]
+end
+Zygote.@adjoint _to_square(x::Real) = Squared(x), dy -> (dy,)
+Zygote.@adjoint function Symbolics.SymbolicUtils.Code.create_array(
+        A::Type{<:Array}, T::Nothing, nd::Val{1}, d::Val{dims}, elems::Squared...
+    ) where {dims}
+    squares = Symbolics.SymbolicUtils.Code.create_array(A, T, nd, d, elems...)
+    pullback(dy) = (
+        nothing, nothing, nothing, nothing,
+        ntuple(i -> 2 * elems[i].x * dy[i], length(elems))...,
+    )
+    return squares, pullback
+end
+
+@testset "Zygote keeps the derivative of a `create_array` method" begin
+    @variables x
+    for cutoff in (nothing, 1)
+        f = build_function(
+            fill(_to_square(x), 4), x; parallel = Symbolics.ShardedForm(cutoff, 2),
+            expression = Val{false}, iip_config = (true, false)
+        )[1]
+        @test f(3.0) == fill(9.0, 4)
+        @test Zygote.gradient(sum ∘ f, 3.0) == (24.0,)
+    end
+end
+
+@testset "Zygote through out-of-place ShardedForm" begin
+    @variables u[1:4]
+    exprs = [u[mod1(i, 4)] * i for i in 1:8]
+    input = [1.0, 2.0, 3.0, 4.0]
+    expected = [6.0, 8.0, 10.0, 12.0]
+    function sharded(cutoff)
+        return build_function(
+            exprs, collect(u); parallel = Symbolics.ShardedForm(cutoff, 2), expression = Val(false),
+            iip_config = (true, false)
+        )[1]
+    end
+
+    for cutoff in (nothing, 1, 8)
+        f = sharded(cutoff)
+        @test Zygote.gradient(sum ∘ f, input)[1] == expected
+        @test Zygote.jacobian(f, input)[1] == Zygote.jacobian(sharded(nothing), input)[1]
+        @test ForwardDiff.gradient(sum ∘ f, input) == expected
+    end
+
+    # the same gradient and gradient type as without a cutoff
+    mixed = [u[1], u[2], Num(1), u[3] * u[4], u[1], Num(0), u[2], u[4]]
+    split, unsplit = map((1, nothing)) do cutoff
+        build_function(
+            mixed, collect(u); parallel = Symbolics.ShardedForm(cutoff, 2),
+            expression = Val{false}, iip_config = (true, false)
+        )[1]
+    end
+    for point in (input, Float32.(input), [1, 2, 3, 4])
+        a = Zygote.gradient(sum ∘ split, point)[1]
+        b = Zygote.gradient(sum ∘ unsplit, point)[1]
+        @test typeof(a) == typeof(b) && a == b
     end
 end
 

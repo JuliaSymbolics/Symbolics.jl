@@ -43,6 +43,18 @@ struct SerialForm <: ParallelForm end
 Split a long array construction into nested functions where each function calls
 `ncalls` other functions, and the leaf functions populate at most `cutoff` number
 of items in the array. If `multithread` is true, uses threading.
+
+The out-of-place function has the values and type it has without a `cutoff`. It splits a
+group of more than `cutoff` items into leaf functions of at most `min(cutoff, 128)` items
+only if all of these hold, and otherwise builds the group as one array:
+
+- the form is serial, and neither `cse = true` nor `optimize` is used;
+- the function has at most 32 arguments, and splitting needs at most 256 leaf functions;
+- at run time, the output is an `Array`, possibly through a view, reshape, transpose,
+  adjoint, permuted dimensions or upper triangular wrapper of one;
+- at run time, every argument is a `Base` number type (`Bool`, a machine integer or float,
+  `BigInt`, `BigFloat`, an irrational, or a `Rational` or `Complex` of those) or an array
+  with such a concrete element type.
 """
 struct ShardedForm{multithreaded} <: ParallelForm
     cutoff::Union{Nothing, Int}
@@ -485,7 +497,11 @@ function _build_function(
 
     oop, iip = iip_config
     if oop
-        oop_expr = Func(dargs, [], postprocess_fbody(make_array(parallel, dargs, rhss, similarto)))
+        # `cse` and `optimize` see one generated function at a time, so a split group would
+        # repeat work shared between its parts; such builds keep each group whole
+        oop_parallel = parallel isa ShardedForm{false} && (cse || optimize !== nothing) ?
+            ShardedForm(nothing, parallel.ncalls) : parallel
+        oop_expr = Func(dargs, [], postprocess_fbody(make_array(oop_parallel, dargs, rhss, similarto)))
         if wrap_code[1] !== nothing
             oop_expr = wrap_code[1](oop_expr)
         end
@@ -576,13 +592,157 @@ function make_array(s::ShardedForm, closed_args, arr, similarto)
     end
     per_task = ceil(Int, length(arr) / s.ncalls)
     slices = collect(Iterators.partition(arr, per_task))
-    arrays = map(slices) do slice
-        Func(closed_args, [], _make_array(slice, similarto)), closed_args
-    end
+    # the leaf functions needed to split every group, counted before any is built
+    nparts = s.cutoff === nothing ? 0 :
+        sum(slice -> cld(length(slice), _part_limit(s)), slices; init = 0)
+    fs = map(slice -> _shard_func(s, closed_args, slice, similarto, nparts), slices)
     return SpawnFetch{typeof(s)}(
-        first.(arrays), last.(arrays),
+        fs, [closed_args for _ in fs],
         VcatReshape(size(arr))
     )
+end
+
+function _shard_func(s::ShardedForm, closed_args, arr, similarto, nparts)
+    return Func(closed_args, [], _make_array(arr, similarto))
+end
+
+function _shard_func(s::ShardedForm{false}, closed_args, arr, similarto, nparts)
+    whole = Func(closed_args, [], _make_array(arr, similarto))
+    if !_splits(s, closed_args, arr, nparts)
+        return whole
+    end
+    parts = map(collect(Iterators.partition(arr, _part_limit(s)))) do slice
+        Func(closed_args, [], Code.MakeTuple(map(x -> _make_array(x, similarto), vec(slice))))
+    end
+    funcs = [whole; parts]
+    return SpawnFetch{ShardGroup}(funcs, [closed_args for _ in funcs], ShardGroup(similarto))
+end
+
+function _splits(s, closed_args, arr, nparts)
+    return s.cutoff !== nothing && length(arr) > max(s.cutoff, 1) &&
+        length(closed_args) <= _MAX_SHARD_ARGS && nparts <= _MAX_SHARD_PARTS
+end
+
+_part_limit(s) = clamp(s.cutoff, 1, _MAX_SHARD_PART)
+
+# Every part is passed all the arguments. Beyond 32 the calls allocate and compile so much
+# that splitting is slower than building each group as one array.
+const _MAX_SHARD_ARGS = 32
+
+# Longest tuple a part returns. A large `cutoff` splits further than it asks, since Julia
+# takes very long to compile, or fails on, functions returning tuples of thousands.
+const _MAX_SHARD_PART = 128
+
+# Most parts, over all groups, that a function is split into. Every part adds to what the
+# first call allocates, so thousands of tiny parts cost far more than they save.
+const _MAX_SHARD_PARTS = 256
+
+# A group with more than `cutoff` elements is a `SpawnFetch{ShardGroup}` of the group as
+# one function, followed by its parts as tuple-returning functions. It is not a function of
+# its own: the output type is only inferred if the parts are called where the group is used.
+struct ShardGroup
+    similarto::Any
+end
+
+_shard_call(f, args, st) =
+    :($(drop_expr(@RuntimeGeneratedFunction(@__MODULE__, toexpr(f, st), false)))($(toexpr.(args, (st,))...)))
+
+function toexpr(p::SpawnFetch{ShardGroup}, st)
+    similarto = toexpr(p.combine.similarto, st)
+    T = similarto isa Type ? similarto : :($typeof($similarto))
+    args = toexpr.(first(p.args), (st,))
+    whole, parts... = map((f, a) -> _shard_call(f, a, st), p.exprs, p.args)
+    # The types may only be known at run time. Arguments named like a function here would
+    # shadow it, so the objects themselves are spliced in.
+    return :(
+        if $_builds_array($T) && $_plain_args($(args...))
+            $_assemble_parts($T, $(parts...))
+        else
+            $whole
+        end
+    )
+end
+
+# Number types of `Base`, for which an array literal only promotes and converts: packages
+# specialize `Base.vect` or `create_array` for their own types, not for these.
+_plain(::Type) = false
+_plain(
+    ::Type{
+        <:Union{
+            Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128,
+            Float16, Float32, Float64, BigInt, BigFloat, Irrational,
+        },
+    }
+) = true
+_plain(::Type{Rational{T}}) where {T} = _plain(T)
+_plain(::Type{Complex{T}}) where {T} = _plain(T)
+
+# parts of an abstractly typed array are boxed, which costs more than one array literal
+_plain_eltype(::Type{T}) where {T} = isconcretetype(T) && _plain(T)
+
+_plain_args() = true
+_plain_args(x, xs...) = _plain_eltype(typeof(x)) && _plain_args(xs...)
+_plain_args(x::AbstractArray, xs...) = _plain_eltype(eltype(x)) && _plain_args(xs...)
+
+# whether `create_array` builds a plain `Array` for this type; it forwards wrappers to their parent
+_builds_array(::Type) = false
+_builds_array(::Type{<:Array}) = true
+_builds_array(::Type{<:SubArray{<:Any, <:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:Base.ReshapedArray{<:Any, <:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:PermutedDimsArray{<:Any, <:Any, <:Any, <:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:Transpose{<:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:Adjoint{<:Any, P}}) where {P} = _builds_array(P)
+_builds_array(::Type{<:UpperTriangular{<:Any, P}}) where {P} = _builds_array(P)
+
+# `[elems...]` promotes with `Base.promote_typeof`, which folds from the left since Julia
+# 1.11.0-beta2 (JuliaLang/julia#53665) and from the right before; promotion is not associative.
+const _PROMOTE_FROM_LEFT = VERSION >= v"1.11.0-beta2"
+
+# `promote_type` folded over the element types of a tuple, unrolled so that it infers
+@generated function _promote_tuple(::Type{S}, elems::Tuple) where {S}
+    types = fieldtypes(elems)
+    # one assignment per element: nested calls this deep cannot be lowered
+    steps = map(_PROMOTE_FROM_LEFT ? types : reverse(types)) do T
+        _PROMOTE_FROM_LEFT ? :(P = promote_type(P, $T)) : :(P = promote_type($T, P))
+    end
+    return Expr(:block, :(P = S), steps..., :P)
+end
+
+# unrolled so that tuples with mixed element types are stored without dynamic dispatch
+@generated function _fill_tuple!(out, offset, elems::Tuple)
+    stores = [:(@inbounds out[offset + $i] = elems[$i]) for i in 1:fieldcount(elems)]
+    return Expr(:block, stores..., nothing)
+end
+
+# The array a group would be as one function, from the elements its parts returned
+function _assemble_parts(::Type{S}, parts::Vararg{Tuple, N}) where {S, N}
+    return _plain_parts(parts...) ? _fill_parts(parts...) : _create_parts(S, parts...)
+end
+
+@generated _plain_parts(parts::Tuple...) = all(part -> all(_plain, fieldtypes(part)), parts)
+
+# Only for `Base` numbers: the `ChainRulesCore` extension has the reverse rule of this fill,
+# which would not be that of a `create_array` method for other elements.
+@generated function _fill_parts(parts::Vararg{Tuple, N}) where {N}
+    lengths = map(fieldcount, parts)
+    promotions = map(_PROMOTE_FROM_LEFT ? (1:N) : (N:-1:1)) do i
+        :(T = _promote_tuple(T, parts[$i]))
+    end
+    fills = map(i -> :(_fill_tuple!(out, $(sum(lengths[1:(i - 1)]; init = 0)), parts[$i])), 1:N)
+    return quote
+        T = Union{}
+        $(promotions...)
+        out = Vector{T}(undef, $(sum(lengths)))
+        $(fills...)
+        return out
+    end
+end
+
+# the call the unsplit group makes, with the same arguments
+@generated function _create_parts(::Type{S}, parts::Vararg{Tuple, N}) where {S, N}
+    lengths = map(fieldcount, parts)
+    elems = [:(parts[$i][$j]) for i in 1:N for j in 1:lengths[i]]
+    return :($(Code.create_array)(S, nothing, Val(1), Val($((sum(lengths),))), $(elems...)))
 end
 
 struct Funcall{F, T}
@@ -625,7 +785,7 @@ function toexpr(p::SpawnFetch{ShardedForm{false}}, st)
     args = isnothing(p.args) ?
         Iterators.repeated((), length(p.exprs)) : p.args
     spawns = map(p.exprs, args) do thunk, a
-        :($(drop_expr(@RuntimeGeneratedFunction(@__MODULE__, toexpr(thunk, st), false)))($(toexpr.(a, (st,))...)))
+        thunk isa SpawnFetch{ShardGroup} ? toexpr(thunk, st) : _shard_call(thunk, a, st)
     end
     return quote
         $(toexpr(p.combine, st))($(spawns...))
