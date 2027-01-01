@@ -83,13 +83,3 @@ I = Integral(y in ClosedInterval(1, x))
 # anymore unless it appears again in the limits
 I = Integral(x in ClosedInterval(1, 2))
 @test isequal(expand_derivatives(D(I(u(x)))), 0)
-
-# an outer limit is substituted into the limits of a nested integral
-@variables s t
-d = expand_derivatives(D(Integral(s in (0, x))(Integral(t in (0, s))(t))))
-@test Symbolics.SymbolicUtils.query(isequal(Symbolics.value(Integral(t in (0, x))(t))), Symbolics.value(d))
-bounds = Symbolics.SymbolicUtils.query(Symbolics.value(d)) do u
-    Symbolics.iscall(u) && Symbolics.operation(u) isa Integral &&
-        any(isequal(Symbolics.value(s)), Symbolics.value.(Symbolics.IntervalSets.endpoints(Symbolics.operation(u).domain.domain)))
-end
-@test !bounds

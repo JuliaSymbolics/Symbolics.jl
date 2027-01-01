@@ -79,6 +79,13 @@ _ts_div(a, b) = _float_like(a, b) / _float_like(b, a)
 _ts_mul(a::_Exact, b::_Exact) = (big(a) * big(b))
 _ts_mul(a::AbstractFloat, b::_Real) = Float64(a) * Float64(b)
 _ts_mul(a::_Exact, b::AbstractFloat) = Float64(a) * Float64(b)
+_ts_mul(a::SymbolicT, b::AbstractFloat) = _ts_mul(b, a)
+# a float times a symbolic term, as `1e300 * (a/10^330)`, is multiplied exactly and the
+# numbers of the product are rounded after, so neither underflows nor promotes to `BigFloat`
+function _ts_mul(a::AbstractFloat, b::SymbolicT)
+    isfinite(a) || return _float_like(a, b) * b
+    return unwrap(_map_numbers(_float_coeff, unwrap(Rational{BigInt}(a) * wrap(b))))
+end
 _ts_mul(a, b) = _float_like(a, b) * _float_like(b, a)
 
 _ts_add(a::_Exact, b::_Exact) = (big(a) + big(b))
@@ -567,15 +574,18 @@ end
 const _IFELSE_OPS = (ifelse, ifelse_eager, ifelse_branching)
 
 # Operators that are real and finite at every real argument, though not always smooth
-const _REAL_TOTAL_OPS = (+, -, *, abs, sign, max, min, clamp, floor, ceil)
+const _REAL_TOTAL_OPS = (+, -, *, abs, sign, signbit, max, min, clamp, floor, ceil)
 
 # Throws if `u` is not real near `x = 0`, as `sqrt(-1 + x)`, without asking for a series of a
 # real-total operator such as `abs`, whose kink is irrelevant when the result is discarded,
-# as in the operand of `clamp(abs(x), 1, 1)`; the arguments of such operators are checked
-function _check_real_operand(u, x, order::Rational{Int})
+# as in the operand of `clamp(abs(x), 1, 1)`; the arguments of such operators are checked,
+# each shared subtree once
+function _check_real_operand(u, x, order::Rational{Int}, seen = IdDict{Any, Nothing}())
     v = unwrap(u)
+    haskey(seen, v) && return nothing
+    seen[v] = nothing
     if v isa SymbolicT && iscall(v) && operation(v) in _REAL_TOTAL_OPS
-        foreach(a -> _check_real_operand(a, x, order), arguments(v))
+        foreach(a -> _check_real_operand(a, x, order, seen), arguments(v))
     else
         _nseries(v, x, order)
     end
@@ -935,23 +945,22 @@ function _sym_call(op, c)
     return _fold_exact_numeric(unwrap(sc))
 end
 
-# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly. A float coefficient of `d`,
-# or a float `c0`, gives a float `log(b)`, so `exp2(100.0x)` takes the overflow-safe path of
-# `exp(100.0x)`. Other coefficients, also symbolic ones with a float such as `0.5a`, keep
-# `log(b)` exact, so `exp2(0.5a*x) - 1 - log(2)*0.5a*x` cancels its linear term.
+# `b^(c0 + d) = b^c0 * exp(log(b)*d)`, so `exp2(1) == 2` exactly. A float coefficient of `d`
+# gives a float `log(b)`, so `exp2(100.0x)` takes the overflow-safe path of `exp(100.0x)`.
+# Other coefficients, also symbolic ones with a float such as `0.5a`, keep `log(b)` exact, so
+# `exp2(0.5a*x) - 1 - log(2)*0.5a*x` cancels its linear term. `b^c0` is the scale of the
+# composition, applied before rounding, so the high terms of `exp2(1000.0 + x)` do not underflow.
 function _nseries_exp_base(op, arg, x, order::Rational{Int})
     b = op === exp2 ? 2 : 10
     c0, delta = _split_const(op, arg, x, order)
     lb = Symbolics.term(log, b)
     d = SeriesDict(
-        e => _ts_mul(c isa AbstractFloat || c0 isa AbstractFloat ? log(Float64(b)) : lb, c)
-            for (e, c) in delta.coeffs
+        e => _ts_mul(c isa AbstractFloat ? log(Float64(b)) : lb, c) for (e, c) in delta.coeffs
     )
-    s = _compose_exact(_exp_coeff, TruncatedSeries(_ts_clean(d, delta.order), delta.order), order)
-    _iszero(c0) && return s
-    p = c0 isa _Exact ? something(_exact_arith(^, (b, c0)), Symbolics.term(^, b, c0)) :
-        _sym_call(op, c0)
-    return _series_scale(p, s)
+    p = _iszero(c0) ? 1 : c0 isa _Exact ?
+        something(_exact_arith(^, (b, c0)), Symbolics.term(^, b, c0)) : _sym_call(op, c0)
+    ds = TruncatedSeries(_ts_clean(d, delta.order), delta.order)
+    return _compose_exact(_exp_coeff, ds, order; scale = p)
 end
 
 # `hypot(a, b) = sqrt(a^2 + b^2)`. With a float constant term and numeric coefficients, `a`
@@ -1584,9 +1593,10 @@ function _integrated_coeffs(g, y, c0, K::Int)
     yu = unwrap(y)
     dg = unwrap(expand_derivatives(Differential(y)(g(y))))
     SymbolicUtils.query(dg) do t
-        iscall(t) && _series_has_var(t, yu) && !(operation(t) in _COMPOSED_OPS)
+        iscall(t) && !(operation(t) in _COMPOSED_OPS) && _series_has_var(t, yu)
     end && return nothing
-    t = Symbolics.variable(:__series_t)
+    # a fresh name, as a user variable named like a fixed one would be expanded in
+    t = only(@variables $(gensym(:series_t)))
     s = try
         _nseries(substitute(dg, Dict(yu => wrap(c0) + t)), t, Rational{Int}(K))
     catch err

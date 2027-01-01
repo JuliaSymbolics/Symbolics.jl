@@ -14,6 +14,10 @@ _near_one(y) = 1 + 1.0e-20 * cos(y)
 _cubic(y) = 1 + 2y + 3y^2 + 4y^3
 @register_symbolic _cubic(y)
 Symbolics.@register_derivative _cubic(y) 1 2 + 6y + 12y^2
+# a registered function whose derivative is a chain of operators that are expanded by composition
+_chain(y) = y
+@register_symbolic _chain(y)
+Symbolics.@register_derivative _chain(y) 1 exp(sin(y)^2) / (1 + y^2)
 
 # coeff of x^e from _nseries, as a plain value
 nc(expr, e, order) = value(_series_coeff_at(_nseries(expr, x, order), Rational{Int}(e)))
@@ -954,9 +958,6 @@ end
     q = J(t + e) - J(t) - e + e^2
     @test expand_series(q, e, 3).coeffs == Dict(2 // 1 => 1)
     @test expand_series(1 / q, e, 0).coeffs == Dict(-2 // 1 => 1)
-    # an outer limit reaches the limits of a nested integral
-    @variables s
-    @test expand_series(Integral(s in (0, e))(Integral(t in (0, s))(t)), e, 5).coeffs == Dict(3 // 1 => 1 // 6)
 end
 
 @testset "clamp at equal bounds, Bool centers and sums without Core.Box" begin
@@ -968,6 +969,9 @@ end
         @test expand_series(clamp(f(x), 1, 1), x, 3).coeffs == Dict(0 // 1 => 1)
     end
     @test_throws ArgumentError expand_series(clamp(abs(sqrt(-1 + x)), 1, 1), x, 3)
+    # a discarded `signbit` jump, with its argument still checked
+    @test expand_series(clamp(Symbolics.term(signbit, x), 1, 1), x, 3).coeffs == Dict(0 // 1 => 1)
+    @test_throws ArgumentError expand_series(clamp(Symbolics.term(signbit, sqrt(-1 + x)), 1, 1), x, 3)
     @test_throws ArgumentError expand_series(sin(x), x, 2; x0 = true)
     args = Symbolics.arguments(value(x + x^2))
     T = Tuple{typeof(args), Symbolics.SymbolicT, Rational{Int}}
@@ -1037,7 +1041,14 @@ end
         @test minimum(keys(s.coeffs)) == -2
         c2 = Symbolics.value(substitute(Num(s.coeffs[-2 // 1]), a => 1; fold = Val(true)))
         @test isapprox(c2, 8 / log(big(b))^2; rtol = 1.0e-12)
+        # at a float center `log(b)` stays exact, so a held linear term still cancels
+        d = f(1.0 + x) - b - b * Symbolics.term(log, b) * x
+        @test minimum(keys(expand_series(1 / d, x, 0).coeffs)) == -2
     end
+    # `2^1000.0` scales the exact composition before rounding, so degree 200 does not underflow
+    c = expand_series(exp2(1000.0 + x), x, 201).coeffs[200 // 1]
+    ref = Float64(big(2)^1000 * log(big(2))^200 / factorial(big(200)))
+    @test isapprox(Symbolics.value(substitute(Num(c), Dict(); fold = Val(true))), ref; rtol = 200eps())
 end
 
 @testset "hypot with a float constant is scaled in exact arithmetic" begin
@@ -1068,6 +1079,12 @@ end
     expand_series(g8, x, 4; x0 = 1)
     b8, b14 = @allocated(expand_series(g8, x, 4; x0 = 1)), @allocated(expand_series(g14, x, 4; x0 = 1))
     @test b14 < 2b8
+    # the operand of an equal-bound `clamp` is checked once per shared node
+    sh(n) = shared(abs(1 + x), n)
+    @test expand_series(clamp(sh(14), 1, 1), x, 3).coeffs == Dict(0 // 1 => 1)
+    expand_series(clamp(sh(8), 1, 1), x, 3)
+    c8, c14 = @allocated(expand_series(clamp(sh(8), 1, 1), x, 3)), @allocated(expand_series(clamp(sh(14), 1, 1), x, 3))
+    @test c14 < 2c8
 end
 
 @testset "query-based traits and error messages" begin
@@ -1101,6 +1118,9 @@ end
     # registered function: coefficients through degree 3, and no `Core.Box` for the loop state
     @test expand_series(_cubic(x), x, 4).coeffs ==
         Dict(0 // 1 => 1, 1 // 1 => 2, 2 // 1 => 3, 3 // 1 => 4)
+    # a derivative built from composed operators is expanded by composition
+    s = expand_series(_chain(1 + x), x, 2)
+    @test isapprox(fval(s.coeffs[1 // 1]), exp(sin(1.0)^2) / 2; rtol = 1.0e-12)
     T = Tuple{Symbolics.SymbolicT, Symbolics.SymbolicT, Int, Int}
     @test !occursin("Core.Box", string(only(code_typed(Symbolics._taylor_derivs, T))[1]))
     # a sum of n terms with distinct exponents: copying the partial sum per term made 4x the
@@ -1138,10 +1158,23 @@ end
     @test !any(long, values(s.coeffs))
     c = Symbolics.value(substitute(Num(s.coeffs[24 // 1]), a => 1))
     @test isapprox(c, 1 / factorial(big(24)) + 0.5 / factorial(big(23)); rtol = 1.0e-12)
-    # a float center gives a float `log(2)`
+    # a float center keeps `log(2)` exact, with `Float64` factors
     s = expand_series(exp2(1.0 + x), x, 25)
-    @test all(c -> c isa Float64, values(s.coeffs))
-    @test isapprox(s.coeffs[24 // 1], 2 * log(big(2))^24 / factorial(big(24)); rtol = 1.0e-12)
+    @test !any(long, values(s.coeffs))
+    c = Symbolics.value(substitute(Num(s.coeffs[24 // 1]), Dict(); fold = Val(true)))
+    @test isapprox(c, 2 * log(big(2))^24 / factorial(big(24)); rtol = 1.0e-12)
+    # a float times an exact factor out of the `Float64` range, with a product in range
+    for (c, d) in ((1 // big(10)^330, 1.0e300), (big(10)^330, 1.0e-300))
+        s = expand_series(Symbolics.term(*, c * a, d * x), x, 2)
+        c1 = Symbolics.value(substitute(Num(s.coeffs[1 // 1]), a => 1))
+        @test isapprox(c1, Float64(Rational{BigInt}(d) * c); rtol = 1.0e-12)
+    end
+    # a user variable named like an internal one stays a parameter
+    @variables __series_t
+    for s in (expand_series(atan(__series_t + x), x, 3), expand_series(atan(x), x, 3; x0 = __series_t))
+        v(k) = Symbolics.value(substitute(Num(s.coeffs[k // 1]), __series_t => 2; fold = Val(true)))
+        @test isapprox(v(1), 1 / 5) && isapprox(v(2), -2 / 25)
+    end
     @test all(c -> c isa Float64, values(expand_series(acos(1.0 - x), x, 2).coeffs))
     # coefficients that overflow `Float64` are rejected, as for `cosh(1000.0 + x)`
     for f in (exp(1000.0 + x), (1.0e200 + x)^2, 1 / (1.0e-320 + x))

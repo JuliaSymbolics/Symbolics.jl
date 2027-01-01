@@ -58,7 +58,9 @@ the limits are explicit rather than silently wrong:
     difference of tied `max`/`min` arguments) shows that the same piece applies on both
     sides of the point, as in `max(x^2, 0)` or `floor(1 + x^2)`; `abs(x)` or `floor(1 + x)`
     raise an `ArgumentError`. This also applies to an `atan(x, -1)` branch cut, an
-    `ifelse(x < 0, -x, x)` kink, or `hypot(x, x)` at the expansion point.
+    `ifelse(x < 0, -x, x)` kink, or `hypot(x, x)` at the expansion point. A `clamp` with equal
+    bounds is constant, so a kink or jump of its operand is discarded, as in
+    `clamp(abs(x), 1, 1)` or `clamp(signbit(x), 1, 1)`; the operand must still be real.
   * **Constants are treated as generic when their value cannot be decided.** A constant
     without `x` that the built-in exact rules cannot prove to be zero, an integer, or of a
     given sign, such as `log(8)/log(2) - 3`, is treated like a free parameter: as
@@ -73,6 +75,8 @@ the limits are explicit rather than silently wrong:
     variable. There is no simultaneous `O(xⁱyʲ)` truncation.
   * **Dual-number expansion points** are rejected: `expand_series` cannot be differentiated
     with respect to `x0`, for example with ForwardDiff.
+  * **Nested integrals whose inner limits depend on an outer integration variable** are
+    outside the supported series scope, as in `Integral(s in (0, x))(Integral(t in (0, s))(t))`.
   * **Expansion about `x = ∞`** is not supported directly. Substitute `x → 1/t` and expand
     about `t = 0` if an asymptotic expansion at infinity is required.
 
