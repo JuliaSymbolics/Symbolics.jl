@@ -230,16 +230,32 @@ function _propagate_linearity_call(ex::SymbolicT, affine::Bool, seeds, cache)
     args = arguments(ex)
     nargs = length(args)
 
-    if op === (+) || op === (*)
-        # n-ary add/mul: combine the non-constant children; a childless combine
-        # is the multiplicative identity (constant in the variables).
-        acc = one(TermCombination)
-        for i in eachindex(args)
-            ai = args[i]
+    if op === (+)
+        acc = _scalar
+        owned = false
+        for ai in args
+            ai isa SymbolicT || continue
+            ci = propagate_linearity(ai, affine, seeds, cache)
+            (ci === nothing || isone(ci) || ci === acc) && continue
+            if acc === _scalar
+                acc = ci
+                continue
+            end
+            # The first child may be shared with a seed or the cache.
+            if !owned
+                acc = TermCombination(copy(acc.terms))
+                owned = true
+            end
+            union!(acc.terms, ci.terms)
+        end
+        return acc
+    elseif op === (*)
+        acc = _scalar
+        for ai in args
             ai isa SymbolicT || continue
             ci = propagate_linearity(ai, affine, seeds, cache)
             ci === nothing && continue
-            acc = op === (+) ? acc + ci : acc * ci
+            acc = acc * ci
         end
         return acc
     end
