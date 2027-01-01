@@ -815,10 +815,45 @@ function buildvarnumbercache(args...)
     return Dict(varnumsdict)
 end
 
+mutable struct CTargetCardanoContext{E}
+    used::Bool
+    scanned::Bool
+    index::Int
+    forbidden::Set{Symbol}
+    statements::Vector{String}
+    expressions::E
+end
+
+function CTargetCardanoContext(fname, lhsname, rhsnames, expressions)
+    forbidden = Set{Symbol}((Symbol(fname), Symbol(lhsname), Symbol.(rhsnames)...))
+    return CTargetCardanoContext(false, false, 0, forbidden, String[], expressions)
+end
+
+function _reserve_ctarget_cardano_names!(cardano)
+    cardano.scanned && return
+    prefix = "symbolics_cardano_"
+    function collect_name(x)
+        x = value(x)
+        name = if iscall(x)
+            Symbol(operation(x))
+        elseif issym(x)
+            tosymbol(x, escape = false)
+        end
+        name isa Symbol && startswith(String(name), prefix) && push!(cardano.forbidden, name)
+        return false
+    end
+    for x in cardano.expressions
+        SymbolicUtils.query(collect_name, value(x))
+    end
+    cardano.scanned = true
+    return nothing
+end
+
 function numbered_expr(
         O::BasicSymbolic, varnumbercache, args...; varordering = args[1], offset = 0,
         states = LazyState(),
-        lhsname = :du, rhsnames = [Symbol("MTK$i") for i in 1:length(args)]
+        lhsname = :du, rhsnames = [Symbol("MTK$i") for i in 1:length(args)],
+        cardano = nothing
     )
     O = value(O)
     O isa BasicSymbolic || return O
@@ -829,15 +864,34 @@ function numbered_expr(
         end
     end
     return if iscall(O)
-        if operation(O) === getindex
+        op = operation(O)
+        if op === getindex
             args = arguments(O)
             Expr(:ref, toexpr(args[1], states), toexpr.(args[2:end] .+ offset, (states,))...)
         else
+            if cardano !== nothing && op === ssqrt
+                radicand = only(arguments(O))
+                matched = _match_common_pow_sum(radicand)
+                if matched !== nothing
+                    ne(x) = numbered_expr(x, varnumbercache, args...; offset, lhsname, rhsnames, varordering)
+                    is_input(x) = (issym(operation(x)) || operation(x) === getindex) && haskey(varnumbercache, x)
+                    unsafe(x) = iscall(x) && !(operation(x) in (+, -, *, /, ^)) && !is_input(x)
+                    # The fallback repeats arithmetic only. Lower an ineligible radicand once.
+                    if SymbolicUtils.query(unsafe, radicand; recurse = !is_input)
+                        return Expr(:call, :ssqrt, ne(radicand))
+                    end
+                    n1, d1, n2, c1, c2, scale = matched
+                    disc = _emit_c_cardano_disc!(
+                        cardano, ne(n1), ne(d1), ne(n2), c1, c2, scale, ne(radicand)
+                    )
+                    return Expr(:call, :sqrt, disc)
+                end
+            end
             Expr(
-                :call, Symbol(operation(O)), (
+                :call, Symbol(op), (
                     numbered_expr(
                         x, varnumbercache, args...; offset = offset, lhsname = lhsname,
-                        rhsnames = rhsnames, varordering = varordering
+                        rhsnames = rhsnames, varordering = varordering, cardano = cardano
                     ) for x in sorted_arguments(O)
                 )...
             )
@@ -876,6 +930,135 @@ numbered_expr(c::Num, args...; kwargs...) = error("Num found")
 # negative/complex inputs in Julia. They have no C equivalent, so map them back
 # to the standard math.h names when generating C code.
 const c_safe_function_renames = Dict(:ssqrt => :sqrt, :scbrt => :cbrt, :slog => :log)
+
+# Combine the cube and square before division to preserve cancellation without
+# expanding the coefficient expressions.
+const c_cardano_state_declaration = join(
+    [
+        "struct symbolics_cardano_state {",
+        "  double value;",
+        "  int valid;",
+        "  double disc;",
+        "  double n1;",
+        "  double d1;",
+        "  double n2;",
+        "};",
+    ], "\n  "
+)
+
+function _cardano_temporary!(cardano)
+    name = Symbol("symbolics_cardano_", cardano.index)
+    while name in cardano.forbidden
+        cardano.index += 1
+        name = Symbol("symbolics_cardano_", cardano.index)
+    end
+    cardano.index += 1
+    return name
+end
+
+function _emit_c_cardano_disc!(cardano, n1expr, d1expr, n2expr, c1, c2, scale, fallbackexpr)
+    cardano.used = true
+    _reserve_ctarget_cardano_names!(cardano)
+    var = _cardano_temporary!(cardano)
+    cstring(expr) = string(coperators(expr))
+    n1 = cstring(n1expr)
+    d1 = cstring(d1expr)
+    n2 = cstring(n2expr)
+    fallback = cstring(fallbackexpr)
+    lines = [
+        "struct symbolics_cardano_state $var;",
+        "$var.n1 = $n1;",
+        "$var.d1 = $d1;",
+        "$var.n2 = $n2;",
+        "$var.valid = 0;",
+        "{",
+        "  double c1n1 = $c1 * $var.n1;",
+        "  double c1n1_sq = c1n1 * $var.n1;",
+        "  double c2n2 = $c2 * $var.n2;",
+        "  double p1 = c1n1_sq * $var.n1;",
+        "  double p2 = c2n2 * $var.n2;",
+        "  double den = $scale * $var.d1 * $var.d1 * $var.d1;",
+        "  if (($var.n1 == 0.0 || fabs(p1) >= 1e-300) &&",
+        "      ($var.n2 == 0.0 || fabs(p2) >= 1e-300) &&",
+        "      isfinite(p1) && isfinite(p2) && isfinite(den) && fabs(den) >= 1e-300) {",
+        "    double sum = p1 + p2;",
+        "    if (p1 < 0.0 && fabs(sum) <= 8.0 * DBL_EPSILON * p2) {",
+        "      /* The sum is exact near cancellation; compensate the product roundoff. */",
+        "      double err1 = fma($c1, $var.n1, -c1n1);",
+        "      err1 = fma(err1, $var.n1, fma(c1n1, $var.n1, -c1n1_sq));",
+        "      err1 = fma(err1, $var.n1, fma(c1n1_sq, $var.n1, -p1));",
+        "      double err2 = fma(fma($c2, $var.n2, -c2n2), $var.n2, fma(c2n2, $var.n2, -p2));",
+        "      sum += err1 + err2;",
+        "    }",
+        "    double disc = sum / den;",
+        "    $var.disc = disc;",
+        "    $var.valid = isfinite(disc) && disc >= 0.0;",
+        "  }",
+        "}",
+        "$var.value = $var.valid ? $var.disc : ($fallback);",
+    ]
+    push!(cardano.statements, join(lines, "\n  "))
+    return Expr(:., var, QuoteNode(:value))
+end
+
+function _cardano_power(term, coeff)
+    coeff = value(coeff)
+    coeff isa Union{Integer, Rational} && coeff > 0 || return nothing
+    return @match term begin
+        BSImpl.Term(; f, args) => begin
+            f === (^) && length(args) == 2 || return nothing
+            base, exponent = args
+            k = value(exponent)
+            k isa Integer && k in (2, 3) || return nothing
+            n, d = @match base begin
+                BSImpl.Div(; num, den) => (num, den)
+                _ => (base, 1)
+            end
+            (k, n, d, Rational{BigInt}(coeff))
+        end
+        _ => nothing
+    end
+end
+
+function _match_common_pow_sum(radicand)
+    return @match radicand begin
+        BSImpl.AddMul(; coeff, dict, variant) => begin
+            variant === SymbolicUtils.AddMulVariant.ADD || return nothing
+            constant = value(coeff)
+            if iszero(constant) && length(dict) == 2
+                first_term, next = iterate(dict)
+                second_term, _ = iterate(dict, next)
+                p = _cardano_power(first_term...)
+                q = _cardano_power(second_term...)
+                (p === nothing || q === nothing || p[1] == q[1]) && return nothing
+                cube, square = p[1] == 3 ? (p, q) : (q, p)
+            elseif constant isa Union{Integer, Rational} && constant > 0 && length(dict) == 1
+                cube = _cardano_power(first(dict)...)
+                (cube === nothing || cube[1] != 3) && return nothing
+                square = (2, 1, 1, Rational{BigInt}(constant))
+            else
+                return nothing
+            end
+            _, n1, d1, w1 = cube
+            _, n2, d2, w2 = square
+            d1v, d2v = value(d1), value(d2)
+            isequal(d1v, 1) && isequal(d2v, 1) && isone(w1) && isone(w2) && return nothing
+            ratio = if d1v isa Union{Integer, Rational} && d2v isa Union{Integer, Rational}
+                (iszero(d1v) || iszero(d2v)) && return nothing
+                Rational{BigInt}(d1v)^3 / Rational{BigInt}(d2v)^2
+            else
+                value(unwrap(d1v)^3 / unwrap(d2v)^2)
+            end
+            ratio isa Union{Integer, Rational} && ratio > 0 || return nothing
+            ratio = Rational{BigInt}(ratio) * w2 / w1
+            c1, c2 = denominator(ratio), numerator(ratio)
+            scale = c1 / w1
+            all(x -> x <= (Int64(1) << 52), (c1, c2, numerator(scale), denominator(scale))) || return nothing
+            return (n1, d1, n2, Float64(c1), Float64(c2), Float64(scale))
+        end
+        _ => return nothing
+    end
+end
 
 # Replace certain multiplication and power expressions so they form valid C code
 # Extra factors of 1 are hopefully eliminated by the C compiler
@@ -1059,27 +1242,32 @@ function _build_function(
         )
     end
 
-
+    cardano = CTargetCardanoContext(fname, lhsname, rhsnames, ex)
     varnumbercache = buildvarnumbercache(args...)
     equations = Vector{String}()
     for col in 1:size(ex, 2)
         for row in 1:size(ex, 1)
             lhs = string(lhsname, "[", (col - 1) * size(ex, 1) + row - 1, "]")
+            empty!(cardano.statements)
             rhs = numbered_expr(
                 value(ex[row, col]), varnumbercache, args...;
                 lhsname = lhsname,
                 rhsnames = rhsnames,
-                offset = -1
+                offset = -1,
+                cardano
             ) |> coperators |> string  # Filter through coperators to produce valid C code in more cases
+            append!(equations, cardano.statements)
             push!(equations, string(lhs, " = ", rhs, ";"))
         end
     end
 
     argstrs = join(vcat("double* $(lhsname)", [typeof(args[i]) <: AbstractArray ? "const double* $(rhsnames[i])" : "const double $(rhsnames[i])" for i in 1:length(args)]), ", ")
+    cardano.used && pushfirst!(equations, c_cardano_state_declaration)
+    float_include = cardano.used ? "#include <float.h>\n" : ""
 
     ccode = """
     #include <math.h>
-    void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
+    $(float_include)void $fname($(argstrs...)) {$([string("\n  ", eqn) for eqn in equations]...)\n}
     """
 
     return ccode
