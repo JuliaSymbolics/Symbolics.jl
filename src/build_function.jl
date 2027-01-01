@@ -363,15 +363,6 @@ end
 
 toexpr(n::Num, st) = toexpr(value(n), st)
 
-function fill_array_with_zero!(x::AbstractArray)
-    if eltype(x) <: AbstractArray
-        foreach(fill_array_with_zero!, x)
-    else
-        fill!(x, false)
-    end
-    return x
-end
-
 """
     _build_function(target::JuliaTarget, rhss::AbstractArray, args...;
                        conv=toexpr,
@@ -569,10 +560,6 @@ function _build_function(
             _build_and_inject_function(expression_module, iip_expr)
     end
 end
-
-_nnz(x::AbstractArray) = length(x)
-_nnz(x::AbstractSparseArray) = nnz(x)
-_nnz(x::Union{Base.ReshapedArray, LinearAlgebra.Transpose}) = _nnz(parent(x))
 
 function make_array(s, dargs, arr, similarto)
     s !== nothing && Base.@warn("Parallel form of $(typeof(s)) not implemented")
@@ -813,22 +800,6 @@ end
 
 _set_array(out, outputidxs, rhs, checkbounds, skipzeros) = rhs
 
-
-function vars_to_pairs(name, vs::Union{Tuple, AbstractArray}, symsdict = Dict())
-    vs_names = tosymbol.(vs)
-    for (v, k) in zip(vs_names, vs)
-        symsdict[k] = Sym{symtype(k)}(v)
-    end
-    exs = [:($name[$i]) for (i, u) in enumerate(vs)]
-    return vs_names, exs
-end
-function vars_to_pairs(name, vs, symsdict)
-    symsdict[vs] = Sym{symtype(vs)}(tosymbol(vs))
-    return [tosymbol(vs)], [name]
-end
-
-get_varnumber(varop, vars::Vector) = findfirst(x -> isequal(x, varop), vars)
-get_varnumber(varop, var) = isequal(var, varop) ? 0 : nothing
 
 function buildvarnumbercache(args...)
     varnumsdict = Pair[]

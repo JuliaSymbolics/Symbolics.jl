@@ -736,6 +736,8 @@ include("despecialize.jl")
         # expand((x + y) ^ 2)
         # simplify(x ^ (1//2) + (sin(x) ^ 2 + cos(x) ^ 2) + 2(x + y) - x - y)
         ex = x + 2y + sin(x)
+        expand_derivatives(Differential(x)(ex))
+        jacobian([ex, x - y], [x, y])
         rules1 = Dict(x => y)
         # rules2 = Dict(x => 1)
         # Running `fold = Val(true)` invalidates the precompiled statements
