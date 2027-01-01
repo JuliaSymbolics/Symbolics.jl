@@ -980,11 +980,11 @@ uuid = "d0879d2d-cac2-40c8-9cee-1863dc0c7391"
 version = "0.1.3"
 
 [[deps.MatchMaker]]
-deps = ["DocStringExtensions", "EnumX", "FunctionWrappers", "Graphs", "Moshi", "Preferences", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "09510818ee7a5c4b6d28cd8f15921594330b893b"
+deps = ["DocStringExtensions", "EnumX", "FunctionWrappers", "Graphs", "Moshi", "PrecompileTools", "Preferences", "SymbolicUtils", "TermInterface"]
+git-tree-sha1 = "dd6ad10174cb3437da3403b92f92aacc88a8340c"
 registries = "General"
 uuid = "a3da1e36-6513-4d47-b86d-5347c7de0145"
-version = "1.3.4"
+version = "1.3.5"
 
 [[deps.Measures]]
 git-tree-sha1 = "b513cedd20d9c914783d8ad83d08120702bf2c77"
@@ -1585,10 +1585,10 @@ weakdeps = ["PrettyTables"]
 
 [[deps.SymbolicLimits]]
 deps = ["PrecompileTools", "ScopedValues", "SpecialFunctions", "SymbolicUtils", "TermInterface"]
-git-tree-sha1 = "aee3e100b961df3989e28b7a6e9f50649a86122f"
+git-tree-sha1 = "e21f5cee5ff609334462057ce1e84844a0a729ca"
 registries = "General"
 uuid = "19f23fe9-fdab-4a78-91af-e7b7767979c3"
-version = "1.3.7"
+version = "1.3.8"
 
 [[deps.SymbolicSMT]]
 deps = ["PrecompileTools", "SymbolicUtils", "Symbolics", "Z3"]
@@ -1599,10 +1599,10 @@ version = "1.4.5"
 
 [[deps.SymbolicUtils]]
 deps = ["AbstractTrees", "Accessors", "ArrayInterface", "Combinatorics", "ConstructionBase", "DataStructures", "DocStringExtensions", "DynamicPolynomials", "EnumX", "ExproniconLite", "Graphs", "LinearAlgebra", "MacroTools", "Moshi", "MultivariatePolynomials", "MutableArithmetics", "NaNMath", "OrderedCollections", "PrecompileTools", "ReadOnlyArrays", "SciMLPublic", "SparseArrays", "SpecialFunctions", "StaticArraysCore", "SymbolicIndexingInterface", "TaskLocalValues", "TermInterface", "WeakCacheSets"]
-git-tree-sha1 = "78da7dd12870bc99b578e4e73306a73d38227bc4"
+git-tree-sha1 = "ba3bc503332ef67d9a1f9d052ac06851497d882d"
 registries = "General"
 uuid = "d1185830-fcd6-423d-90d6-eec64667417b"
-version = "4.61.3"
+version = "4.61.5"
 
     [deps.SymbolicUtils.extensions]
     SymbolicUtilsChainRulesCoreExt = "ChainRulesCore"
@@ -1620,7 +1620,7 @@ version = "4.61.3"
 deps = ["ADTypes", "AbstractPlutoDingetjes", "Accessors", "ArrayInterface", "Bijections", "CommonWorldInvalidations", "ConstructionBase", "DataStructures", "DiffRules", "DocStringExtensions", "DomainSets", "DynamicPolynomials", "IntervalSets", "LinearAlgebra", "LogExpFunctions", "MacroTools", "Markdown", "MatchMaker", "Moshi", "MultivariatePolynomials", "MutableArithmetics", "NaNMath", "PrecompileTools", "Preferences", "Primes", "RecipesBase", "RuntimeGeneratedFunctions", "SciMLPublic", "SparseArrays", "SpecialFunctions", "StaticArraysCore", "SymbolicIndexingInterface", "SymbolicLimits", "SymbolicUtils", "TermInterface"]
 path = "/home/runner/work/Symbolics.jl/Symbolics.jl"
 uuid = "0c5d862f-8b57-4792-8d23-62f2024744c7"
-version = "7.56.5"
+version = "7.56.10"
 
     [deps.Symbolics.extensions]
     SymbolicsD3TreesExt = "D3Trees"
