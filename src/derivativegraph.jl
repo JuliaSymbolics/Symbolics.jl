@@ -371,8 +371,6 @@ end
 Base.eachindex(dg::DerivativeGraph{T}) where {T} = T(1):T(length(dg.symbols))
 Base.length(dg::DerivativeGraph) = length(dg.symbols)
 
-root_postorders(dg::DerivativeGraph) = dg.root_idx_to_postorder
-
 # these return references to the internal data structures, not for external use
 parent_edges(dg::DerivativeGraph{T}, node::T) where {T} = dg.parent_edges[node]
 child_edges(dg::DerivativeGraph{T}, node::T) where {T} = dg.child_edges[node]
