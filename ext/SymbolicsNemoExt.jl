@@ -3,13 +3,8 @@ using Nemo
 import Symbolics.PrecompileTools
 import Symbolics.Bijections
 
-if isdefined(Base, :get_extension)
-    using Symbolics
-    using Symbolics: Num, symtype
-else
-    using ..Symbolics
-    using ..Symbolics: Num, symtype
-end
+using Symbolics
+using Symbolics: Num, symtype
 
 # Map each variable of the given poly.
 # Can be used to transform Nemo polynomial to expression.
