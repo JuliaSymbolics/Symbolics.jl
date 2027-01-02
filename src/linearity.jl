@@ -266,13 +266,20 @@ function _propagate_linearity_call(ex::SymbolicT, affine::Bool, seeds, cache)
         vals[i] = ai isa SymbolicT ? propagate_linearity(ai, affine, seeds, cache) : nothing
     end
 
-    if op === (^) && nargs == 2 && vals[1] !== nothing
-        base = vals[1]::TermCombination
-        x2 = unwrap_const(args[2])
-        if x2 isa Number && isone(x2)
-            return base
+    if op === (^) && nargs == 2
+        base, expo = vals
+        if expo !== nothing && !isone(expo)
+            # a variable exponent couples everything either argument depends on. Squaring
+            # their union keeps that as one term, so products of powers do not expand.
+            deps = base === nothing ? expo : base + expo
+            return deps * deps
+        elseif base !== nothing
+            x2 = unwrap_const(args[2])
+            if x2 isa Number && isone(x2)
+                return base
+            end
+            return base * base
         end
-        return base * base
     end
 
     if op in _LINEARITY_IFELSE_OPS && nargs == 3
