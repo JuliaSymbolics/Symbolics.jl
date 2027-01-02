@@ -1999,6 +1999,167 @@ end
     @test Symbolics.hasnode(Symbolics.is_laplacian, eq.rhs + 1)
 end
 
+# `sparsehessian_vals` differentiates only the addends of a sum that contain the variable
+@testset "`sparsehessian_vals` of sums" begin
+    @variables t a b c x[1:4] u(t)[1:3] v(t)
+    @register_symbolic opaque_addend(a, b)
+    D = Differential(t)
+    X = collect(x)
+    U = collect(u)
+    integral = Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))
+    am = SymbolicUtils.setmetadata(unwrap(a), Symbolics.VariableDefaultValue, 1.0)
+    # enough addends for a sum to be grouped, none of them containing a variable of interest
+    @variables w[1:9]
+    padding = sum(sin, collect(w))
+
+    # every entry of the lower triangle equals differentiating the whole objective
+    function check(op, vars; kw...)
+        op += padding
+        n = length(vars)
+        I = [i for j in 1:n for i in j:n]
+        J = [j for j in 1:n for i in j:n]
+        vals = Symbolics.sparsehessian_vals(op, vars, I, J; kw...)
+        ref = map(I, J) do i, j
+            d = expand_derivatives(Differential(vars[j])(op); kw...)
+            expand_derivatives(Differential(vars[i])(d); kw...)
+        end
+        @test isequal(vals, ref)
+        # only the requested columns are grouped
+        odd = findall(isodd, J)
+        @test isequal(Symbolics.sparsehessian_vals(op, vars, I[odd], J[odd]; kw...), vals[odd])
+        # a request for a single column differentiates the whole objective instead
+        for j in 1:n
+            col = findall(==(j), J)
+            @test isequal(Symbolics.sparsehessian_vals(op, vars, I[col], J[col]; kw...), vals[col])
+        end
+    end
+
+    check(sum(100 * (X[i + 1] - X[i]^2)^2 + (1 - X[i])^2 for i in 1:3), X)
+    check(3 + 0.1a * b + 0.2a * c + 0.3a * b * c + a / (b + c), [a, b, c])
+    check(sum(a * sin(X[i]) for i in 1:4), [X; a; X[1]])
+    check(U[1]^2 * U[2] + U[2] * U[3] + t * U[3]^2, [U; t])
+    check(D(v)^2 * v + D(v) * a + t * v^2, [D(v), v, a, t])
+    check(D(v^2 + t * v) + v^3, [v, t])
+    check((a + b)^2 + c^2 + sin(a + b), [a + b, c])
+    check(ifelse(a > 0, a^2, b^3) + max(b, c)^2 + opaque_addend(a, c), [a, b, c])
+    check(Num(am) * b + a^2 * c + sin(Num(am) * a), [a, b, c])
+    # subexpressions shared between addends, with and without requested variables
+    shared = sin(sum(X))
+    check(a^2 + b^2 + sum(cos(i * shared) for i in 1:4), [a; b; X])
+    check(sum(cos(i * shared) * a for i in 1:4) + shared * b + X[1] * X[2], [X; a; b])
+    # terms that are differentiated as part of the whole objective
+    check(sum(x .^ 2) + a^2, [a, b])
+    check(integral(t^2 * b) + b^2 + c, [a, b, c])
+    check(X[1]' * X[1] + sin.(x)[2] + a^2, [X[1], X[2], a])
+
+    # allocations stay linear when addends share a large subexpression, whether it holds no
+    # requested variables or the variables of columns that were not requested
+    function without_requested(n)
+        @variables y[1:n]
+        s = sin(sum(sin.(collect(y))))
+        return a^2 + b^2 + sum(cos(i * s) for i in 1:n), [a, b]
+    end
+    function in_unrequested_columns(n)
+        @variables y[1:n]
+        s = sin(sum(collect(y)))
+        return a^2 + b^2 + sum(cos(i * s) for i in 1:n), [a; b; collect(y)]
+    end
+    function hessian_bytes(make, n)
+        op, vars = make(n)
+        Symbolics.sparsehessian_vals(op, vars, [1, 2], [1, 2])
+        Symbolics.clear_derivative_caches!()
+        return @allocated Symbolics.sparsehessian_vals(op, vars, [1, 2], [1, 2])
+    end
+    for make in (without_requested, in_unrequested_columns)
+        hessian_bytes(make, 10)
+        # linear growth gives a ratio near 4, quadratic near 16
+        @test hessian_bytes(make, 400) < 8 * hessian_bytes(make, 100)
+    end
+
+    # a term with many requested variables is differentiated as part of the whole objective
+    @variables z[1:40]
+    Z = collect(z)
+    dense = sin(sum(Z)) + a^2 + sum(Z .^ 3)
+    @test Symbolics._addends_by_var(unwrap(dense), unwrap.([a; Z])) === nothing
+    @test Symbolics._addends_by_var(unwrap(dense), unwrap.([a; Z[1:32]])) !== nothing
+    I = [1, 2, 41, 2]
+    J = [1, 2, 41, 1]
+    ref = map(I, J) do i, j
+        expand_derivatives(Differential([a; Z][i])(expand_derivatives(Differential([a; Z][j])(dense))))
+    end
+    @test isequal(Symbolics.sparsehessian_vals(dense, [a; Z], I, J), ref)
+
+    # grouping stays linear in the number of requested columns, however far apart the
+    # columns that share a term are
+    function column_bytes(n)
+        @variables p[1:n] q[1:n]
+        P, Q = collect(p), collect(q)
+        op = unwrap(sum(P .* Q))
+        columns = unwrap.([P; Q])
+        Symbolics._addends_by_var(op, columns)
+        return @allocated Symbolics._addends_by_var(op, columns)
+    end
+    column_bytes(10)
+    # linear growth gives a ratio near 4
+    @test column_bytes(32000) < 6 * column_bytes(8000)
+
+    # a repeated call does not walk the objective again, until the derivative caches are cleared
+    function repeat_bytes(n)
+        @variables y[1:n]
+        op = a^2 + b^2 + sin(sum(collect(y))) + padding
+        call() = Symbolics.sparsehessian_vals(op, [a, b], [1, 2], [1, 2])
+        call()
+        repeated = @allocated call()
+        Symbolics.clear_derivative_caches!()
+        return repeated, @allocated(call())
+    end
+    repeat_bytes(10)
+    small, large = repeat_bytes(100), repeat_bytes(4000)
+    @test large[1] < 2 * small[1]
+    @test large[2] > 2 * large[1]
+
+    # a sum with few addends is differentiated whole
+    Symbolics.clear_derivative_caches!()
+    few = a^2 + b^2 + sin(a * b)
+    Symbolics.sparsehessian_vals(few, [a, b], [1, 2], [1, 2])
+    @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 0
+    Symbolics.sparsehessian_vals(few + padding, [a, b], [1, 2], [1, 2])
+    @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 1
+
+    # an objective containing derivatives is found again after its expansion is collected
+    Symbolics.clear_derivative_caches!()
+    derivatives = D(v^2) * a + a^2 + b^2 + padding
+    Symbolics.sparsehessian_vals(derivatives, [a, b], [1, 2], [1, 2])
+    GC.gc()
+    Symbolics.sparsehessian_vals(derivatives, [a, b], [1, 2], [1, 2])
+    @test SymbolicUtils.get_stats(Symbolics._cached_addends).misses == 1
+
+    err = Symbolics.DerivativeNotDefinedError
+    @test_throws err Symbolics.sparsehessian_vals(
+        opaque_addend(a, b) + c^2 + padding, [a, c], [1, 2], [1, 2]; throw_no_derivative = true
+    )
+end
+
+# a derivative rule registered between two calls applies to the second one
+@register_symbolic expanded_later(t)
+@register_symbolic differentiated_later(t)
+@variables t a w[1:9]
+later_d = Differential(t)(expanded_later(t))
+later_sum = later_d * a + a^2 + sum(sin, collect(w))
+later_hessian() = Symbolics.sparsehessian_vals(later_sum, [later_d, a], [2, 2], [1, 2])
+chain_sum = differentiated_later(a) + a^2 + sum(sin, collect(w))
+chain_hessian() = Symbolics.sparsehessian_vals(chain_sum, [a, w[1]], [1, 2], [1, 2])
+@testset "before the derivative rules" begin
+    @test isequal(later_hessian(), [1, 2])
+    @test !isequal(chain_hessian()[1], 8)
+end
+@register_derivative expanded_later(t) 1 2t
+@register_derivative differentiated_later(t) 1 3t^2
+@testset "after the derivative rules" begin
+    @test isequal(later_hessian(), [0, 2])
+    @test isequal(chain_hessian()[1], 2 + 6a)
+end
+
 @testset "`simplify = true` simplifies the derivative" begin
     @variables x y z
     D = Differential(x)
@@ -2037,5 +2198,67 @@ end
         He = [expand_derivatives(Differential(V[i])(Differential(V[j])(e)), true) for i in 1:3, j in 1:3]
         @test isequal(Hd, Hs)
         @test isequal(He, Hs)
+    end
+end
+
+@testset "gradient, jacobian and hessian of a sum" begin
+    @variables t x[1:4] z[0:3] a b w[1:9] u(t)[1:3]
+    @register_symbolic opaque_of_array(v::AbstractVector)
+    X = collect(x)
+    D = Differential(t)
+    # enough addends for a sum to be grouped, none of them containing a variable of interest
+    padding = sum(sin, collect(w))
+    # Four variables, all in `f`: with fewer, the addends are not grouped by variable.
+    f = a * X[1]^2 + X[1] * X[2] + sin(X[3]) + X[4]^3 - 3 + padding
+    onebyone = [Symbolics.derivative(f, v) for v in X]
+    @test Symbolics._grouped_gradient(Symbolics.unwrap(f), X) !== nothing
+    @test isequal(Symbolics.gradient(f, X), onebyone)
+    @test isequal(Symbolics.jacobian([f, X[4] - f], X), permutedims([onebyone [0, 0, 0, 1] - onebyone]))
+    @test isequal(Symbolics.hessian(f, X), [Symbolics.derivative(g, v) for g in onebyone, v in X])
+    # A symbolic array as `vars`. Its axes are not `Base.OneTo`, so an array built by iterating
+    # it throws, or is an `OffsetArray` once a dependency has loaded that package.
+    @test Symbolics.gradient(f, x) isa Vector{Num}
+    @test isequal(Symbolics.gradient(f, x), onebyone)
+    @test isequal(Symbolics.gradient(f, x[2:3]), onebyone[2:3])
+    @test isequal(Symbolics.jacobian([f], X[2:3]), permutedims(onebyone[2:3]))
+    @test isequal(Symbolics.hessian(f, X[2:3]), Symbolics.hessian(f, X)[2:3, 2:3])
+    g = Symbolics.gradient(z[0]^2 + z[1] * z[2] + padding, z)
+    @test g isa Vector{Num}
+    @test isequal(g, [2z[0], z[2], z[1], 0])
+
+    # terms through which containment does not decide the derivative, and terms that have it
+    U = collect(u)
+    integral = Symbolics.Integral(t in Symbolics.DomainSets.ClosedInterval(0, a))
+    # unlike `gradient`, `jacobian` does not expand the derivatives in its argument first
+    row(op, vs; kw...) = permutedims([Num(Symbolics.executediff(Differential(v), Symbolics.unwrap(op); kw...)) for v in vs])
+    vars = [a, b, X[1], X[2]]
+    for term in (
+            opaque_of_array(x), opaque_of_array([a, b]), sum(x .^ 2), X' * X, sin.(x)[2],
+            integral(t * b), D(a * t) * b, D(U[1] * a), Differential(a)(sin(a * b)) + b, u[1] * a,
+        )
+        op = term + a^2 + padding
+        # some of these cannot be differentiated, which grouping must not turn into a zero
+        ref = try
+            [Symbolics.derivative(op, v) for v in vars]
+        catch err
+            err
+        end
+        if ref isa Exception
+            @test_throws typeof(ref) Symbolics.gradient(op, vars)
+        else
+            @test isequal(Symbolics.gradient(op, vars), ref)
+            @test isequal(Symbolics.jacobian([op], vars), row(op, vars))
+        end
+    end
+    # `simplify` applies to the whole derivative, not to each addend
+    s = X[1] * b * D(a) + X[1] * X[2] * D(a) + 2 * X[1] * D(a) * a + a^2 + b^2 + padding
+    ref = [Symbolics.derivative(s, v; simplify = true) for v in vars]
+    @test isequal(Symbolics.gradient(s, vars; simplify = true), ref)
+    @test isequal(Symbolics.jacobian([s], vars; simplify = true), row(s, vars; simplify = true))
+
+    for (op, vs) in ((D(U[1])^2 + U[1] * U[2] + t * U[3] + D(U[2]) + padding, [D(U[1]), U[1], U[2], t]),)
+        ref = [Symbolics.derivative(op, v) for v in vs]
+        @test isequal(Symbolics.gradient(op, vs), ref)
+        @test isequal(Symbolics.jacobian([op], vs), row(op, vs))
     end
 end
