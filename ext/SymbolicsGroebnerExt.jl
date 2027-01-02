@@ -7,7 +7,7 @@ using Symbolics: Num, symtype, BasicSymbolic
 import Symbolics.PrecompileTools
 import Symbolics.Bijections
 import Symbolics: SymbolicUtils
-import Symbolics: DP, MP
+import Symbolics: MP
 
 function Symbolics.groebner_basis(polynomials::Vector{Num}; ordering = InputOrdering(), kwargs...)
     polynoms, poly_to_bs = Symbolics.symbol_to_poly(polynomials)
