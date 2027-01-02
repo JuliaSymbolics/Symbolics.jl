@@ -9,7 +9,7 @@ N = 10
 _a = -0.2
 _b = -1.0
 _c = 2.0
-_x = rand(N)
+_x = collect(range(0.1, 0.9; length = N))
 
 vals = Dict(a => _a, b => _b, c => _c, x => _x)
 

@@ -3,6 +3,8 @@ import Symbolics: ssqrt, slog, scbrt, symbolic_solve, ia_solve, postprocess_root
 using SymbolicUtils
 using SymbolicUtils: Const
 using Test
+using Random: rand
+using StableRNGs: StableRNG
 
 # @testset "ia_solve without Nemo" begin
 #     @test Base.get_extension(Symbolics, :SymbolicsNemoExt) === nothing
@@ -178,6 +180,46 @@ end
     arr_known_roots = sort_roots([0, -sqrt(10) * im, sqrt(10) * im])
     @test all(arr_get_roots .≈ arr_known_roots)
     @test all(arr_solve_roots .≈ arr_known_roots)
+end
+
+@testset "Deg 3 univar, three real roots after substitution" begin
+    @variables x a
+    roots = symbolic_solve(x^3 + a * x + 1, x)
+    evaluated = [eval(Symbolics.toexpr(substitute(r, Dict(a => -4)))) for r in roots]
+    @test count(isreal, evaluated) == 3
+    @test all(r -> abs(r^3 - 4 * r + 1) < 1.0e-12, evaluated)
+end
+
+@testset "Deg 3 univar, zero real discriminant" begin
+    @variables x a
+    roots = symbolic_solve(x^3 + a * x + 2, x)
+    evalroot(r, A) = eval(Symbolics.toexpr(substitute(r, Dict(a => A))))
+    root = only(filter(r -> isreal(evalroot(r, 3.0)), roots))
+    @test evalroot(root, -3.0) == -2
+end
+
+@testset "Deg 3 univar, derivative where both Cardano radicals are singular" begin
+    @variables x a b
+    roots = symbolic_solve(x^3 + a * x + b, x)
+    at(A, B) = Dict(a => A, b => B)
+    evalat(ex, A, B) = eval(Symbolics.toexpr(substitute(ex, at(A, B))))
+    root = only(filter(r -> isreal(evalat(r, 3.0, 2.0)), roots))
+    droot = [expand_derivatives(Differential(v)(root)) for v in (a, b)]
+
+    partials = evalat.(droot, -3.0, 2.0)
+    @test partials ≈ [2 / 9, -1 / 9] rtol = 1.0e-14
+
+    value_f = build_function(root, a, b; expression = Val{false})
+    partials_f = [build_function(d, a, b; expression = Val{false}) for d in droot]
+    generated = [f(-3.0, 2.0) for f in partials_f]
+    @test generated ≈ [2 / 9, -1 / 9] rtol = 1.0e-14
+
+    # Along this curve Q^3 + R^2 >= 0 near t = 0, with equality at t = 0.
+    curve(t) = (-3 * (1 + t)^2, 2 * (1 + t)^3 + t^2)
+    h = 1.0e-6
+    fd = real(value_f(curve(h)...) - value_f(curve(-h)...)) / (2h)
+    @test fd ≈ -2 rtol = 1.0e-8
+    @test real(generated[1] * -6 + generated[2] * 6) ≈ fd rtol = 1.0e-8
 end
 
 @testset "Deg 4 univar" begin
@@ -382,10 +424,14 @@ end
 
     @variables x y z
     boot = 10
+    rng = StableRNG(42)
+    function rand_eq()
+        a, b, c, d, e, f = rand(rng, -10:10, 6)
+        return a + b * x + c * y + d * x * y + e * x^2 + f * y^2
+    end
     for i in 1:boot
         # at most 4 roots by Bézout's theorem
-        rand_eq(xs, d) = rand(-10:10) + rand(-10:10) * x + rand(-10:10) * y + rand(-10:10) * x * y + rand(-10:10) * x^2 + rand(-10:10) * y^2
-        eqs = [rand_eq([x, y], 2), rand_eq([x, y], 2)]
+        eqs = [rand_eq(), rand_eq()]
         sol = symbolic_solve(eqs, [x, y])
         backward = [Symbolics.substitute(eqs, s) for s in sol]
         @test all(x -> all(isapprox.(eval(Symbolics.toexpr(x)), 0; atol = 1.0e-6)), backward)
