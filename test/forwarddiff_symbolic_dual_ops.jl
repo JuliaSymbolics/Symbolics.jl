@@ -205,6 +205,13 @@ end
     @test iszero(ForwardDiff.derivative(ceil, y))
 end
 
+@testset "expand_series at a dual-number expansion point" begin
+    @variables y
+    @test expand_series(sin(y), y, 2; x0 = 1.0).coeffs[1 // 1] ≈ cos(1.0)
+    center(c) = Float64(expand_series(sin(y), y, 2; x0 = c).coeffs[0 // 1])
+    @test_throws ArgumentError ForwardDiff.derivative(center, 1.0)
+end
+
 @testset "Phase derivatives" begin
     @variables x y
     @test isequal(expand_derivatives(Differential(x)(angle(x))), 0)
