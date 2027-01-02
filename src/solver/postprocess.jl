@@ -33,7 +33,18 @@ end
 function _postprocess_root(x::SymbolicUtils.BasicSymbolic)
     !iscall(x) && return x
 
-    x = maketerm(BasicSymbolic{VartypeT}, operation(x), map(_postprocess_root, arguments(x)), nothing)
+    oper = operation(x)
+    new_args = map(_postprocess_root, arguments(x))
+    # Avoid maketerm folding π/e constants into Float64 (e.g. π/3 → 1.047…).
+    has_math_const_arg = any(new_args) do a
+        v = value(Symbolics.unwrap(a))
+        v === Base.MathConstants.pi || v === Base.MathConstants.e
+    end
+    if has_math_const_arg
+        x = Symbolics.term(oper, new_args...; type = SymbolicUtils.symtype(x))
+    else
+        x = maketerm(BasicSymbolic{VartypeT}, oper, new_args, nothing)
+    end
     iscall(x) || return x
     oper = operation(x)
 
@@ -166,23 +177,105 @@ function postprocess_root(x)
 end
 
 
-inv_exacts = [
-    0, Symbolics.term(*, pi),
-    Symbolics.term(/, pi, 3),
-    Symbolics.term(/, pi, 2),
-    Symbolics.term(/, Symbolics.term(*, 2, pi), 3),
-    Symbolics.term(/, pi, 6),
-    Symbolics.term(/, Symbolics.term(*, 5, pi), 6),
-    Symbolics.term(/, pi, 4),
-]
-inv_evald = Symbolics.symbolic_to_float.(inv_exacts)
+# Canonical angles keyed by `v * abs(v)` of the input `v`, which is rational for each of them.
+const CANONICAL_ANGLES = let
+    frac(n, d) = Symbolics.term(/, n == 1 ? pi : Symbolics.term(*, n, pi), d)
+    sixth, quarter, third, half = frac(1, 6), frac(1, 4), frac(1, 3), frac(1, 2)
+    odd(angles...) = Dict{Rational{Int}, Any}(
+        0 => 0, angles..., (-k => -angle for (k, angle) in angles)...
+    )
+    Dict(
+        asin => odd(1 // 4 => sixth, 1 // 2 => quarter, 3 // 4 => third, 1 // 1 => half),
+        atan => odd(1 // 3 => sixth, 1 // 1 => quarter, 3 // 1 => third),
+        acos => Dict{Rational{Int}, Any}(
+            1 => 0, 3 // 4 => sixth, 1 // 2 => quarter, 1 // 4 => third, 0 => half,
+            -1 // 4 => frac(2, 3), -1 // 2 => frac(3, 4), -3 // 4 => frac(5, 6),
+            -1 => Symbolics.term(*, pi)
+        )
+    )
+end
 
-const inv_pairs = collect(zip(inv_exacts, inv_evald))
+# `v * abs(v)` as an exact rational, or `nothing` if `v` is not provably of that form.
+function exact_signed_square(v)
+    v = value(v)
+    if v isa Union{Integer, Rational}
+        b = Rational{BigInt}(v)
+        return b * abs(b)
+    end
+    iscall(v) || return nothing
+    op, args = operation(v), arguments(v)
+    if op === sqrt || op === ssqrt
+        r = value(args[1])
+        return r isa Union{Integer, Rational} && r >= 0 ? Rational{BigInt}(r) : nothing
+    elseif op === (^)
+        base, power = exact_signed_square(args[1]), value(args[2])
+        (base === nothing || !(power isa Integer) || (iszero(base) && power < 0)) && return nothing
+        return base^power
+    elseif op === (*) || op === (/)
+        squares = map(exact_signed_square, args)
+        any(isnothing, squares) && return nothing
+        op === (*) && return prod(squares)
+        return iszero(squares[2]) ? nothing : squares[1] / squares[2]
+    end
+    return nothing
+end
+
+# Exact rational value of a finite float, independent of ambient `BigFloat` precision.
+exact_float_rational(x::BigFloat) = setprecision(() -> Rational{BigInt}(x), BigFloat, precision(x))
+exact_float_rational(x::AbstractFloat) = Rational{BigInt}(x)
+
+# A float matches a representable canonical input exactly, and an irrational one to within
+# one ulp of its correctly rounded value in the input's own precision.
+function canonical_angle(table, v::AbstractFloat)
+    isfinite(v) || return nothing
+    av = abs(v)
+    r = exact_float_rational(av)
+    r2 = r^2
+    p = prevfloat(av)
+    n = nextfloat(av)
+    pp = prevfloat(p)
+    nn = nextfloat(n)
+    bounds = if isfinite(pp) && isfinite(p) && isfinite(n) && isfinite(nn) && pp >= 0
+        lo = (exact_float_rational(pp) + exact_float_rational(p)) // 2
+        hi = (exact_float_rational(n) + exact_float_rational(nn)) // 2
+        (lo^2, hi^2)
+    else
+        nothing
+    end
+    for (key, angle) in table
+        if iszero(key)
+            iszero(v) && return angle
+            continue
+        end
+        (iszero(av) || sign(v) != sign(key)) && continue
+        k = abs(key)
+        r2 == k && return angle
+        kn, kd = numerator(k), denominator(k)
+        (isqrt(kn)^2 == kn && isqrt(kd)^2 == kd) && continue
+        bounds !== nothing && bounds[1] < k < bounds[2] && return angle
+    end
+    return nothing
+end
+
+# Only treat a complex float as real when its imaginary part is exactly zero.
+function canonical_angle(table, v::Complex{<:AbstractFloat})
+    iszero(imag(v)) || return nothing
+    return canonical_angle(table, real(v))
+end
+
+function canonical_angle(table, v)
+    square = exact_signed_square(v)
+    return square === nothing ? nothing : get(table, square, nothing)
+end
+
 """
     function convert_consts(x)
 This function takes BasicSymbolic terms as input (x) and attempts
 to simplify these basic symbolic terms using known values.
 Currently, this function only supports inverse trigonometric functions.
+An `asin`, `acos` or `atan` term is replaced by a multiple of `π` only if its
+argument is exactly a canonical value, or is a floating-point number equal to
+that value rounded to the argument's type (within one ulp for irrational values).
 
 ## Examples
 ```jldoctest
@@ -199,18 +292,11 @@ julia> Symbolics.convert_consts(Symbolics.term(atan, 1))
 function convert_consts(x)
     !iscall(x) && return x
 
-    oper = operation(x)
-    inv_opers = [asin, acos, atan]
-
-    if any(isequal(oper, o) for o in inv_opers) && isempty(Symbolics.get_variables(x))
-        val = value(Symbolics.symbolic_to_float(x))
-        for (exact, evald) in inv_pairs
-            if isapprox(evald, val)
-                return exact
-            elseif isapprox(-evald, val)
-                return -exact
-            end
-        end
+    table = get(CANONICAL_ANGLES, operation(x), nothing)
+    if table !== nothing && length(arguments(x)) == 1 && isempty(Symbolics.get_variables(x))
+        Symbolics.symbolic_to_float(x) # throws `DomainError` for out-of-domain inputs
+        angle = canonical_angle(table, value(only(arguments(x))))
+        angle === nothing || return angle
     end
 
     # add [sin, cos, tan] simplifications in the future?
