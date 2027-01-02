@@ -10,7 +10,9 @@ This type makes Symbolics.jl compatible with the [ADTypes.jl sparsity detection 
 
 # Reference
 
-> [Sparsity Programming: Automated Sparsity-Aware Optimizations in Differentiable Programming](https://openreview.net/forum?id=rJlPdcY38B), Gowda et al. (2019)
+> Shashi Gowda, Yingbo Ma, Valentin Churavy, Alan Edelman, and Christopher Rackauckas,
+> [Sparsity Programming: Automated Sparsity-Aware Optimizations in Differentiable Programming](https://mlanthology.org/neuripsw/2019/gowda2019neuripsw-sparsity/).
+> NeurIPS 2019 Workshops: Program_Transformations, 2019.
 """
 struct SymbolicsSparsityDetector <: ADTypes.AbstractSparsityDetector end
 
