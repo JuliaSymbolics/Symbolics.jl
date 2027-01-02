@@ -14,7 +14,7 @@ using StableRNGs: StableRNG
 #     @test operation(roots[1]) === Symbolics.RootsOf
 # end
 
-using Groebner, Nemo
+using Groebner, Nemo, ForwardDiff
 E = Base.MathConstants.e
 
 function sort_roots(roots)
@@ -281,6 +281,35 @@ end
     fd = real(value_f(curve(h)...) - value_f(curve(-h)...)) / (2h)
     @test fd ≈ -2 rtol = 1.0e-8
     @test real(generated[1] * -6 + generated[2] * 6) ≈ fd rtol = 1.0e-8
+
+    # ForwardDiff through build_function at zero discriminant for the simple root.
+    g(A) = real(value_f(A, -2.0))
+    @test g(-3.0) == 2
+    @test ForwardDiff.derivative(g, -3.0) ≈ -2 / 9 rtol = 1.0e-14
+    @test ForwardDiff.derivative(g, 3.0) ≈ -g(3.0) / (3 * g(3.0)^2 + 3.0) rtol = 1.0e-14
+    @test ForwardDiff.derivative(B -> real(value_f(-3.0, B)), -2.0) ≈ -1 / 9 rtol = 1.0e-14
+    @test ForwardDiff.gradient(v -> real(value_f(v[1], v[2])), [-3.0, -2.0]) ≈ [-2 / 9, -1 / 9] rtol = 1.0e-14
+    @test ForwardDiff.derivative(A -> real(value_f(A + 0.0im, -2.0)), -3.0) ≈ -2 / 9 rtol = 1.0e-14
+    @test ForwardDiff.derivative(A -> ForwardDiff.derivative(B -> real(value_f(A, B)), -2.0), -3.0) ≈
+        -5 / 243 rtol = 1.0e-14
+    @test ForwardDiff.derivative(A -> real(Symbolics.cardano_root(A, Float32(1))), Float32(-1)) isa Float32
+    @test ForwardDiff.derivative(A -> real(Symbolics.cardano_root(A, BigFloat(1))), BigFloat(-1)) ≈ -BigFloat(2) / 3
+    @test isequal(
+        ForwardDiff.derivative(t -> Symbolics.cardano_root(t, b), a),
+        Symbolics.derivative(Symbolics.cardano_root(a, b), a)
+    )
+
+    # All three simple roots have finite symbolic derivatives when one radical is zero.
+    vals_02 = evalat.(roots, 0.0, 2.0)
+    da_roots = [expand_derivatives(Differential(a)(r)) for r in roots]
+    db_roots = [expand_derivatives(Differential(b)(r)) for r in roots]
+    @test evalat.(da_roots, 0.0, 2.0) ≈ [-r / (3 * r^2) for r in vals_02] rtol = 1.0e-14
+    @test evalat.(db_roots, 0.0, 2.0) ≈ [-1 / (3 * r^2) for r in vals_02] rtol = 1.0e-14
+
+    # Differentiating internal Cardano terms wrt the independent discriminant argument is zero.
+    @variables d
+    @test Symbolics._iszero(expand_derivatives(Differential(d)(Symbolics.cardano_cbrt(a, b, 1, d))))
+    @test Symbolics._iszero(expand_derivatives(Differential(d)(Symbolics.cardano_root(a, b, d))))
 end
 
 @testset "Cardano complex radicand cancellation" begin

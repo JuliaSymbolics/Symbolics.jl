@@ -68,6 +68,33 @@ SymbolicUtils.promote_shape(::typeof(scbrt), @nospecialize(sh::SymbolicUtils.Sha
     substitute(@derivative_rule(cbrt(x), I), cbrt => scbrt)
 end
 
+function _cardano_pair(Q::Number, R::Number)
+    D = Q^3 + R^2
+    real_coefficients = Q isa Real && R isa Real
+    sqrtD = real_coefficients && D >= 0 ? sqrt(D) : ssqrt(D)
+    U, V = R + sqrtD, R - sqrtD
+    if real_coefficients
+        if D < 0
+            S = scbrt(U)
+            return S, conj(S)
+        end
+        swap = abs(V) > abs(U)
+        larger = scbrt(swap ? V : U)
+        smaller = iszero(larger) ? zero(larger) : -Q / larger
+        return swap ? (smaller, larger) : (larger, smaller)
+    end
+
+    S = if iszero(Q) || abs(U) >= abs(V) / 2
+        scbrt(U)
+    else
+        # Keep the magnitude outside the cube root so Q^3 cannot underflow here.
+        q, v = abs(Q), abs(V)
+        (q / cbrt(v)) * scbrt((-Q / q)^3 / (V / v))
+    end
+    T = iszero(S) ? scbrt(V) : -Q / S
+    return S, T
+end
+
 """
     cardano_cbrt(Q, R, k, D = Q^3 + R^2)
 
@@ -90,30 +117,7 @@ function cardano_cbrt(Q, R, k, D = Q^3 + R^2)
     if !(Q isa Number && R isa Number)
         return term(cardano_cbrt, Q, R, k, unwrap(D))
     end
-    D = Q^3 + R^2
-    real_coefficients = Q isa Real && R isa Real
-    sqrtD = real_coefficients && D >= 0 ? sqrt(D) : ssqrt(D)
-    U, V = R + sqrtD, R - sqrtD
-    if real_coefficients
-        if D < 0
-            S = scbrt(U)
-            return k == 1 ? S : conj(S)
-        end
-        swap = abs(V) > abs(U)
-        larger = scbrt(swap ? V : U)
-        smaller = iszero(larger) ? zero(larger) : -Q / larger
-        S, T = swap ? (smaller, larger) : (larger, smaller)
-        return k == 1 ? S : T
-    end
-
-    S = if iszero(Q) || abs(U) >= abs(V) / 2
-        scbrt(U)
-    else
-        # Keep the magnitude outside the cube root so Q^3 cannot underflow here.
-        q, v = abs(Q), abs(V)
-        (q / cbrt(v)) * scbrt((-Q / q)^3 / (V / v))
-    end
-    T = iszero(S) ? scbrt(V) : -Q / S
+    S, T = _cardano_pair(Q, R)
     return k == 1 ? S : T
 end
 
@@ -127,17 +131,17 @@ function SymbolicUtils.promote_shape(::typeof(cardano_cbrt), @nospecialize(shape
 end
 
 # With s = √(Q^3 + R^2), S^3 = R + s and T^3 = R - s on either branch, so implicit
-# differentiation gives ∂S/∂R = S / 3s, ∂S/∂Q = Q^2 / (2s S^2) and the same with
-# the sign flipped for T; 3 - 2k is that sign.
+# differentiation gives ∂S/∂R = S / 3s, ∂S/∂Q = T^2 / 2s (from S * T = -Q, avoiding
+# division by zero when S = 0) and the same with the sign flipped for T; 3 - 2k is that sign.
 @register_derivative cardano_cbrt(Q, R, k, D) I begin
     C = cardano_cbrt(Q, R, k, D)
     s = term(ssqrt, Q^3 + R^2)
     if I == 1
-        (3 - 2k) * Q^2 / (2 * s * C^2)
+        (3 - 2k) * cardano_cbrt(Q, R, 3 - k, D)^2 / (2 * s)
     elseif I == 2
         (3 - 2k) * C / (3 * s)
     else
-        SConst(0)
+        COMMON_ZERO
     end
 end
 
@@ -153,7 +157,8 @@ function cardano_root(Q, R, D = Q^3 + R^2)
     if !(Q isa Number && R isa Number)
         return term(cardano_root, Q, R, unwrap(D))
     end
-    return cardano_cbrt(Q, R, 1) + cardano_cbrt(Q, R, 2)
+    S, T = _cardano_pair(Q, R)
+    return S + T
 end
 
 function SymbolicUtils.promote_symtype(::typeof(cardano_root), ::Type{A}, ::Type{B}, ::Type...) where {
@@ -174,7 +179,7 @@ end
     elseif I == 2
         2 / (3 * (y^2 + Q))
     else
-        SConst(0)
+        COMMON_ZERO
     end
 end
 

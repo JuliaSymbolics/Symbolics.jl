@@ -412,6 +412,77 @@ function comb_derivative(t, T, i, j)
 end
 const COMB_MESSAGE = "a partial derivative of diraccomb(t, T) needs a symbolic argument that shares no variables with the other one"
 
+# cardano_root #
+#--------------#
+
+const DualOrComplexDual = Union{Dual, Complex{<:Dual}}
+
+_dual_value(::Type{T}, x::Dual{T}) where {T} = value(x)
+_dual_value(::Type{T}, x::Complex{<:Dual{T}}) where {T} = Complex(value(real(x)), value(imag(x)))
+_dual_value(::Type{T}, x) where {T} = x
+
+_dual_partial(::Type{T}, x::Dual{T}, i::Int) where {T} = partials(x, i)
+function _dual_partial(::Type{T}, x::Complex{<:Dual{T}}, i::Int) where {T}
+    return Complex(partials(real(x), i), partials(imag(x), i))
+end
+_dual_partial(::Type{T}, x, i::Int) where {T} = false
+
+# Implicit differentiation of `y^3 + 3Qy - 2R = 0` keeps a simple root finite at `D = 0`
+# where both Cardano radicals have singular partials.
+function _cardano_root_for_tag(::Type{T}, ::Val{N}, Q, R) where {T, N}
+    vQ = _dual_value(T, Q)
+    vR = _dual_value(T, R)
+    y_raw = Symbolics.cardano_root(vQ, vR)
+    y = y_raw isa Number ? y_raw : Symbolics.wrap(y_raw)
+    if N == 0
+        if y isa Complex
+            zp = ForwardDiff.Partials{0, typeof(real(y))}(())
+            return Complex(Dual{T}(real(y), zp), Dual{T}(imag(y), zp))
+        end
+        return Dual{T}(y, ForwardDiff.Partials{0, typeof(y)}(()))
+    end
+    denom = y^2 + vQ
+    dy = ntuple(Val(N)) do i
+        dQ = _dual_partial(T, Q, i)
+        dR = _dual_partial(T, R, i)
+        ((2 // 3) * dR - y * dQ) / denom
+    end
+    if y isa Complex || eltype(dy) <: Complex
+        return Complex(
+            Dual{T}(real(y), ForwardDiff.Partials(map(real, dy))),
+            Dual{T}(imag(y), ForwardDiff.Partials(map(imag, dy)))
+        )
+    end
+    return Dual{T}(y, ForwardDiff.Partials(dy))
+end
+
+function _cardano_root_dual(
+        Q::Union{Dual{Tx, Vx, Nx}, Complex{Dual{Tx, Vx, Nx}}},
+        R::Union{Dual{Ty, Vy, Ny}, Complex{Dual{Ty, Vy, Ny}}}
+    ) where {Tx, Vx, Nx, Ty, Vy, Ny}
+    if Tx === Ty || ForwardDiff.:≺(Ty, Tx)
+        return _cardano_root_for_tag(Tx, Val(Nx), Q, R)
+    end
+    return _cardano_root_for_tag(Ty, Val(Ny), Q, R)
+end
+function _cardano_root_dual(
+        Q::Union{Dual{T, V, N}, Complex{Dual{T, V, N}}}, R
+    ) where {T, V, N}
+    return _cardano_root_for_tag(T, Val(N), Q, R)
+end
+function _cardano_root_dual(
+        Q, R::Union{Dual{T, V, N}, Complex{Dual{T, V, N}}}
+    ) where {T, V, N}
+    return _cardano_root_for_tag(T, Val(N), Q, R)
+end
+
+Symbolics.cardano_root(Q::DualOrComplexDual, R::DualOrComplexDual) = _cardano_root_dual(Q, R)
+Symbolics.cardano_root(Q::DualOrComplexDual, R::Number) = _cardano_root_dual(Q, R)
+Symbolics.cardano_root(Q::Number, R::DualOrComplexDual) = _cardano_root_dual(Q, R)
+Symbolics.cardano_root(Q::DualOrComplexDual, R::DualOrComplexDual, D) = _cardano_root_dual(Q, R)
+Symbolics.cardano_root(Q::DualOrComplexDual, R::Number, D) = _cardano_root_dual(Q, R)
+Symbolics.cardano_root(Q::Number, R::DualOrComplexDual, D) = _cardano_root_dual(Q, R)
+
 # promotion #
 #-----------#
 
