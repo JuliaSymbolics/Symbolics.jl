@@ -2,10 +2,28 @@ using Symbolics
 
 const SAFE_ALTERNATIVES = Dict(log => slog, sqrt => ssqrt, cbrt => scbrt)
 
+const ASSUMPTION_FOLD_OPERATIONS = (
+    +, -, *, !=, ssqrt, scbrt, slog, exp,
+)
+
+function assumption_substitute_filter(ex, input_calls)
+    iscall(ex) || return true
+    ex in input_calls && return false
+    op = operation(ex)
+    if op === (^)
+        exponent = value(arguments(ex)[2])
+        return exponent isa Integer && exponent >= 0
+    elseif op === (/)
+        denominator = value(arguments(ex)[2])
+        return denominator isa Number && !iszero(denominator)
+    end
+    return any(isequal(op), ASSUMPTION_FOLD_OPERATIONS)
+end
+
 function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, periodic_roots = true)
     rhs = Vector{Any}([0])
-    original_lhs = deepcopy(lhs)
     lhs = unwrap(lhs)
+    original_lhs = lhs
 
     old_lhs = nothing
 
@@ -16,8 +34,11 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
             roots = []
             new_var = gensym()
             new_var = (@variables $new_var)[1]
+            local_assumptions = Any[]
             if Base.get_extension(Symbolics, :SymbolicsNemoExt) !== nothing
-                lhs_roots = solve_univar(lhs - new_var, var)
+                lhs_roots = task_local_storage(SOLVE_ASSUMPTIONS_KEY, local_assumptions) do
+                    solve_univar(lhs - new_var, var)
+                end
             else
                 a, b, islin = linear_expansion(lhs - new_var, var)
                 if islin
@@ -44,6 +65,36 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
                         push!(roots, substitute(lhs_roots[i], Dict(new_var => rhs[j]), fold = Val(false)))
                     end
                 end
+            end
+
+            isempty(local_assumptions) && return roots, conditions
+
+            input_calls = Set{SymbolicT}()
+            fold_assumptions = isempty(subs)
+            if fold_assumptions
+                SymbolicUtils.query(original_lhs) do ex
+                    iscall(ex) && push!(input_calls, ex)
+                    return false
+                end
+            end
+            filterer = Base.Fix2(assumption_substitute_filter, input_calls)
+            resolved_assumptions = Any[]
+            for branch in rhs
+                branch_substitution = Dict(new_var => branch)
+                for condition in local_assumptions
+                    resolved = substitute(condition, branch_substitution; fold = Val(false))
+                    if fold_assumptions
+                        resolved = SymbolicUtils.evaluate(resolved; filterer)
+                    end
+                    resolved = SymbolicUtils.unwrap_const(resolved)
+                    isequal(resolved, true) && continue
+                    if !any(c -> isequal(c, resolved), resolved_assumptions)
+                        push!(resolved_assumptions, resolved)
+                    end
+                end
+            end
+            for condition in resolved_assumptions
+                record_assumption(condition)
             end
             return roots, conditions
         end
@@ -140,7 +191,10 @@ function isolate(lhs, var; warns = true, conditions = [], complex_roots = true, 
                         *(period, new_var),
                     rhs
                 )
-                @info string(new_var) * " ϵ" * " Ζ"
+                record_assumption(
+                    SymbolicUtils.term(isinteger, unwrap(new_var); type = Bool),
+                    string(new_var) * " ϵ" * " Ζ"
+                )
             else
                 rhs = map(sol -> invop(sol), rhs)
             end

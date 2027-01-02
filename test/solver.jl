@@ -870,6 +870,151 @@ end
     @test all(isapprox.(numeric, expected; atol = 1.0e-6))
 end
 
+@testset "symbolic_solve can return its assumptions" begin
+    @variables x A1 A4 b
+    key = Symbolics.SOLVE_ASSUMPTIONS_KEY
+    collecting() = haskey(task_local_storage(), key)
+    # Truth value of a symbolic condition at a point.
+    holds(c, point) = SymbolicUtils.unwrap_const(substitute(c, point; fold = Val(true)))
+
+    # A parametric quartic whose resolvent cubic only has a parametric root:
+    # the solver divides by it, so it has to assume it is not zero.
+    ex = A1^2 * x^4 + A4^2
+
+    @testset "default keeps the vector return and logs the assumption" begin
+        roots = @test_logs (:info, r"Assuming") match_mode = :any symbolic_solve(ex, x)
+        @test roots isa AbstractVector
+        @test length(roots) == 4
+    end
+
+    @testset "return_assumptions = true returns the condition instead" begin
+        roots = symbolic_solve(ex, x)
+        sols, assumptions = @test_logs symbolic_solve(ex, x; return_assumptions = true)
+        @test length(sols) == length(roots)
+        @test length(assumptions) == 1
+        c = only(assumptions)
+        @test !(c isa Bool)
+        point = Dict(A1 => 2, A4 => 3)
+        @test holds(c, point) === true
+        @test holds(c, Dict(A1 => 2, A4 => 0)) === false
+        at_point(root) = eval(Symbolics.toexpr(substitute(root, point; fold = Val(true))))
+        unmatched = at_point.(roots)
+        for root_at_point in at_point.(sols)
+            @test abs(4root_at_point^4 + 9) < 1.0e-8
+            i = findfirst(root -> isapprox(root_at_point, root; atol = 1.0e-8, rtol = 0), unmatched)
+            i === nothing || deleteat!(unmatched, i)
+        end
+        @test isempty(unmatched)
+    end
+
+    @testset "an input without assumptions gives an empty list" begin
+        sols, assumptions = symbolic_solve(x^2 - 4, x; return_assumptions = true)
+        @test length(sols) == 2
+        @test isempty(assumptions)
+    end
+
+    @testset "the integer of a periodic solution is an assumption" begin
+        roots = @test_logs (:info, r"Ζ") match_mode = :any symbolic_solve(cos(x) ~ 1 // 2, x)
+        sols, assumptions = @test_logs symbolic_solve(cos(x) ~ 1 // 2, x; return_assumptions = true)
+        @test length(sols) == length(roots)
+        @test !isempty(assumptions)
+        @test all(c -> SymbolicUtils.iscall(c) && SymbolicUtils.operation(c) === isinteger, assumptions)
+        # Each integer named in the solutions is declared, once.
+        extra = setdiff(Set(v for s in sols for v in Symbolics.get_variables(s)), Set([value(x)]))
+        declared = Set(only(SymbolicUtils.arguments(c)) for c in assumptions)
+        @test isequal(extra, declared)
+        @test length(declared) == length(assumptions)
+    end
+
+    @testset "composed solves resolve assumptions to their branch" begin
+        for eq in (log(x^4 + x) ~ 0, exp(x^4 + x) ~ 2)
+            numeric_sols, numeric_assumptions = symbolic_solve(eq, x; return_assumptions = true)
+            @test length(numeric_sols) == 4
+            @test isempty(numeric_assumptions)
+        end
+
+        _, parametric_assumptions = symbolic_solve(
+            log(x^4 + x) ~ b, x; return_assumptions = true
+        )
+        input_vars = Set([value(x), value(b)])
+        @test !isempty(parametric_assumptions)
+        @test all(
+            c -> all(v -> v in input_vars, Symbolics.get_variables(c)),
+            parametric_assumptions
+        )
+
+        periodic_sols, periodic_assumptions = symbolic_solve(
+            cos(x^4 + x) ~ 1 // 2, x; return_assumptions = true
+        )
+        solution_vars = Set(
+            v for sol in periodic_sols for v in Symbolics.get_variables(sol)
+        )
+        allowed_vars = union(solution_vars, Set([value(x)]))
+        @test !isempty(periodic_assumptions)
+        @test all(
+            c -> all(v -> v in allowed_vars, Symbolics.get_variables(c)),
+            periodic_assumptions
+        )
+    end
+
+    @testset "assumption substitution preserves deferred operations" begin
+        @variables x a
+        opaque(v) = error("opaque symbolic coefficient was evaluated")
+        c = SymbolicUtils.term(
+            opaque, 2; type = Real, shape = SymbolicUtils.shape(Symbolics.value(x))
+        )
+        @test length(ia_solve(exp(x^4 + x + c) - 2, x)) == 4
+
+        c = substitute(log(a), a => -2; fold = Val(false)) -
+            substitute(log(a), a => -3; fold = Val(false))
+        @test length(ia_solve(exp(x^4 + x + c) - 2, x)) == 4
+    end
+
+    @testset "consecutive calls do not accumulate" begin
+        _, first = symbolic_solve(ex, x; return_assumptions = true)
+        _, second = symbolic_solve(ex, x; return_assumptions = true)
+        @test length(first) == length(second) == 1
+        @test first !== second
+        @test !collecting()
+    end
+
+    @testset "the collector is removed when the solver throws" begin
+        @test_throws AssertionError symbolic_solve(x, x^2; return_assumptions = true)
+        @test !collecting()
+        # and the next call logs again rather than collecting into nothing
+        @test_logs (:info, r"Assuming") match_mode = :any symbolic_solve(ex, x)
+    end
+
+    @testset "a repeated assumption is recorded once" begin
+        collected = Any[]
+        task_local_storage(key, collected) do
+            Symbolics.record_assumption(value(A1) != 0)
+            Symbolics.record_assumption(value(A1) != 0)
+            Symbolics.record_assumption(value(A4) != 0)
+        end
+        @test length(collected) == 2
+    end
+
+    @testset "concurrent tasks keep their own list" begin
+        tasks = [Threads.@spawn(symbolic_solve(ex, x; return_assumptions = true)) for _ in 1:4]
+        results = fetch.(tasks)
+        @test all(r -> length(r[2]) == 1, results)
+        # A task spawned during a collecting call does not see its collector.
+        seen = task_local_storage(key, Any[]) do
+            fetch(Threads.@spawn haskey(task_local_storage(), key))
+        end
+        @test seen === false
+    end
+
+    @testset "caller task-local entries do not collide" begin
+        task_local_storage(:symbolic_solve_assumptions, :application_state) do
+            roots = @test_logs (:info, r"Ζ") match_mode = :any symbolic_solve(cos(x) ~ 1 // 2, x)
+            @test !isempty(roots)
+            @test task_local_storage(:symbolic_solve_assumptions) === :application_state
+        end
+    end
+end
+
 @testset "integer factoring for radicands agrees with Primes" begin
     ext = Base.get_extension(Symbolics, :SymbolicsNemoExt)
     @test which(Symbolics._factor_integer, (BigInt,)).module === ext
