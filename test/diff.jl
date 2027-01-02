@@ -2043,5 +2043,6 @@ end
 @testset "Concurrent product differentiation" begin
     script = joinpath(@__DIR__, "diff_concurrent.jl")
     project = dirname(Base.active_project())
-    @test success(`$(Base.julia_cmd()) --project=$project --threads=4 $script`)
+    cmd = `$(Base.julia_cmd()) --project=$project --threads=4 $script`
+    @test success(pipeline(cmd; stdout, stderr))
 end
