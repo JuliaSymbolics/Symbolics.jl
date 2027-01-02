@@ -585,9 +585,11 @@ function _lower_adjoint_product(arg::SymbolicT)
             if isempty(shape)
                 @match args[1] begin
                     BSImpl.Term(; f = f2, args = args2) && if f2 === adjoint end => begin
-                        return LinearAlgebra.dot(
-                            collect(args2[1])::Vector{SymbolicT},
-                            collect(args[2])::Vector{SymbolicT}
+                        return SConst(
+                            LinearAlgebra.dot(
+                                collect(args2[1])::Vector{SymbolicT},
+                                collect(args[2])::Vector{SymbolicT}
+                            )
                         )
                     end
                     _ => nothing
@@ -615,8 +617,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
     lowered === nothing || (arg = lowered)
     @match arg begin
         BSImpl.Term(; f, args) && if f === LinearAlgebra.dot end => begin
-            arg = LinearAlgebra.dot(
-                collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}
+            arg = SConst(
+                LinearAlgebra.dot(
+                    collect(args[1])::Vector{SymbolicT}, collect(args[2])::Vector{SymbolicT}
+                )
             )
         end
         BSImpl.Term(; f, args) && if f === LinearAlgebra.norm end => begin
@@ -625,7 +629,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
             for i in SymbolicUtils.stable_eachindex(arr)
                 push!(add_buffer, abs2(arr[i]))
             end
-            arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))
+            arg = sqrt(SymbolicUtils.add_worker(VartypeT, add_buffer))::SymbolicT
         end
         BSImpl.ArrayOp(; output_idx) && if isempty(output_idx) end => begin
             # Some sort of `mapreduce`
