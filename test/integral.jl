@@ -83,3 +83,14 @@ I = Integral(y in ClosedInterval(1, x))
 # anymore unless it appears again in the limits
 I = Integral(x in ClosedInterval(1, 2))
 @test isequal(expand_derivatives(D(I(u(x)))), 0)
+
+# the integration variable is also the variable of the derivative and appears in a limit:
+# the integrand's `x` is bound, so only the boundary terms remain
+I = Integral(x in ClosedInterval(0, x))
+@test isequal(expand_derivatives(D(I(x))), x)                    # ∫₀ˣ s ds = x^2/2
+@test isequal(expand_derivatives(D(I(x^2))), x^2)
+@test isequal(expand_derivatives(Dxx(I(x))), 1)
+@test isequal(expand_derivatives(D(Integral(x in ClosedInterval(x, 2x))(x))), 3x)
+# with another variable in the integrand, its derivative is taken as before
+I = Integral(y in ClosedInterval(0, x))
+@test isequal(expand_derivatives(D(I(x * y))), Symbolics.value(I(y) + x^2))
