@@ -135,11 +135,12 @@ function Base.:(/)(
             },
             SubArray{
                 T, 1, <:SparseArrays.AbstractSparseVector{T, Ti},
-                Tuple{Base.Slice{Base.OneTo{Int}}}, false,
+                <:Tuple{Base.Slice{<:Base.OneTo}}, false,
             },
         }, x2::Num
     ) where {T <: Real, Ti}
-    return SymbolicUtils.term(/, x1, unwrap(x2))
+    # Keep the generic symbolic division used for views with non-Int axes.
+    return invoke(/, Tuple{AbstractArray{<:Real}, Num}, x1, x2)
 end
 function Base.:(/)(
         x1::SubArray{
@@ -189,16 +190,29 @@ const _StridedMatrixStorage = Union{
     LinearAlgebra.Adjoint{<:Any, <:Base.StridedMatrix},
     LinearAlgebra.Transpose{<:Any, <:Base.StridedMatrix},
 }
-for T in (LinearAlgebra.LowerTriangular, LinearAlgebra.UpperTriangular)
+# SparseArrays specializes scalar division on CSC matrices and their column-range views.
+const _SparseMatrixCSCStorage = Union{
+    SparseArrays.AbstractSparseMatrixCSC{T, Ti},
+    SubArray{
+        T, 2, <:SparseArrays.AbstractSparseMatrixCSC{T, Ti},
+        Tuple{Base.Slice{Base.OneTo{Int}}, ColumnRange},
+    } where {ColumnRange <: AbstractUnitRange{<:Integer}},
+} where {T, Ti}
+for (T, Storage) in (
+        (LinearAlgebra.LowerTriangular, _StridedMatrixStorage),
+        (LinearAlgebra.UpperTriangular, _StridedMatrixStorage),
+        (LinearAlgebra.UnitLowerTriangular, _SparseMatrixCSCStorage),
+        (LinearAlgebra.UnitUpperTriangular, _SparseMatrixCSCStorage),
+    )
     @eval begin
         function Base.:(/)(
                 x1::$T{S, A}, x2::Num
-            ) where {S <: Real, A <: _StridedMatrixStorage}
+            ) where {S <: Real, A <: $Storage}
             return SymbolicUtils.term(/, x1, unwrap(x2))
         end
         function Base.:(\)(
                 x1::Num, x2::$T{S, A}
-            ) where {S <: Real, A <: _StridedMatrixStorage}
+            ) where {S <: Real, A <: $Storage}
             return SymbolicUtils.term(\, unwrap(x1), x2)
         end
     end
