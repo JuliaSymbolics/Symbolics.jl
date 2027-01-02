@@ -7,11 +7,44 @@ import SymbolicUtils.Code: toexpr
 import LinearAlgebra
 import LinearAlgebra: dot, Adjoint, cross, Diagonal, diagm, eigmax, eigmin, normalize, opnorm
 using StaticArraysCore: SArray
-using SparseArrays: sparse
+using SparseArrays: sparse, issparse
 import ..limit2
 
 struct TestMetaT end
 Symbolics.option_to_metadata_type(::Val{:test_meta}) = TestMetaT
+
+@testset "Collecting empty symbolic arrays (#1955)" begin
+    @variables X[1:0, 1:10] = Matrix{Float64}(undef, 0, 10)
+    @variables y[1:0] z[1:3, 1:0]::Complex
+    @test collect(X) isa Matrix{Num}
+    @test size(collect(X)) == (0, 10)
+    @test collect(y) isa Vector{Num}
+    @test collect(z) isa Matrix{Complex{Num}}
+    @test size(collect(z)) == (3, 0)
+
+    # A typed dense destination would also densify sparse inputs.
+    S = sparse([1], [2], [3.0], 5, 5)
+    @test issparse(collect(Arr(S)))
+    empty_sparse = collect(Arr(S[1:0, :]))
+    @test issparse(empty_sparse)
+    @test eltype(empty_sparse) === Num
+    @variables a[1:2] b[1:2]
+    @test collect(a .=> b) isa Vector{<:Pair}
+    @test collect(a .~ b) isa Vector{Equation}
+end
+
+@testset "Collecting type-changing broadcasts" begin
+    @variables X[1:0, 1:10] Y[1:2, 1:10]
+    for (f, T) in ((string, String), (Symbol, Symbol), (typeof, DataType))
+        empty_result = collect(f.(X))
+        @test eltype(empty_result) === eltype(collect(unwrap(f.(X))))
+        @test size(empty_result) == size(X)
+
+        result = collect(f.(Y))
+        @test result isa Matrix{T}
+        @test result == f.(unwrap.(collect(Y)))
+    end
+end
 
 @testset "arrays" begin
     @variables X[1:5, 1:5] Y[1:5, 1:5]

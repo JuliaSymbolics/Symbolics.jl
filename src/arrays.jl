@@ -247,7 +247,16 @@ function SymbolicUtils.scalarize(x::Arr{T, N}, ::Val{toplevel}) where {toplevel,
 end
 
 Base.isempty(x::Arr) = isempty(unwrap(x))
-Base.collect(x::Arr) = wrap.(collect(unwrap(x)))
+function Base.collect(x::Arr{T}) where {T}
+    xs = collect(unwrap(x))
+    # With no elements, broadcasting wrap cannot discover the wrapper type.
+    if is_wrapper_type(T) && isempty(xs) &&
+            (xs isa AbstractArray{<:BasicSymbolic} || (eltype(xs) === Any && issym(unwrap(x)))) &&
+            maybewrap(eltype(symtype(x))) === T
+        return similar(xs, T)
+    end
+    return wrap.(xs)
+end
 isarraysymbolic(x) = false
 # this should be validated in the constructor
 isarraysymbolic(x::Arr) = true
