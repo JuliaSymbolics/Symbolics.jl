@@ -827,6 +827,17 @@ end
 end
 @register_derivative foobar(x, y) 1 dfoobar1(x, y)
 @register_derivative foobar(x, y) 2 dfoobar2(x, y)
+@register_array_symbolic lookup(data::AbstractVector, x) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+@register_array_symbolic dlookup(data::AbstractVector, x) begin
+    size = (2,)
+    eltype = Real
+    ndims = 1
+end
+@register_derivative lookup(data, x) 2 dlookup(data, x)
 
 @testset "Derivatives of indexed array expressions" begin
     @variables x y
@@ -839,6 +850,12 @@ end
 
     der = Symbolics.derivative(ex[1], y)
     @test isequal(der, dfoobar1(x + 2y, y)[1] * 2 + dfoobar2(x + 2y, y)[1])
+
+    # arguments without `x` need no derivative rule
+    @variables p[1:3]
+    for data in ([1.0, 2.0], p)
+        @test isequal(Symbolics.derivative(lookup(data, x)[1], x), dlookup(data, x)[1])
+    end
 end
 
 @testset "Derivative of x'x" begin
