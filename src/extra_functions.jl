@@ -9,7 +9,10 @@ end
 
 @register_derivative sign(x) 1 COMMON_ZERO
 @register_derivative signbit(x) 1 COMMON_ZERO
-@register_derivative abs(x) 1 ifelse(signbit(x), -one(x), one(x))
+_abs_derivative(x) = ifelse(signbit(x), -one(x), one(x))
+
+@register_derivative abs(x) 1 _abs_derivative(x)
+@register_derivative hypot(x) 1 (symtype(x) <: Real ? _abs_derivative(x) : nothing)
 @register_derivative min(x, y) 1 ifelse(x < y, one(x), zero(x))
 @register_derivative min(x, y) 2 ifelse(x < y, zero(y), one(y))
 @register_derivative max(x, y) 1 ifelse(x > y, one(x), zero(x))

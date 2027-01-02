@@ -3,6 +3,8 @@ import Symbolics: ssqrt, slog, scbrt, symbolic_solve, ia_solve, postprocess_root
 using SymbolicUtils
 using SymbolicUtils: Const
 using Test
+using Random: rand
+using StableRNGs: StableRNG
 
 # @testset "ia_solve without Nemo" begin
 #     @test Base.get_extension(Symbolics, :SymbolicsNemoExt) === nothing
@@ -493,10 +495,14 @@ end
 
     @variables x y z
     boot = 10
+    rng = StableRNG(42)
+    function rand_eq()
+        a, b, c, d, e, f = rand(rng, -10:10, 6)
+        return a + b * x + c * y + d * x * y + e * x^2 + f * y^2
+    end
     for i in 1:boot
         # at most 4 roots by Bézout's theorem
-        rand_eq(xs, d) = rand(-10:10) + rand(-10:10) * x + rand(-10:10) * y + rand(-10:10) * x * y + rand(-10:10) * x^2 + rand(-10:10) * y^2
-        eqs = [rand_eq([x, y], 2), rand_eq([x, y], 2)]
+        eqs = [rand_eq(), rand_eq()]
         sol = symbolic_solve(eqs, [x, y])
         backward = [Symbolics.substitute(eqs, s) for s in sol]
         @test all(x -> all(isapprox.(eval(Symbolics.toexpr(x)), 0; atol = 1.0e-6)), backward)

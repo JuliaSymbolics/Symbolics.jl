@@ -4,7 +4,8 @@ using SymbolicUtils: Const
 import SymbolicUtils
 using Test
 
-using Random
+using Random: rand
+using StableRNGs: StableRNG
 
 @variables x y z
 
@@ -453,26 +454,22 @@ function verify(t, d, wrt, nl)
     end
 end
 
-seed = 0
-
-function trial()
-    global seed += 1
-    Random.seed!(666 + seed)
-    n = rand(2:(length(components) - 1))
-    l, r = rand(components, n), vcat(rand(components, n), [1, 0, 1 // 2, 1.5])
+function trial(rng)
+    n = rand(rng, 2:(length(components) - 1))
+    l, r = rand(rng, components, n), vcat(rand(rng, components, n), [1, 0, 1 // 2, 1.5])
 
     t = *(
-        map(1:rand(1:3)) do _
-            pow = rand([1, 1, 1, 1, 1, 1, 1, 1, 2, 3])
-            nterms = rand(2:5)
-            sum(rand(l, nterms) .* rand(r, nterms))^pow
+        map(1:rand(rng, 1:3)) do _
+            pow = rand(rng, [1, 1, 1, 1, 1, 1, 1, 1, 2, 3])
+            nterms = rand(rng, 2:5)
+            sum(rand(rng, l, nterms) .* rand(rng, r, nterms))^pow
         end...
     )
 
     @show t
 
     for _ in 1:4
-        wrt = unique(rand([a, b, c, x, y, z], rand(1:6)))
+        wrt = unique(rand(rng, [a, b, c, x, y, z], rand(rng, 1:6)))
         for deg in Any[1, 2, 3, 4, Inf]
             if deg == 1
                 A, c = semilinear_form([t], wrt)
@@ -538,7 +535,7 @@ end
 
 for i in 1:20
     @testset "fuzz semi-polynomial-form ($i/20)" begin
-        trial()
+        trial(StableRNG(666 + i))
     end
 end
 
@@ -568,4 +565,104 @@ end
     mapping, resid = semipolynomial_form(expr, [x[3]], 2)
     @test isequal(mapping[x[3]], x[4])
     @test SymbolicUtils._iszero(resid)
+end
+
+@testset "opaque terms with fractional arguments inside quotients (#2191)" begin
+    g2191(v) = 2v
+    gterm(v) = Symbolics.wrap(
+        Symbolics.STerm(
+            g2191,
+            Symbolics.SArgsT((Const{SymbolicUtils.SymReal}(unwrap.(v)),));
+            type = Vector{Real},
+            shape = SymbolicUtils.ShapeVecT((1:length(v),))
+        )
+    )
+
+    @variables x y c a
+    for v in ([1 + 1 / c, 1], [1 / c, 1], [-c + a^2 / c, 1])
+        G = gterm(v)
+        J, r = semilinear_form([(x - G[1] * x) / c], [x])
+        @test isequal(J[1, 1], (1 - G[1]) / c)
+        @test iszero(r[1])
+
+        J, r = semilinear_form([x - G[1] * x], [x])
+        @test isequal(J[1, 1], 1 - G[1])
+        @test iszero(r[1])
+    end
+
+    # Scalar unregistered STerm with explicit type/shape
+    f2191(v) = 2v
+    F = Symbolics.wrap(
+        Symbolics.STerm(
+            f2191,
+            Symbolics.SArgsT((unwrap(1 + 1 / c),));
+            type = Real,
+            shape = SymbolicUtils.ShapeVecT()
+        )
+    )
+    J, r = semilinear_form([(x - F * x) / c], [x])
+    @test isequal(J[1, 1], (1 - F) / c)
+    @test iszero(r[1])
+
+    # Combined with additional fractions in numerator/denominator
+    G = gterm([1 + 1 / c, 1])
+    J, r = semilinear_form([(x + 1 / c + G[1] * x) / c], [x])
+    @test isequal(J[1, 1], (c + c * G[1]) / c^2)
+    @test isequal(r[1], 1 / c^2)
+
+    J, r = semilinear_form([((x - G[1] * x) + 1 / c) / c], [x])
+    @test isequal(J[1, 1], (c - c * G[1]) / c^2)
+    @test isequal(r[1], 1 / c^2)
+
+    J, r = semilinear_form([(x - G[1] * x) / (1 + 1 / c)], [x])
+    @test isequal(J[1, 1], (c - c * G[1]) / (1 + c))
+    @test iszero(r[1])
+
+    J, r = semilinear_form([((x - G[1] * x) / c) + x / c], [x])
+    @test isequal(J[1, 1], (1 - G[1]) / c + 1 / c)
+    @test iszero(r[1])
+
+    # Opaque term containing the variable goes to the remainder
+    G_x = gterm([1 + x / c, 1])
+    J, r = semilinear_form([(x - G_x[1] * x) / c], [x])
+    @test isequal(J[1, 1], 1 / c)
+    @test isequal(r[1], -(G_x[1] * x) / c)
+
+    # Differentiating with respect to the opaque term itself
+    J, r = semilinear_form([(x - G[1] * x) / c], [G[1]])
+    @test isequal(J[1, 1], -x / c)
+    @test isequal(r[1], x / c)
+
+    # Scalar function argument is not rewritten unnecessarily
+    J, r = semilinear_form([(x - sin(1 + 1 / c) * x) / c], [x])
+    @test isequal(J[1, 1], (1 - sin(1 + 1 / c)) / c)
+    @test iszero(r[1])
+
+    # Nested rational flattening still works
+    J, r = semilinear_form([(x - 2 * x / c) / c], [x])
+    @test isequal(J[1, 1], (-2 + c) / c^2)
+    @test iszero(r[1])
+
+    J, r = semilinear_form([(x + x / c) / (1 + 1 / c)], [x])
+    @test isequal(J[1, 1], 1)
+    @test iszero(r[1])
+
+    J, r = semilinear_form([(x + (x + x / c)^2) / c], [x])
+    @test isequal(J[1, 1], 1 / c)
+    @test isequal(r[1], ((x^2) * (((1 + c) / c)^2)) / c)
+
+    J, r = semilinear_form([((x + 1 / c) / c) / ((y + 1 / c) / c)], [x])
+    @test isequal(J[1, 1], c / (1 + c * y))
+    @test isequal(r[1], 1 / (1 + c * y))
+
+    # Registered array symbolic without explicit `ndims`
+    g_reg(v) = 2v
+    @register_array_symbolic g_reg(v::AbstractVector) begin
+        size = size(v)
+        eltype = eltype(v)
+    end
+    G_reg = g_reg([1 + 1 / c, 1])
+    J, r = semilinear_form([(x - G_reg[1] * x) / c], [x])
+    @test isequal(J[1, 1], (1 - G_reg[1]) / c)
+    @test iszero(r[1])
 end
