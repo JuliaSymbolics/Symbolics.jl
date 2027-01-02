@@ -634,6 +634,58 @@ let
     test_equal.(collect(Symbolics.sparsehessian(ex, a)), fill(2, 2, 2))
 end
 
+@testset "Symbolic array as `vars` in the sparse Hessian functions" begin
+    @variables x[1:3]
+    X = collect(x)
+    f = x[1]^2 * x[2] + x[3]
+    pattern = [true true false; true false false; false false false]
+    reference = [2x[2] 2x[1] 0; 2x[1] 0 0; 0 0 0]
+    for vars in (x, X)
+        @test isequal(collect(Symbolics.hessian_sparsity(f, vars)), pattern)
+        @test isequal(collect(Symbolics.sparsehessian(f, vars)), reference)
+        @test isequal(collect(Symbolics.sparsehessian(f, vars; full = false)), tril(reference))
+        @test !Symbolics.isaffine(f, vars)
+        @test !Symbolics.islinear(f, vars)
+        @test Symbolics.isaffine(x[1] + x[3] + 1, vars)
+        @test Symbolics.islinear(x[1] + x[3], vars)
+        @test !Symbolics.islinear(x[1] + 1, vars)
+    end
+    # lazy array operations keep their empty pattern
+    @variables y z[1:3]
+    a = [1.0, 2.0, 3.0]
+    A = [1.0 2 3; 4 5 6]
+    for ex in (
+            sum(x), sum(2 .* x), sum(x .+ 1), sum(x .+ x[1]), a' * x, sum(A * x),
+            sum(view(x, 1:2)), x[1] + sum(x .* 3), z' * z, a' * z, y^2,
+        )
+        @test iszero(Symbolics.hessian_sparsity(ex, x))
+        @test Symbolics.isaffine(ex, x)
+    end
+    # elements of `x` next to a lazy operation that does not mention `x`
+    @test isequal(collect(Symbolics.hessian_sparsity(x[1]^2 + sum(z), x)), [true false false; false false false; false false false])
+    @test iszero(Symbolics.sparsehessian(y^2, x))
+    # an expression that cancels to a constant
+    @test iszero(Symbolics.sparsehessian(x[1] - x[1], x))
+    @test Symbolics.islinear(x[1] - x[1], x)
+    # no all-zero Hessian where the whole of `x` is mentioned
+    for ex in (dot(x, x), sum(x)^2, sum(x .^ 2), x[1]^2 + sum(2x), prod(x), sum(x[1] .* z .^ 2))
+        @test_throws ArgumentError Symbolics.sparsehessian(ex, x)
+    end
+    @test_throws ArgumentError Symbolics.islinear(sum(x), x)
+    # an indexed call other than an element of `x` can still hold `x`, and so can a
+    # literal array
+    @variables w(..)[1:3] u(..)[1:3] h(..) k::Int
+    literal = SymbolicUtils.Const{SymbolicUtils.SymReal}(Any[unwrap(sum(x)^2), 1])
+    lit = Symbolics.wrap(literal)
+    for ex in (
+            w(x)[1], w(x)[1]^2, x[1] * w(x)[1], x[1]^2 + w(x)[2], u(w(x)[1])[1]^2,
+            h(w(x)[1]), h(x)^2, u(x[1])[1], x[2]^2 + u(x[1])[1], lit[k],
+        )
+        @test_throws ArgumentError Symbolics.sparsehessian(ex, x)
+        @test_throws ArgumentError Symbolics.islinear(ex, x)
+    end
+end
+
 # issue #847
 let
     @variables x[1:2] y[1:2]

@@ -1360,6 +1360,37 @@ function _is_array_element(ex)
     return issym(arr) || iscall(arr) && issym(operation(arr))
 end
 
+function _is_literal_element(ex)
+    return _is_array_element(ex) && all(i -> unwrap_const(i) isa Integer, Iterators.drop(arguments(ex), 1))
+end
+
+# whether `ex` contains one of `arrays`; `seen` is shared by all calls on one expression
+function _mentions(ex, arrays, seen)
+    return get!(seen, ex) do
+        ex in arrays || iscall(ex) && any(a -> _mentions(a, arrays, seen), arguments(ex))
+    end
+end
+
+# The elements of a symbolic array `vars` if `expr` only mentions the array through
+# them, else `vars` itself: the analysis does not see into whole-array operations.
+# The limits of an `Integral` cannot be searched, so it also keeps `vars`.
+_elements_or_array(expr, vars) = vars
+function _elements_or_array(expr, vars::Arr)
+    shape(unwrap(vars)) isa SymbolicUtils.Unknown && return vars
+    elements = collect(vars)
+    seeded = Set{SymbolicT}(unwrap(el) for el in elements)
+    all(_is_literal_element, seeded) || return vars
+    arrays = Set{SymbolicT}(arguments(el)[1] for el in seeded)
+    seen = IdDict{Any, Bool}()
+    function hides(ex)
+        iscall(ex) && operation(ex) isa Integral && return true
+        return SymbolicUtils.is_array_shape(shape(ex)) && _mentions(ex, arrays, seen)
+    end
+    # only the elements themselves are skipped: another indexed term, such as
+    # `f(x)[1]`, can hold the whole array
+    return SymbolicUtils.query(hides, expr; recurse = !in(seeded)) ? vars : elements
+end
+
 """
 $(TYPEDSIGNATURES)
 
@@ -1393,12 +1424,13 @@ julia> Symbolics.hessian_sparsity(expr, vars)
 function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine::Bool = false)
     @assert !(expr isa AbstractArray)
     expr = value(expr)
-    u = map(value, vars)
+    u = map(value, _elements_or_array(expr, vars))
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
-    # whether any of them could throw.
-    if expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
+    # whether any of them could throw. A symbolic array as `vars` is not checked:
+    # either no element of it is hidden, or `u` is the array and nothing is seeded.
+    if !(vars isa Arr) && expr isa SymbolicT && SymbolicUtils.query(_is_array_or_integral, expr; recurse = !_is_array_element)
         for ui in u
             ui isa SymbolicT && is_scalar_indexed(ui) && occursin_info(ui, expr)
         end
@@ -1454,6 +1486,7 @@ $(SIGNATURES)
 Check if an expression is linear with respect to a list of variable expressions.
 """
 function islinear(ex, u)
+    u = _elements_or_array(value(ex), u)
     return isaffine(ex, u) && iszero(Num(substitute(ex, Dict(u .=> 0))))
 end
 
@@ -1473,7 +1506,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::Bool = true, kwargs...)
     op = value(op)
-    vars = map(value, vars)
+    vars = map(value, _elements_or_array(op, vars))
     S = hessian_sparsity(op, vars, full = full)
     I, J, _ = findnz(S)
 
