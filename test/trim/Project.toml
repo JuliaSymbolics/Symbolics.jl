@@ -1,0 +1,9 @@
+[deps]
+JuliaC = "acedd4c2-ced6-4a15-accc-2607eb759ba2"
+Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
+
+[sources]
+Symbolics = {path = "/home/pgeorgakopoulos/dyad-fleet/symbolics-trim/Symbolics.jl"}
+
+[compat]
+JuliaC = "0.3"
