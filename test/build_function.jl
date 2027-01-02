@@ -219,7 +219,7 @@ expr = toexpr(Func([value(D(x))], [], value(D(x))))
 ## Oop Arr case:
 #
 
-a = rand(4)
+a = [0.125, 0.5, 0.75, 0.25]
 @variables x[1:4]
 f = eval(build_function(sin.(cos.(x)), cos.(x))[1])
 @test @invokelatest(f(a)) == sin.(a)
@@ -274,8 +274,8 @@ let #issue#587
     using Symbolics, SparseArrays
 
     N = 100 # try with N = 5 and N = 100
-    _S = sprand(N, N, 0.1)
-    _Q = Array(sprand(N, N, 0.1))
+    _S = spdiagm(N, N, (k => fill(k / 10, N - k) for k in 1:10)...)
+    _Q = Matrix(spdiagm(N, N, (-k => fill(k / 10, N - k) for k in 1:10)...))
 
     F(z) = [
         collect(_S * z)
@@ -288,7 +288,7 @@ let #issue#587
 
     f_expr = build_function(sj, z)
     myf = eval(first(f_expr))
-    J = @invokelatest myf(rand(N))
+    J = @invokelatest myf(collect(range(0.1, 0.9; length = N)))
 
     @test typeof(J) <: SparseMatrixCSC
     @test nnz(J) == nnz(sj)
@@ -453,7 +453,7 @@ end
 
     out, fjac_upper_expr = build_function(up_J, u; skipzeros = true, expression = false)
     Jtmp = UpperTriangular(zeros(2, 2))
-    utmp = rand(2)
+    utmp = [0.25, 0.75]
     @test_nowarn fjac_upper_expr(Jtmp, utmp)
     @test Jtmp[3] == utmp[2]
 end

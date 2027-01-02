@@ -80,8 +80,8 @@ end
 
 h_dense_arrayNestedMat_str = Symbolics.build_function(h_dense_arrayNestedMat, (a = a, b = b, c = c))
 h_dense_arrayNestedMat_ip! = eval(h_dense_arrayNestedMat_str[2])
-out_1_arrayNestedMat = [[rand(Int64, 2, 2), rand(Int64, 2, 2)], [rand(Int64, 2, 2), rand(Int64, 2, 2)]] # avoid undef broadcasting issue
-out_2_arrayNestedMat = [[rand(Int64, 2, 2), rand(Int64, 2, 2)], [rand(Int64, 2, 2), rand(Int64, 2, 2)]]
+out_1_arrayNestedMat = [[fill(Int64(42), 2, 2) for _ in 1:2] for _ in 1:2] # avoid undef broadcasting issue
+out_2_arrayNestedMat = [[fill(Int64(-42), 2, 2) for _ in 1:2] for _ in 1:2]
 h_dense_arrayNestedMat_julia!(out_1_arrayNestedMat, input)
 h_dense_arrayNestedMat_ip!(out_2_arrayNestedMat, input)
 @test out_1_arrayNestedMat == out_2_arrayNestedMat
@@ -98,8 +98,8 @@ function h_dense_arrayNestedMat_het_julia!(out, x)
 end
 h_dense_arrayNestedMat_het_str = Symbolics.build_function(h_dense_arrayNestedMat_het, (a = a, b = b, c = c))
 h_dense_arrayNestedMat_het_ip! = eval(h_dense_arrayNestedMat_het_str[2])
-out_1_arrayNestedMat_het = [[rand(Int64, 2, 2), rand(Int64, 2, 2)], [rand(Int64, 2, 2), rand(Int64, 2, 2)]] # avoid undef broadcasting issue
-out_2_arrayNestedMat_het = [[rand(Int64, 2, 2), rand(Int64, 2, 2)], [rand(Int64, 2, 2), rand(Int64, 2, 2)]]
+out_1_arrayNestedMat_het = [[fill(Int64(42), 2, 2) for _ in 1:2] for _ in 1:2] # avoid undef broadcasting issue
+out_2_arrayNestedMat_het = [[fill(Int64(-42), 2, 2) for _ in 1:2] for _ in 1:2]
 h_dense_arrayNestedMat_julia!(out_1_arrayNestedMat_het, input)
 h_dense_arrayNestedMat_ip!(out_2_arrayNestedMat_het, input)
 @test out_1_arrayNestedMat_het == out_2_arrayNestedMat_het
