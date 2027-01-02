@@ -1,6 +1,6 @@
 name = "Symbolics"
 uuid = "0c5d862f-8b57-4792-8d23-62f2024744c7"
-version = "7.56.12"
+version = "7.56.16"
 authors = ["Shashi Gowda <gowda@mit.edu>"]
 
 [deps]
@@ -14,7 +14,6 @@ DataStructures = "864edb3b-99cc-5e75-8d2d-829cb0a9cfe8"
 DiffRules = "b552c78f-8df3-52c6-915a-8e097449b14b"
 DocStringExtensions = "ffbed154-4ef7-542d-bbb7-c09d3a79fcae"
 DomainSets = "5b8099bc-c8ec-5219-889f-1d9e522a28bf"
-DynamicPolynomials = "7c1d4256-1411-5781-91ec-d7bc3513ac07"
 IntervalSets = "8197267c-284f-5f27-9208-e0e47529a953"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogExpFunctions = "2ab3a3ac-af41-5b50-aa03-7779005ae688"
@@ -79,7 +78,6 @@ DiffRules = "1.4"
 Distributions = "0.25"
 DocStringExtensions = "0.9, 0.10"
 DomainSets = "0.6, 0.7, 0.8"
-DynamicPolynomials = "0.6.4, 0.7"
 DynamicQuantities = "1"
 ForwardDiff = "0.10.36, 1"
 Groebner = "0.8.2, 0.9, 0.10"

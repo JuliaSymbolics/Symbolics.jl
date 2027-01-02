@@ -507,7 +507,6 @@ end
 
 ### Nums <--> Polys
 
-const DP = DynamicPolynomials
 # extracting underlying polynomial and coefficient type from Polyforms
 underlyingpoly(x::Number) = x
 coefftype(x::Number) = typeof(x)
