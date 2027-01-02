@@ -6,6 +6,41 @@ using StaticArrays
 using Symbolics: value, unwrap, scalarize, Arr
 using SymbolicUtils: unwrap_const
 
+const differentiation_probe_visits = IdDict{Any, Int}()
+differentiation_probe(x) = x
+@register_symbolic differentiation_probe(x)
+function differentiation_probe_derivative(x)
+    visits = differentiation_probe_visits
+    visits[x] = get(visits, x, 0) + 1
+    return Symbolics.SConst(1)
+end
+@register_derivative differentiation_probe(x) 1 differentiation_probe_derivative(x)
+
+@testset "Differentiation visits shared DAG nodes once per query" begin
+    @variables dag_x
+    e = dag_x
+    for _ in 1:12
+        p = differentiation_probe(e)
+        e = sin(p) * cos(p)
+    end
+    empty!(differentiation_probe_visits)
+    first_result = Symbolics.derivative(e, dag_x)
+    @test length(differentiation_probe_visits) == 12
+    @test all(==(1), values(differentiation_probe_visits))
+    @test isequal(Symbolics.derivative(e, dag_x), first_result)
+    @test all(==(2), values(differentiation_probe_visits))
+    empty!(differentiation_probe_visits)
+    Symbolics.toggle_derivative_caching!(false)
+    try
+        @test isequal(Symbolics.derivative(e, dag_x), first_result)
+        @test length(differentiation_probe_visits) == 12
+        @test all(==(1), values(differentiation_probe_visits))
+    finally
+        Symbolics.toggle_derivative_caching!(true)
+        empty!(differentiation_probe_visits)
+    end
+end
+
 # Derivatives
 @variables t σ ρ β
 @variables x y z
@@ -1457,6 +1492,84 @@ let
     @test sprint(show, Divergence{false}(x)(y)) == "∇⋅(y)"
     @test occursin("∇(a^2 + b^2)", sprint(show, grad))
     @test occursin("∇×(y)", sprint(show, ∇ × y))
+end
+
+const changing_derivative_coefficient = Ref(2)
+changing_derivative(x) = changing_derivative_coefficient[] * x
+@register_symbolic changing_derivative(x)
+@register_derivative changing_derivative(x) 1 Symbolics.SConst(changing_derivative_coefficient[])
+
+function cached_zero_derivative_allocations(expr, x)
+    Symbolics.derivative(expr, x)
+    return @allocated Symbolics.derivative(expr, x)
+end
+
+@testset "Cached zero derivatives bypass memo selection" begin
+    @variables wide_v[1:1024] absent active
+    flat = sum(collect(wide_v))
+    @test Symbolics._differentiation_needs_memo(unwrap(flat), 4, 32) == (false, 0)
+    wide = sum(sin.(cos.(sin.(collect(wide_v)))))
+    @test Symbolics.differentiation_needs_memo(unwrap(wide))
+    @test iszero(Symbolics.derivative(wide, absent))
+    Symbolics.derivative(wide, absent)
+    # A cached zero must return before that selection can allocate its table.
+    @test cached_zero_derivative_allocations(wide, absent) <=
+        cached_zero_derivative_allocations(wide_v[1], absent)
+    vars = [active, absent]
+    for _ in 1:2
+        @test isequal(Symbolics.gradient(active + flat, vars), Num[1, 0])
+    end
+end
+
+@testset "Differentiation memo is private to each query" begin
+    @variables cache_x
+    expr = changing_derivative(cache_x)
+    deep_expr = sin(cos(sin(changing_derivative(expr))))
+    @test Symbolics.differentiation_needs_memo(unwrap(deep_expr))
+    for coefficient in (2, 3)
+        changing_derivative_coefficient[] = coefficient
+        @test isequal(only(Symbolics.jacobian([expr], [cache_x])), Num(coefficient))
+        actual = Symbolics.derivative(deep_expr, cache_x)
+        t = 0.4
+        scale = coefficient^2
+        expected = -scale * cos(cos(sin(scale * t))) *
+            sin(sin(scale * t)) * cos(scale * t)
+        @test value(substitute(actual, Dict(cache_x => t); fold = Val(true))) ≈ expected
+    end
+    for query in (
+            (; kw...) -> Symbolics.derivative(expr, cache_x; kw...),
+            (; kw...) -> Symbolics.gradient(expr, [cache_x]; kw...),
+            (; kw...) -> Symbolics.jacobian([expr], [cache_x]; kw...),
+            (; kw...) -> Symbolics.sparsejacobian([expr], [cache_x]; kw...),
+            (; kw...) -> Symbolics.hessian(cache_x^3, [cache_x]; kw...),
+            (; kw...) -> Symbolics.sparsehessian(cache_x^3, [cache_x]; kw...),
+            (; kw...) -> expand_derivatives(Differential(cache_x)(expr); kw...),
+        )
+        @test_throws MethodError query(; cache = IdDict())
+    end
+    identity_expr = Differential(cache_x)(cache_x)
+    expand_derivatives(identity_expr)
+    @test @allocated(expand_derivatives(identity_expr)) <= 128
+end
+
+@testset "Jacobian keyword forwarding" begin
+    @variables kw_x kw_y kw_v[1:2]
+    for vars in (Num[kw_x, kw_y], kw_v, collect(kw_v))
+        ops = Num[vars[1]^2 + vars[2], vars[1] * vars[2]]
+        expected = Num[2vars[1] 1; vars[2] vars[1]]
+        for scalarize_kw in (Val(true), Val(false))
+            @test isequal(Symbolics.jacobian(ops, vars; scalarize = scalarize_kw), expected)
+        end
+    end
+end
+
+@testset "Degenerate differentiation preserves keyword tolerance" begin
+    @variables kw_constant_x
+    @test expand_derivatives(1; simplify = true) == 1
+    @test iszero(Symbolics.derivative(2, kw_constant_x; foo = 1))
+    @test iszero(only(Symbolics.jacobian([2], [kw_constant_x]; foo = 1)))
+    @test iszero(only(Symbolics.sparsejacobian([2], [kw_constant_x]; foo = 1)))
+    @test iszero(only(Symbolics.sparsehessian(2, [kw_constant_x]; foo = 1)))
 end
 
 @testset "Lazy and eager vector operators of array-valued arguments" begin
