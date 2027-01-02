@@ -775,12 +775,120 @@ function _set_array(out, outputidxs, rhss::AbstractSparseArray, checkbounds, ski
     return Let([Assignment(Symbol("%$out"), _set_array(LiteralExpr(:($out.nzval)), nothing, rhss.nzval, checkbounds, skipzeros))], out, false)
 end
 
+# Eager `conj` throws on `complex(re, im)` terms, so complex scalars are conjugated at runtime.
+function _deferred_adjoint(x::BasicSymbolic{T}) where {T}
+    SU.isconst(x) && return adjoint(unwrap_const(x))
+    S = symtype(x)
+    (!(S <: Number) || S <: Real) && return adjoint(x)
+    return term(adjoint, x; vartype = T, type = S)
+end
+_deferred_adjoint(x) = adjoint(x)
+
+# Stored entries as `(linear indices, values)` of the wrapper, including explicit zeros.
+function _sparse_entries(x::Union{SparseMatrixCSC, SparseVector})
+    entries = findnz(x)
+    return getindex.(Ref(LinearIndices(x)), entries[1:(end - 1)]...), entries[end]
+end
+_sparse_entries(x) = nothing
+_sparse_entries(x::Base.ReshapedArray) = _sparse_entries(parent(x))
+function _sparse_entries(x::Union{LinearAlgebra.Transpose, LinearAlgebra.Adjoint})
+    storage = parent(x)
+    entries = _sparse_entries(storage)
+    entries === nothing && return nothing
+    indices, values = entries
+    # A vector parent acts as a single column.
+    coords = CartesianIndices((size(storage, 1), size(storage, 2)))[indices]
+    linear = LinearIndices(x)
+    op = x isa LinearAlgebra.Adjoint ? _deferred_adjoint : transpose
+    return [linear[I[2], I[1]] for I in coords], map(op, values)
+end
+
+_is_sparse_backed(x) = x isa AbstractSparseArray || (parent(x) !== x && _is_sparse_backed(parent(x)))
+
+function _zero_output!(out)
+    storage = out
+    while storage isa Union{Base.ReshapedArray, LinearAlgebra.Transpose, LinearAlgebra.Adjoint}
+        storage = parent(storage)
+    end
+    if storage isa Union{SparseMatrixCSC, SparseVector}
+        eltype(storage) <: Number && fill!(SparseArrays.nonzeros(storage), zero(eltype(storage)))
+    elseif eltype(out) <: Number && !_is_sparse_backed(out)
+        fill!(out, zero(eltype(out)))
+    end
+    return nothing
+end
+
+_matches_sparse_pattern(out, dims, rows, bounds) = false
+
+function _matches_sparse_pattern(out::Union{SparseMatrixCSC, SparseVector}, dims, rows, bounds)
+    size(out) == dims || return false
+    stored = SparseArrays.rowvals(out)
+    length(stored) == length(rows) == nnz(out) || return false
+    @inbounds for (i, row) in enumerate(rows)
+        stored[i] == row || return false
+    end
+    @inbounds for (col, slot) in zip(bounds...)
+        first(SparseArrays.nzrange(out, col)) == slot || return false
+    end
+    return true
+end
+
+_sparse_pattern(dims::Tuple{Int}, indices) = Tuple(indices), ((), ())
+
+function _sparse_pattern(dims::Tuple{Int, Int}, indices)
+    coords = CartesianIndices(dims)[indices]
+    columns = [i[2] for i in coords]
+    starts = [findall(!iszero, diff([0; columns])); length(coords) + 1]
+    bounds = unique!([(col, slot) for (a, b) in zip(starts, Iterators.drop(starts, 1)) for (col, slot) in ((columns[a], a), (columns[a] + 1, b)) if col <= dims[2]])
+    return Tuple(i[1] for i in coords), (Tuple(first.(bounds)), Tuple(last.(bounds)))
+end
+
+function _set_sparse_entries(out, dims, indices, values, checkbounds, skipzeros)
+    if any(v -> v isa AbstractArray, values)
+        return _set_array(out, indices, values, checkbounds, skipzeros)
+    end
+    keep = [i for i in eachindex(values) if !(skipzeros && _iszero(values[i]))]
+    names = [gensym(:sparse_entry) for _ in keep]
+    # Evaluate RHS values before writing to a destination that may alias an argument.
+    assignments = Assignment[Assignment(n, _tuple_codegen(values[i])) for (n, i) in zip(names, keep)]
+    writes = SetArray(!checkbounds, out, [AtIndex(indices[i], n) for (i, n) in zip(keep, names)], true)
+    zero_fill = skipzeros ? nothing : :($_zero_output!($out))
+    fallback = LiteralExpr(Expr(:block, zero_fill, writes))
+    if !(1 <= length(dims) <= 2) || (skipzeros && length(keep) <= min(8, length(values) ÷ 8))
+        return Let(assignments, fallback, false)
+    end
+
+    order = sortperm(indices)
+    rows, bounds = _sparse_pattern(dims, indices[order])
+    slots = invperm(order)
+    storage = gensym(:stored_values)
+    stored_writes = SetArray(!checkbounds, storage, [AtIndex(slots[i], n) for (i, n) in zip(keep, names)])
+    body = LiteralExpr(
+        quote
+            if $_matches_sparse_pattern($out, $dims, $rows, $bounds)
+                $storage = $(SparseArrays.nonzeros)($out)
+                $stored_writes
+                $out
+            else
+                $fallback
+            end
+        end
+    )
+    return Let(assignments, body, false)
+end
+
 function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros)
-    if parent(rhss) !== rhss
+    entries = _sparse_entries(rhss)
+    entries === nothing || return _set_sparse_entries(out, size(rhss), entries..., checkbounds, skipzeros)
+    storage = parent(rhss)
+    if storage !== rhss
         # Sparse parents are written through `out.nzval`. Any other wrapper (e.g.
         # `Transpose`) may index differently from its parent, so densify it.
         if _issparse(rhss)
-            return _set_array(out, outputidxs, parent(rhss), checkbounds, skipzeros)
+            while !(storage isa AbstractSparseArray) && parent(storage) !== storage && _issparse(storage)
+                storage = parent(storage)
+            end
+            return _set_array(out, outputidxs, storage, checkbounds, skipzeros)
         end
         rhss = collect(rhss)
     end
@@ -792,7 +900,7 @@ function _set_array(out, outputidxs, rhss::AbstractArray, checkbounds, skipzeros
         if !(rhss[i] isa AbstractArray) && !(skipzeros && _iszero(rhss[i]))
             push!(indexes, AtIndex(outi, _tuple_codegen(rhss[i])))
         elseif rhss[i] isa AbstractArray
-            push!(indexes, AtIndex(outi, _set_array(LiteralExpr(:($out[$outi])), nothing, rhss[outi], checkbounds, skipzeros)))
+            push!(indexes, AtIndex(outi, _set_array(LiteralExpr(:($out[$outi])), nothing, rhss[i], checkbounds, skipzeros)))
         end
     end
     return SetArray(!checkbounds, out, indexes, true)

@@ -1,5 +1,6 @@
 using BenchmarkTools, Symbolics, Random, LinearAlgebra
-using Symbolics: linear_expansion
+using SparseArrays: sparse, sparsevec
+using Symbolics: IRStructure, SymReal, codegen_function, linear_expansion
 
 const SUITE = BenchmarkGroup()
 
@@ -54,6 +55,44 @@ SUITE["iszero/2"] = @benchmarkable iszero(x)
 SUITE["isone/2"] = @benchmarkable isone(o)
 SUITE["lu"] = @benchmarkable lu(X)
 SUITE["_solve"] = @benchmarkable Symbolics._solve(X, X, true)
+
+let args = [a, b]
+    for m in (32, 256, 1024)
+        rhs = reshape(sparse([1, 3, 7], [1, 2, 1], [a, b, a + b], m, m), m, 1, m)
+        SUITE["sparse_reshape/m=$m"] = @benchmarkable build_function(
+            $rhs, $args; iip_config = (false, true), checkbounds = true
+        )
+    end
+end
+
+let input = [3.0]
+    function add_sparse_write_benchmarks(key, rhs, out, skipzeros)
+        build! = last(build_function(rhs, [a]; expression = Val{false}, iip_config = (false, true), skipzeros))
+        codegen! = eval(last(codegen_function(IRStructure{SymReal}(), rhs, [[a]]; iip_config = (false, true), skipzeros)))
+        for (generator, write!) in (("build_function", build!), ("codegen_function", codegen!))
+            SUITE["sparse_inplace/$key/$generator"] = @benchmarkable $write!($out, $input)
+        end
+        return
+    end
+    for n in (128, 1024)
+        diagonal = 1:n
+        flat = 1:(n + 1):(n * n)
+        storage = sparse(diagonal, diagonal, fill(a, n), n, n)
+        for (name, rhs, out) in (
+                    ("transpose", transpose(storage), sparse(diagonal, diagonal, ones(n), n, n)),
+                    ("reshape_csc", reshape(storage, n * n, 1), sparse(flat, ones(Int, n), ones(n), n * n, 1)),
+                    ("reshape_vector", reshape(storage, n * n), sparsevec(flat, ones(n), n * n)),
+                ), skipzeros in (false, true)
+            add_sparse_write_benchmarks("$name/n=$n/skipzeros=$skipzeros", rhs, out, skipzeros)
+        end
+    end
+    for n in (1024, 4096)
+        diagonal = 1:n
+        rhs = transpose(sparse(diagonal, diagonal, [a; zeros(n - 1)], n, n))
+        out = sparse(diagonal, diagonal, fill(19.0, n), n, n)
+        add_sparse_write_benchmarks("transpose/n=$n/one_write", rhs, out, true)
+    end
+end
 
 # ── random expression tree helpers ────────────────────────────────────────────
 
