@@ -194,7 +194,7 @@ getdef(v) = Symbolics.getdefaultval(v)
     # #831
     @syms symT sym1(symT) sym2(symT)
     symvec = [sym1(symT), sym2(symT)]
-    weights = rand(2)
+    weights = [0.25, 0.75]
     @test isequal(symvec'weights, dot(symvec, weights))
     @test isequal(weights'symvec, dot(weights, symvec))
     @syms sym3(symT)::Real sym4(symT)::Real
@@ -209,7 +209,7 @@ getdef(v) = Symbolics.getdefaultval(v)
 end
 
 n = 2
-A = randn(n, n)
+A = [0.5 -1.0; 2.0 0.25]
 foo(x) = A * x # a function to represent symbolically, note, if this function is defined inside the testset, it's not found by the function fun_eval = eval(fun_ex)
 #we use T instead of x to test #1882
 @register_array_symbolic foo(T::Vector{Real}) begin
@@ -225,7 +225,7 @@ The following two testsets test jacobians for symbolic functions of symbolic arr
 @testset "Functions and Jacobians using @syms" begin
     @variables x[1:n]
 
-    x0 = randn(n)
+    x0 = [-0.5, 1.25]
     @test foo(x0) == A * x0
     ex = foo(x)
 
@@ -242,7 +242,7 @@ end
 @testset "Functions and Jacobians using manual @wrapped" begin
     @variables x[1:n]
 
-    x0 = randn(n)
+    x0 = [0.75, -1.5]
     @test foo(x0) == A * x0
     ex = foo(x)
 
@@ -269,7 +269,7 @@ end
 end
 
 # @testset "2D Diffusion Composed With Stencil Interface" begin
-#     n = rand(8:32)
+#     n = 16
 
 #     @variables u[1:n, 1:n]
 #     @makearray v[1:n, 1:n] begin
@@ -301,7 +301,7 @@ end
 # end
 
 # @testset "ND Diffusion, Stencils with CartesianIndices" begin
-#     n = rand(8:32)
+#     n = 16
 #     N = 2
 
 #     @variables t u(t)[fill(1:n, N)...]
@@ -487,8 +487,8 @@ end
         diagm([a, b, c]) * y,
     ]
 
-    xval = rand(3)
-    yval = rand(3, 3)
+    xval = [0.25, 0.75, 0.5]
+    yval = [0.125 0.75 0.25; 0.5 0.375 0.875; 0.625 0.25 0.5]
     setup(ex) = quote
         let a = 1.0, b = 2.3, c = 4.5, x = $xval, y = $yval
             $(ex)

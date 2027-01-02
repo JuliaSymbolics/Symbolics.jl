@@ -376,7 +376,7 @@ end
 @test isone(complex(Num(1), Num(0)))
 @test iszero(complex(Num(0), Num(0)))
 
-x = Num.(randn(10))
+x = Num.([-2.0, 0.25, 1.5, -0.5, 0.75, 0.0, 1.0, -1.25, 0.5, 2.25])
 @test value(evaluate(norm(x))) ≈ norm(Symbolics.value.(x))
 @test value(evaluate(norm(x, Inf))) == norm(Symbolics.value.(x), Inf)
 @test value(evaluate(norm(x, 1))) ≈ norm(Symbolics.value.(x), 1)
