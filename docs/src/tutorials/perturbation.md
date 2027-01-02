@@ -94,8 +94,8 @@ x_pert = substitute(x_taylor, x_coeffs_sol)
 The $n$-th order solution of our original quintic equation is the sum up to the $ϵ^n$-th order term, evaluated at $ϵ=1$:
 ```@example perturb
 for n in 0:7
-    x_pert_sol = substitute(taylor(x_pert, ϵ, 0:n), ϵ => big(1))
-    println("$n-th order solution: x = $x_pert_sol = $(x_pert_sol * 1.0)")
+    x_pert_sol = substitute(taylor(x_pert, ϵ, 0:n), ϵ => 1.0)
+    println("$n-th order solution: x = ", x_pert_sol)
 end
 ```
 This is close to the solution from Newton's method!
