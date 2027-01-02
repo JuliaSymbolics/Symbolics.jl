@@ -187,6 +187,9 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Partial Fraction Decomposition Test" begin
             include("partialfractions.jl")
         end
+        @safetestset "Transfer Function Test" begin
+            include("transfer_function.jl")
+        end
     end
 end
 
