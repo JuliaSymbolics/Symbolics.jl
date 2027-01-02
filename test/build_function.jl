@@ -546,6 +546,67 @@ end
     end
 end
 
+@testset "Shard rewriting preserves shared ASTs" begin
+    body = :(a + b + c)
+    shard = Expr(:function, Expr(:tuple, :a, :b, :c), body)
+    inputs = Expr(:tuple, 1, 2, 3)
+    call = Expr(:call, Symbolics.Funcall, shard, inputs)
+    empty_block = Expr(:block)
+    outer = Expr(:tuple, body, call, empty_block, call)
+
+    rewrite(ex) = Symbolics._shards_to_rgfs(Symbolics, ex)
+    @test rewrite(body) === body
+    @test rewrite(empty_block) === empty_block
+    result = @inferred rewrite(outer)
+    @test result !== outer
+    @test result.args[1] === body
+    @test result.args[3] === empty_block
+    @test outer.args[2] === outer.args[4] === call
+    @test call.args[2] === shard
+    @test shard.args[2] === body
+    @test body == :(a + b + c)
+    for i in (2, 4)
+        rewritten = result.args[i]
+        @test rewritten !== call
+        @test rewritten.args[3] === inputs
+        @test rewritten.args[2] isa RuntimeGeneratedFunction
+        @test Symbolics.Funcall(rewritten.args[2], (1, 2, 3))() == 6
+    end
+end
+
+@testset "Compiled shards do not alias the conversion AST" begin
+    @variables a b
+    expressions = [a + 11b, a - 13b, 17a + b, 19a - b]
+    parallel = Symbolics.MultithreadedForm(2, 2)
+    retained = Ref{Expr}()
+    function retain_ast(x, state)
+        ex = Symbolics.toexpr(x, state)
+        isassigned(retained) || (retained[] = ex)
+        return ex
+    end
+    function first_shard_body(ex)
+        ex isa Expr || return nothing
+        if Meta.isexpr(ex, :call, 3) && ex.args[1] === Symbolics.Funcall
+            return ex.args[2].args[2]
+        end
+        for arg in ex.args
+            body = first_shard_body(arg)
+            body === nothing || return body
+        end
+        return nothing
+    end
+
+    f, _ = build_function(expressions, a, b; expression = Val(false), parallel, conv = retain_ast)
+    body = first_shard_body(retained[])
+    body.head = :block
+    body.args = Any[:([-101, -102])]
+
+    expected = [58, -62, 56, 52]
+    @test f(3, 5) == expected
+    fresh, _ = build_function(expressions, a, b; expression = Val(false), parallel)
+    @test fresh(3, 5) == expected
+end
+
 # `-tN,0` keeps the main thread in the default pool on 1.12+; older Julia rejects `,0`.
 const MT_TEST_THREADS = VERSION >= v"1.12" ? "4,0" : "4"
 
