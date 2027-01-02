@@ -201,6 +201,7 @@ Clear caches of all cached functions involved in computing derivatives.
 """
 function clear_derivative_caches!() # public
     SymbolicUtils.clear_cache!(occursin_info)
+    SymbolicUtils.clear_cache!(_cached_addends)
     return SymbolicUtils.clear_cache!(recursive_hasoperator)
 end
 
@@ -211,6 +212,7 @@ Toggle caching in derivative related functions.
 """
 function toggle_derivative_caching!(value::Bool) # public
     SymbolicUtils.toggle_caching!(occursin_info, value)
+    SymbolicUtils.toggle_caching!(_cached_addends, value)
     return SymbolicUtils.toggle_caching!(recursive_hasoperator, value)
 end
 
@@ -221,7 +223,7 @@ Return a collection of all functions involved in derivative computation
 that are cached.
 """
 function cached_derivative_functions() # public
-    return (occursin_info, recursive_hasoperator)
+    return (occursin_info, recursive_hasoperator, _cached_addends)
 end
 
 # Apply concrete indices before inspecting literal elements, and retain only the
@@ -808,14 +810,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         end
         BSImpl.AddMul(; coeff, dict, variant) => begin
             if variant == SymbolicUtils.AddMulVariant.ADD
-                inner_args = arguments(arg)
-                summed_args = SymbolicUtils.ArgsT{VartypeT}()
-                for iarg in inner_args
-                    t2 = executediff(D, iarg; simplify, throw_no_derivative)
-                    _iszero_derivative(t2) && continue
-                    push!(summed_args, t2)
-                end
-                return SymbolicUtils.add_worker(VartypeT, summed_args)
+                return _sum_derivatives(D, arguments(arg); simplify, throw_no_derivative)
             else
                 # Do the `add_with_div` trick where we write to `inner_args` to avoid
                 # copying the array but restore its state after.
@@ -856,6 +851,17 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
 end
 executediff(D::Differential, arg::Num; kw...) = executediff(D, unwrap(arg); kw...)
 executediff(D::Differential, arg::Number; kw...) = COMMON_ZERO
+
+# The derivative of the sum of `addends`
+function _sum_derivatives(D::Differential, addends; simplify = false, throw_no_derivative = false)
+    summed_args = SArgsT()
+    for a in addends
+        der = executediff(D, a; simplify, throw_no_derivative)
+        _iszero_derivative(der) && continue
+        push!(summed_args, der)
+    end
+    return SymbolicUtils.add_worker(VartypeT, summed_args)
+end
 
 """
 $(SIGNATURES)
@@ -1489,6 +1495,119 @@ function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::B
     return H
 end
 
+# For an expanded sum `op`, map each variable in `columns` to the addends that contain it, so
+# that differentiating by it need not visit the whole sum. Returns
+# `nothing` if `op` is not a sum, has a term for which containment does not decide whether the
+# derivative is zero, or has a term containing more than `_MAX_DEPENDENCIES` of `columns`.
+function _addends_by_var(op, columns)
+    op isa SymbolicT && SU.isadd(op) && !SU.is_array_shape(shape(op)) || return nothing
+    all(v -> v isa SymbolicT && !SU.is_array_shape(shape(v)), columns) || return nothing
+    slots = Dict{SymbolicT, Int}(v => k for (k, v) in enumerate(columns))
+    haskey(slots, op) && return nothing
+    addends = [SymbolicT[] for _ in columns]
+    cache = IdDict{SymbolicT, Vector{Int}}()
+    for term in arguments(op)
+        symtype(term) <: Number || return nothing
+        deps = _dependencies!(cache, slots, term)
+        deps === nothing && return nothing
+        foreach(k -> push!(addends[k], term), deps)
+    end
+    return Dict{SymbolicT, Vector{SymbolicT}}(v => addends[k] for (v, k) in slots)
+end
+
+# The grouping of `_addends_by_var`, kept between calls like the other analyses that
+# differentiation relies on, so that repeated calls do not walk the objective again. The
+# `limit` is small because every entry is as large as its objective. `op` is returned so that
+# the entry keeps it alive, and an equal expression built by a later call finds the entry.
+SymbolicUtils.@cache limit = 128 function _cached_addends(op::BasicSymbolic{VartypeT}, columns::Vector{SymbolicT})::Tuple{SymbolicT, Union{Nothing, Dict{SymbolicT, Vector{SymbolicT}}}}
+    return op, _addends_by_var(op, columns)
+end
+
+# The result of `expand_derivatives` depends on the derivative rules registered at the time,
+# so it is computed on every call and only the grouping of its result is cached.
+function _grouped_addends(op, columns; throw_no_derivative::Bool = false)
+    all(v -> v isa SymbolicT, columns) || return nothing
+    expanded = expand_derivatives(op, false; throw_no_derivative)
+    return last(_cached_addends(expanded, Vector{SymbolicT}(columns)))
+end
+
+# A sum with at most this many addends is differentiated whole: grouping could save little, and
+# a few large addends would be walked for nothing.
+const _MAX_UNGROUPED_ADDENDS = 8
+
+# Bounds the storage for each subexpression, so that grouping stays linear in the size of the
+# objective. A term with more variables than this is too dense for grouping to pay off.
+const _MAX_DEPENDENCIES = 32
+
+# Shared by every expression containing none of the variables. Never mutated.
+const _NO_DEPENDENCIES = Int[]
+
+# The `slots` of the variables occurring in `ex`, or `nothing` on reaching a node that
+# `executediff` or `occursin_info` treat specially: array expressions (other than the indexee
+# of a `getindex`), reductions, integrals and vector calculus operators, or if there are more
+# than `_MAX_DEPENDENCIES`. The returned vector may be shared between entries of `cache`, so
+# it must not be mutated.
+function _dependencies!(cache, slots, ex::SymbolicT)
+    cached = get(cache, ex, nothing)
+    cached === nothing || return cached
+    SU.is_array_shape(shape(ex)) && return nothing
+    deps = @match ex begin
+        BSImpl.Const() => _NO_DEPENDENCIES
+        BSImpl.Sym() => _NO_DEPENDENCIES
+        BSImpl.AddMul() => _union_dependencies!(cache, slots, arguments(ex))
+        BSImpl.Div(; num, den) => _union_dependencies!(cache, slots, (num, den))
+        BSImpl.Term(; f, args) && if f === getindex end => begin
+            # only elements of array variables, such as `x[i]` and `u(t)[i]`
+            arr = args[1]
+            inner = @match arr begin
+                BSImpl.Sym() => ()
+                BSImpl.Term(; f = g, args = gargs) && if g isa SymbolicT end => gargs
+                _ => return nothing
+            end
+            _union_dependencies!(cache, slots, Iterators.flatten((inner, @view args[2:end])))
+        end
+        BSImpl.Term(; f, args) => begin
+            (
+                f isa Union{Integral, LazyVectorOperator} || f === LinearAlgebra.dot ||
+                    f === LinearAlgebra.norm || f === adjoint
+            ) && return nothing
+            _union_dependencies!(cache, slots, args)
+        end
+        _ => nothing
+    end
+    deps === nothing && return nothing
+    # `ex` may be one of several distinct objects that are `isequal` to the same variable
+    slot = get(slots, ex, 0)
+    if slot != 0 && !(slot in deps)
+        length(deps) == _MAX_DEPENDENCIES && return nothing
+        deps = vcat(deps, slot)
+    end
+    cache[ex] = deps
+    return deps
+end
+
+# Copies only when two children depend on different variables
+function _union_dependencies!(cache, slots, children)
+    deps = _NO_DEPENDENCIES
+    owned = false
+    for child in children
+        childdeps = _dependencies!(cache, slots, child)
+        childdeps === nothing && return nothing
+        childdeps === deps && continue
+        if isempty(deps)
+            deps = childdeps
+            continue
+        end
+        for slot in childdeps
+            slot in deps && continue
+            length(deps) == _MAX_DEPENDENCIES && return nothing
+            owned || (deps = copy(deps); owned = true)
+            push!(deps, slot)
+        end
+    end
+    return deps
+end
+
 """
 $(SIGNATURES)
 
@@ -1507,12 +1626,26 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     exprs = Array{Num}(undef, length(I))
     fill!(exprs, 0)
 
+    # grouping the addends walks the whole objective, which only pays off over several columns
+    addends = nothing
+    x = value(op)
+    if x isa SymbolicT && SU.isadd(x) && length(arguments(x)) > _MAX_UNGROUPED_ADDENDS
+        columns = unique(j for (i, j) in zip(I, J) if j <= i)
+        if length(columns) > 1
+            addends = _grouped_addends(x, [unwrap(vars[j]) for j in columns]; kwargs...)
+        end
+    end
+
     prev_j = 0
     d = nothing
     for (k, (i, j)) in enumerate(zip(I, J))
         j > i && continue
         if j != prev_j
-            d = expand_derivatives(Differential(vars[j])(op), false; kwargs...)
+            d = if addends === nothing
+                expand_derivatives(Differential(vars[j])(op), false; kwargs...)
+            else
+                _sum_derivatives(Differential(vars[j]), addends[unwrap(vars[j])]; kwargs...)
+            end
         end
         expr = expand_derivatives(Differential(vars[i])(d), simplify; kwargs...)
         exprs[k] = expr
