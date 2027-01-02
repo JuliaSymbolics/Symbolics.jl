@@ -309,8 +309,6 @@ function diff2term_name(x::SymbolicT, oplist::Vector)
     return Symbol(take!(io))
 end
 
-setname(v, name) = setmetadata(v, Symbolics.VariableSource, (:variables, name))
-
 """
     tosymbol(x::Union{Num,BasicSymbolic}; states=nothing, escape=true) -> Symbol
 
@@ -509,7 +507,6 @@ end
 
 ### Nums <--> Polys
 
-const DP = DynamicPolynomials
 # extracting underlying polynomial and coefficient type from Polyforms
 underlyingpoly(x::Number) = x
 coefftype(x::Number) = typeof(x)

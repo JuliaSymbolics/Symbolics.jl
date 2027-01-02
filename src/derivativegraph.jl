@@ -371,8 +371,6 @@ end
 Base.eachindex(dg::DerivativeGraph{T}) where {T} = T(1):T(length(dg.symbols))
 Base.length(dg::DerivativeGraph) = length(dg.symbols)
 
-root_postorders(dg::DerivativeGraph) = dg.root_idx_to_postorder
-
 # these return references to the internal data structures, not for external use
 parent_edges(dg::DerivativeGraph{T}, node::T) where {T} = dg.parent_edges[node]
 child_edges(dg::DerivativeGraph{T}, node::T) where {T} = dg.child_edges[node]
@@ -1627,14 +1625,7 @@ function evaluate_path(dg::DerivativeGraph{T}, root::Integer, var::Integer, cach
 
     root_postorder == var_postorder && return COMMON_ONE
 
-    # sum the products of all paths from root to var (the factored graph is a
-    # sum-of-products representation; parallel edges are distinct summands)
-    terms = SymbolicT[]
-    for e in dg.child_edges[root_postorder]
-        _edge_reaches(e, root, var) || continue
-        push!(terms, evaluate_path(dg, e, root, var, cache))
-    end
-    return _dstar_path_sum(terms, dg.scratch)
+    return _sum_reachable_paths(dg, dg.child_edges[root_postorder], root, var, cache)
 end
 
 function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var::Integer, cache::Dict{Tuple{Int, Edge{T}}, SymbolicT}) where {T}
@@ -1643,16 +1634,33 @@ function evaluate_path(dg::DerivativeGraph{T}, edge::Edge{T}, root::Integer, var
     key = (Int(root), edge)
     haskey(cache, key) && return cache[key]
 
-    terms = SymbolicT[]
-    for e in dg.child_edges[edge.bott_vertex]
-        _edge_reaches(e, root, var) || continue
-        push!(terms, evaluate_path(dg, e, root, var, cache))
-    end
-    downstream = _dstar_path_sum(terms, dg.scratch)
+    downstream = _sum_reachable_paths(dg, dg.child_edges[edge.bott_vertex], root, var, cache)
     result = _dstar_path_product(edge.edge_value, downstream, dg.scratch; fold_safe = true)
     cache[key] = result
 
     return result
+end
+
+function _sum_reachable_paths(
+        dg::DerivativeGraph{T}, edges::Vector{Edge{T}}, root::Integer, var::Integer,
+        cache::Dict{Tuple{Int, Edge{T}}, SymbolicT}
+    )::SymbolicT where {T}
+    # Parallel edges are distinct summands, even when they share endpoints.
+    first_term = nothing
+    terms = nothing
+    for edge in edges
+        _edge_reaches(edge, root, var) || continue
+        term = evaluate_path(dg, edge, root, var, cache)
+        if first_term === nothing
+            first_term = term
+        elseif terms === nothing
+            terms = SymbolicT[first_term, term]
+        else
+            push!(terms, term)
+        end
+    end
+    terms === nothing || return _dstar_path_sum(terms, dg.scratch)
+    return first_term === nothing ? COMMON_ZERO : first_term
 end
 
 # A conditional edge encloses the guards and arithmetic below it on the path.

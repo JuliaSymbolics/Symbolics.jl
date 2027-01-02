@@ -3,6 +3,8 @@ using SymbolicUtils
 using Test
 using LinearAlgebra
 using SparseArrays
+using Random: rand
+using StableRNGs: StableRNG
 using Symbolics: value, unwrap, dstar_derivative, dstar_jacobian, dstar_sparsejacobian, jacobian
 
 # Standard derivative
@@ -750,27 +752,26 @@ end
 # Random-DAG fuzzing against `jacobian` in exact rational arithmetic. Divisors
 # are `1 + b^2`, so every case is finite.
 @testset "fuzz" begin
-    using Random
-    Random.seed!(7)
+    rng = StableRNG(7)
     @variables fx fy fz
     fsubs = Dict(fx => big(23) // 10, fy => big(7) // 10, fz => big(11) // 10)
     exact(m) = Symbolics.value.(substitute.(m, (fsubs,); fold = Val(true)))
 
     function rand_expr(depth, pool)
-        depth <= 0 && return rand(vcat([fx, fy, fz], pool))
+        depth <= 0 && return rand(rng, vcat([fx, fy, fz], pool))
         a = rand_expr(depth - 1, pool)
         b = rand_expr(depth - 1, pool)
-        rand() < 0.3 && (b = a) # duplicate arguments exercise identical-child edges
-        op = rand([+, -, *, /])
+        rand(rng) < 0.3 && (b = a) # duplicate arguments exercise identical-child edges
+        op = rand(rng, [+, -, *, /])
         op === (/) ? a / (1 + b^2) : op(a, b)
     end
 
     for _ in 1:50
-        pool = [rand_expr(rand(1:2), Num[]) for _ in 1:rand(1:3)]
-        roots = [rand_expr(rand(2:4), pool) for _ in 1:rand(1:3)]
-        rand() < 0.4 && length(roots) > 1 && push!(roots, rand(roots))
+        pool = [rand_expr(rand(rng, 1:2), Num[]) for _ in 1:rand(rng, 1:3)]
+        roots = [rand_expr(rand(rng, 2:4), pool) for _ in 1:rand(rng, 1:3)]
+        rand(rng) < 0.4 && length(roots) > 1 && push!(roots, rand(rng, roots))
         vars = [fx, fy, fz]
-        rand() < 0.3 && (vars = [vars; rand(vars)])
+        rand(rng) < 0.3 && (vars = [vars; rand(rng, vars)])
 
         jvals = exact(jacobian(roots, vars))
         dvals = exact(dstar_jacobian(roots, vars))
@@ -1510,6 +1511,17 @@ end
     push!(sub.edges, e2, e1, e3)
     @test collect(sub.edges) == [e2, e1, e3]
     @test sub.edges isa Symbolics.DataStructures.OrderedSet
+end
+
+@testset "Single reachable derivative path" begin
+    @variables x y
+    dg = Symbolics.DerivativeGraph(unwrap.([sin(x), y]), unwrap.([x, y]))
+    Symbolics.factor_subgraphs!(dg)
+    cache = Dict{Tuple{Int, Symbolics.Edge{Int32}}, Symbolics.SymbolicT}()
+
+    @test isequal(@inferred(Symbolics.evaluate_path(dg, 1, 1, cache)), unwrap(cos(x)))
+    @test (@allocated Symbolics.evaluate_path(dg, 1, 1, cache)) == 0
+    @test isequal(Symbolics.evaluate_path(dg, 1, 2, cache), Symbolics.COMMON_ZERO)
 end
 
 @testset "dstar_sparsejacobian" begin

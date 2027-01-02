@@ -235,13 +235,13 @@ function f1!(res, u, a, b; c)
     return res .= [a * x^2, y^3, b * x^4, sin(y), c * x + y, x + z^2, a * z + x, x + y^2 + sin(z)]
 end
 
-input = rand(3)
-output = rand(8)
+input = [0.25, 0.5, 0.75]
+output = zeros(8)
 
 @test findnz(Symbolics.jacobian_sparsity(f!, output, input))[[1, 2]] == findnz(reference_jac)[[1, 2]]
 @test findnz(Symbolics.jacobian_sparsity(f1!, output, input, 1, 2, c = 3))[[1, 2]] == findnz(reference_jac)[[1, 2]]
 
-input = rand(2, 2)
+input = [0.25 0.75; 0.5 1.0]
 function f2!(res, u, a, b, c)
     (x, y, z) = u[1, 1], u[2, 1], u[3, 1]
     return res .= [a * x^2, y^3, b * x^4, sin(y), c * x + y, x + z^2, a * z + x, x + y^2 + sin(z)]
@@ -255,7 +255,7 @@ function f_undef(du, u)
     du[2] = u[2]
     return du[3] = u[3] + u[4]
 end
-u0 = rand(4)
+u0 = [0.25, 0.5, 0.75, 1.0]
 du0 = similar(u0)
 sparsity_pattern = Symbolics.jacobian_sparsity(f_undef, du0, u0)
 udef_ref = sparse(
@@ -277,7 +277,7 @@ end
 
 @variables a, b
 X = [a, b]
-input = rand(2)
+input = [0.25, 0.75]
 
 spoly(x) = simplify(x, expand = true)
 rr = rosenbrock(X)
@@ -530,8 +530,8 @@ end
 # Check `Function` inputs throw for non-Num second input (#1085)
 let
     @testset for f in [sqrt, sin, acos, exp, cis]
-        @test_throws TypeError Symbolics.derivative(f, rand())
-        @test_throws TypeError Symbolics.derivative(f, Val(rand(Int)))
+        @test_throws TypeError Symbolics.derivative(f, 0.5)
+        @test_throws TypeError Symbolics.derivative(f, Val(2))
     end
 end
 

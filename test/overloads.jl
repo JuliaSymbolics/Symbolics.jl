@@ -5,7 +5,7 @@ using SparseArrays: sparse, sparsevec
 using StaticArraysCore: SArray
 import SpecialFunctions
 using Test
-using SymbolicUtils: BasicSymbolic, evaluate
+using SymbolicUtils: BasicSymbolic, Const, evaluate
 
 a, b, c = :runtime_symbol_value, :value_b, :value_c
 vars = @variables t $a $b(t) $c(t)[1:3]
@@ -321,6 +321,35 @@ end
     @test (a^[1.0 0.0; 0.0 1.0]) isa BasicSymbolic
 end
 
+@testset "Num division with sparse wrappers" begin
+    division_call(quotient) = (operation(quotient), Tuple(arguments(quotient)))
+
+    @testset "Unit triangular matrices" begin
+        for entries in ([2 3; 4 5], [2 b; c 5])
+            storage = sparse(entries)
+            for backing in (storage, view(storage, :, 1:2)),
+                    triangular in (UnitUpperTriangular, UnitLowerTriangular)
+                matrix = triangular(backing)
+                operand = Const{SymReal}(matrix)
+                @test isequal(division_call(matrix / a), (/, (operand, value(a))))
+                @test isequal(division_call(a \ matrix), (\, (value(a), operand)))
+            end
+        end
+    end
+
+    @testset "Whole sparse vector views" begin
+        for Ti in (Int, Int32), entry in (3, b)
+            vector = view(sparsevec(Ti[2], [entry], 3), :)
+            @test only(parentindices(vector)) isa Base.Slice{Base.OneTo{Ti}}
+            quotient = vector / a
+            @test isequal(division_call(quotient), (/, (Const{SymReal}(vector), value(a))))
+            if Ti !== Int
+                @test isequal(quotient, unwrap(vector) / value(a))
+            end
+        end
+    end
+end
+
 @test isequal((0 ~ a + 0 * im), 0 ~ a)
 @test isequal((im ~ b + c * im), [0 ~ b; 1 ~ c])
 @test isequal((0 ~ z1), [0 ~ a, 0 ~ b])
@@ -347,7 +376,7 @@ end
 @test isone(complex(Num(1), Num(0)))
 @test iszero(complex(Num(0), Num(0)))
 
-x = Num.(randn(10))
+x = Num.([-2.0, 0.25, 1.5, -0.5, 0.75, 0.0, 1.0, -1.25, 0.5, 2.25])
 @test value(evaluate(norm(x))) ≈ norm(Symbolics.value.(x))
 @test value(evaluate(norm(x, Inf))) == norm(Symbolics.value.(x), Inf)
 @test value(evaluate(norm(x, 1))) ≈ norm(Symbolics.value.(x), 1)

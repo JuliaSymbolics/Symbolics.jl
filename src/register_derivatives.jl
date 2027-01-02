@@ -277,6 +277,17 @@ end
     end
 end
 @register_derivative one(x) 1 COMMON_ZERO
+@register_derivative angle(x) 1 (symtype(x) <: Real ? COMMON_ZERO : nothing)
+
+# Construct a phase term even on SymbolicUtils versions without these methods.
+function _phase_term(f, x::BasicSymbolic{VartypeT})
+    SymbolicUtils.isconst(x) && return Const{VartypeT}(f(unwrap_const(x)))
+    return term(f, x; type = Complex{Real}, shape = shape(x))
+end
+
+@register_derivative cis(x) 1 im * _phase_term(cis, x)
+# Keep π separate so evaluation uses the argument's precision.
+@register_derivative cispi(x) 1 term(*, π, im * _phase_term(cispi, x))
 
 """
 $(SIGNATURES)
