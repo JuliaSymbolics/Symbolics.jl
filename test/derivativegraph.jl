@@ -7,6 +7,11 @@ using Random: rand
 using StableRNGs: StableRNG
 using Symbolics: value, unwrap, dstar_derivative, dstar_jacobian, dstar_sparsejacobian, jacobian
 
+# The graph must retain its allocation scaling even when a different function
+# has a hook. In particular, it must not query every variable for every node.
+function dstar_unrelated_hook end
+Symbolics.total_derivative(::typeof(dstar_unrelated_hook), args, D) = nothing
+
 # Standard derivative
 @variables x
 D = Differential(x)

@@ -135,3 +135,34 @@ For example, `sin(t)`'s derivative (by `t`) is given by the following:
 ```
 
 For more information see [`@register_derivative`](@ref).
+
+## Declaring Total Derivatives
+
+A function can declare its total derivative along a variable by specializing
+[`Symbolics.total_derivative`](@ref); returning `nothing` keeps the chain rule and the
+registered partial derivatives.
+
+```@example derivatives
+@variables time s v
+pos(s, v) = s
+@register_symbolic pos(s, v)
+@register_derivative pos(s, v) 1 Symbolics.SConst(1)
+@register_derivative pos(s, v) 2 Symbolics.SConst(0)
+
+function Symbolics.total_derivative(::typeof(pos), args, D)
+    isequal(D.x, Symbolics.unwrap(time)) || return nothing
+    return args[2]
+end
+
+expand_derivatives(Differential(time)(pos(s, v))) # v
+```
+
+The hook is used for every `Differential(time)`, including `jacobian(..., [time])`,
+so define it only where this is intended. Mixed derivatives need not commute.
+For hooked expressions, Hessians preserve the order
+`H[i, j] = Differential(vars[i])(Differential(vars[j])(expr))` rather than
+assuming symmetry; their sparsity is computed from the first derivatives.
+
+```@docs
+Symbolics.total_derivative
+```

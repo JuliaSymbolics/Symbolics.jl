@@ -453,7 +453,7 @@ end
 function symbolic_callable_diff(D::Differential, arg::BasicSymbolic{VartypeT}, inner_args::SymbolicUtils.ROArgsT{VartypeT}; kw...)
     partials = Union{Nothing, SymbolicT}[derivative_idx(arg, i) for i in eachindex(inner_args)]
     for (t, a) in zip(partials, inner_args)
-        t === nothing && occursin_info(D.x, a) && return nothing
+        t === nothing && derivative_depends_on(D, a) && return nothing
     end
     summed_args = SymbolicUtils.ArgsT{VartypeT}()
     sizehint!(summed_args, length(inner_args))
@@ -538,6 +538,104 @@ alike here.
 _iszero_derivative(x) = _iszero(x) || is_symbolic_zero(x)
 
 """
+    total_derivative(f, args, D::Differential)
+
+Return the declared total derivative of the call `f(args...)` with respect to `D.x`,
+or `nothing` (the default) to use the chain rule and the registered partial derivatives.
+Specialize it on your own function or callable type. `args` is a read-only collection of
+unwrapped symbolic arguments and `D` is first-order. Return a symbolic expression
+(optionally in `Num`) or a number; derivatives in it are expanded recursively. For an
+array-valued `f`, return the array of derivatives; `f(args...)[i]` uses element `i`.
+
+The hook is consulted by `expand_derivatives` (so `derivative`, `gradient`, `hessian`, ...),
+`jacobian`, `sparsejacobian`, `jacobian_sparsity` and `dstar_jacobian`/`dstar_derivative`
+for every `Differential`, also when it is meant as a partial derivative. Methods should be
+pure, and must not return `D(f(args...))` for the same call (infinite recursion).
+"""
+@inline total_derivative(f, args, D) = nothing
+const TOTAL_DERIVATIVE_FALLBACK = which(total_derivative, (Any, Any, Any))
+
+# D* only needs to try every variable for calls with an applicable hook method.
+# Looking up the method once avoids a nodes-by-variables scan for unrelated hooks.
+function has_specialized_hook(arg::SymbolicT)
+    iscall(arg) || return false
+    f, args = operation(arg), arguments(arg)
+    if f === getindex
+        iscall(args[1]) || return false
+        f, args = operation(args[1]), arguments(args[1])
+    end
+    return which(total_derivative, (typeof(f), typeof(args), Differential)) !== TOTAL_DERIVATIVE_FALLBACK
+end
+
+# Whether any `total_derivative` method besides the fallback exists. The answer is
+# recomputed only when the world age changes, so with no hook the cost is one load.
+mutable struct HooksState
+    @atomic state::Tuple{UInt, Bool}
+end
+const HOOKS_STATE = HooksState((0, false))
+
+function has_hooks()::Bool
+    # This checks the latest world; saved worlds do not see hooks deleted since.
+    w = Base.get_world_counter()
+    # Reflection is forbidden in a generator; conservatively use normal dispatch.
+    w == typemax(UInt) && return true
+    st = @atomic :acquire HOOKS_STATE.state
+    st[1] == w && return st[2]
+    any = length(methods(total_derivative)) > 1
+    @atomic :release HOOKS_STATE.state = (w, any)
+    return any
+end
+
+# The declared derivative of `arg` if it is a hooked call, or an element of an
+# array-valued hooked call. Otherwise `nothing`.
+function declared_derivative(D::Differential, arg::SymbolicT)
+    iscall(arg) || return nothing
+    f = operation(arg)
+    args = arguments(arg)
+    if f === getindex
+        iscall(args[1]) || return nothing
+        der = total_derivative(operation(args[1]), arguments(args[1]), D)
+        der === nothing && return nothing
+        der = unwrap(der)
+        der isa SymbolicT && return der[SymbolicUtils.StableIndex(@view args[2:end])]::SymbolicT
+        return SConst(unwrap(der[map(unwrap_const, @view args[2:end])...]))::SymbolicT
+    end
+    der = total_derivative(f, args, D)
+    return der === nothing ? nothing : SConst(unwrap(der))::SymbolicT
+end
+
+# Share dependence results only during one differentiation. Keeping them across
+# calls would retain hook results from a different method world.
+const HOOK_DEPENDENCE_KEY = gensym(:hook_dependence)
+const HookDependenceCache = Dict{Tuple{SymbolicT, SymbolicT}, Bool}
+
+# Whether a hooked call inside `arg` declares a derivative with respect to `D.x`.
+function has_declared_dependence(D::Differential, arg::SymbolicT)
+    cache = get(task_local_storage(), HOOK_DEPENDENCE_KEY, nothing)
+    return has_declared_dependence(D, arg, cache === nothing ? HookDependenceCache() : cache::HookDependenceCache)
+end
+
+function has_declared_dependence(D::Differential, arg::SymbolicT, cache::HookDependenceCache)
+    iscall(arg) || return false
+    return get!(cache, (D.x, arg)) do
+        f = operation(arg)
+        f === getindex || total_derivative(f, arguments(arg), D) === nothing || return true
+        if f isa Integral
+            lower, upper = unwrap.(IntervalSets.endpoints(f.domain.domain))
+            lower isa SymbolicT && has_declared_dependence(D, lower, cache) && return true
+            upper isa SymbolicT && has_declared_dependence(D, upper, cache) && return true
+            isequal(f.domain.variables, D.x) && return false
+        end
+        return any(a -> a isa SymbolicT && has_declared_dependence(D, a, cache), arguments(arg))
+    end
+end
+
+function derivative_depends_on(D::Differential, arg::SymbolicT)
+    has_hooks() && has_declared_dependence(D, arg) && return true
+    return occursin_info(D.x, arg)
+end
+
+"""
     executediff(D, arg; simplify=false, occurrences=nothing)
 
 Apply the passed Differential D on the passed argument.
@@ -600,6 +698,15 @@ function _lower_adjoint_product(arg::SymbolicT)
 end
 
 function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
+    if has_hooks() && !haskey(task_local_storage(), HOOK_DEPENDENCE_KEY)
+        return task_local_storage(HOOK_DEPENDENCE_KEY, HookDependenceCache()) do
+            _executediff(D, arg; simplify, throw_no_derivative)
+        end
+    end
+    return _executediff(D, arg; simplify, throw_no_derivative)
+end
+
+function _executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = false, throw_no_derivative = false)
     # simplify the final result once; the recursion below runs with `simplify = false`
     simplify && return SymbolicUtils.simplify(executediff(D, arg; simplify = false, throw_no_derivative))
     isinteger(D.order) || throw(ArgumentError("`executediff` requires integer derivative order."))
@@ -671,7 +778,12 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
         end
         _ => nothing
     end
-    occursin_info(D.x, arg) || return differential_zero(arg)
+    if has_hooks()
+        # A hook may declare a derivative with respect to `D.x` even if `arg` does not contain it.
+        der = declared_derivative(D, arg)
+        der === nothing || return expand_derivatives(der, simplify; throw_no_derivative)::SymbolicT
+    end
+    derivative_depends_on(D, arg) || return differential_zero(arg)
 
     # We can safely assume `arg` is scalar, else `occursin_info` would have errored.
     return @match arg begin
@@ -770,8 +882,10 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                     t2 = executediff(D, b; simplify, throw_no_derivative)
                     push!(summed_args, t1 * t2)
                 end
-                inner = executediff(D, inner_function; simplify, throw_no_derivative)
-                push!(summed_args, f(inner))
+                if !isequal(domainvars, D.x)
+                    inner = executediff(D, inner_function; simplify, throw_no_derivative)
+                    _iszero_derivative(inner) || push!(summed_args, f(inner))
+                end
                 return SymbolicUtils.add_worker(VartypeT, summed_args)
             elseif f === (^) && SymbolicUtils.isconst(args[2])
                 base, exp = args
@@ -787,7 +901,7 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify = f
                 has_all_partials = true
 
                 for (i, iarg) in enumerate(inner_args)
-                    occursin_info(D.x, iarg) || continue #skip if inner arg doesn't need this var
+                    derivative_depends_on(D, iarg) || continue #skip if inner arg doesn't need this var
                     t2 = executediff(D, iarg; simplify, throw_no_derivative)::SymbolicT
                     _iszero_derivative(t2) && continue
                     t = derivative_idx(arg, i)::Union{Nothing, SymbolicT}
@@ -1045,13 +1159,15 @@ function jacobian(
     end
     # Pre-compute variable sets to skip differentiating trivially zero Jacobian entries.
     op_varsets = map(op -> _augment_with_call_args!(SymbolicUtils.search_variables(op)), ops)
+    hooked = has_hooks()
     result = fill(COMMON_ZERO, length(ops), length(vars))
     for i in eachindex(ops), j in eachindex(vars)
         v = vars[j]
         # `arr[k]` also occurs when the lazy array `arr` is in the variable set.
         (
             v in op_varsets[i] ||
-                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i]))
+                (is_scalar_indexed(v) && (arguments(v)[1] in op_varsets[i])) ||
+                (hooked && value(ops[i]) isa SymbolicT && has_declared_dependence(Differential(v), value(ops[i])))
         ) || continue
         result[i, j] = executediff(Differential(v), ops[i]; simplify, kwargs...)
     end
@@ -1267,6 +1383,14 @@ function jacobian_sparsity(exprs::AbstractArray, vars::AbstractArray)
         r(du[ii])
     end
 
+    if has_hooks()  # entries declared by `total_derivative`, matching `jacobian`
+        for (ii, ex) in enumerate(du), (j, v) in enumerate(u)
+            ex isa SymbolicT && v isa SymbolicT && has_declared_dependence(Differential(v), ex) || continue
+            push!(I, ii)
+            push!(J, j)
+        end
+    end
+
     return sparse(I, J, true, length(du), length(u))
 end
 """
@@ -1337,11 +1461,13 @@ function hessian(O, vars::AbstractVector; simplify = false, kwargs...)
     vars = map(value, vars)
     first_derivs = map(value, vec(jacobian([values(O)], vars; simplify = false, kwargs...)))
     n = length(vars)
+    hooked = has_hooks()
     H = Array{Num, 2}(undef, (n, n))
     fill!(H, 0)
     for i in 1:n
-        for j in 1:i
-            H[j, i] = H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
+        for j in 1:(hooked ? n : i)
+            H[i, j] = expand_derivatives(Differential(vars[i])(first_derivs[j]), simplify; kwargs...)
+            hooked || (H[j, i] = H[i, j])
         end
     end
     return H
@@ -1394,6 +1520,13 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine:
     @assert !(expr isa AbstractArray)
     expr = value(expr)
     u = map(value, vars)
+    hook_pattern = if has_hooks() && expr isa SymbolicT &&
+            any(v -> has_declared_dependence(Differential(v), expr), u)
+        first_derivs = vec(jacobian([expr], u))
+        sparse(transpose(jacobian_sparsity(first_derivs, u)))
+    else
+        nothing
+    end
     # element vars inside lazy array expressions are invisible to the linearity
     # analysis; `occursin_info` throws for those rather than returning a
     # silently wrong pattern. Each call walks all of `expr`, so first check once
@@ -1407,6 +1540,7 @@ function hessian_sparsity(expr, vars::AbstractVector; full::Bool = true, affine:
     lp = expr isa SymbolicT ? propagate_linearity(expr, affine, seeds) : nothing
     lp = lp === nothing ? zero(TermCombination) : lp
     S = _sparse(lp, length(u))
+    hook_pattern === nothing || (S = S .| hook_pattern)
     return S = full ? S : tril(S)
 end
 
@@ -1481,7 +1615,7 @@ function sparsehessian(op, vars::AbstractVector; simplify::Bool = false, full::B
 
     H = sparse(I, J, exprs, length(vars), length(vars))
 
-    if full
+    if full && !has_hooks()
         for (i, j) in zip(I, J)
             j > i && (H[i, j] = H[j, i])
         end
@@ -1503,6 +1637,7 @@ All other keyword arguments are forwarded to `expand_derivatives`.
 """
 function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::AbstractVector; simplify::Bool = false, kwargs...)
     vars = Symbolics.scalarize(vars)
+    hooked = has_hooks()
 
     exprs = Array{Num}(undef, length(I))
     fill!(exprs, 0)
@@ -1510,7 +1645,7 @@ function sparsehessian_vals(op, vars::AbstractVector, I::AbstractVector, J::Abst
     prev_j = 0
     d = nothing
     for (k, (i, j)) in enumerate(zip(I, J))
-        j > i && continue
+        j > i && !hooked && continue
         if j != prev_j
             d = expand_derivatives(Differential(vars[j])(op), false; kwargs...)
         end

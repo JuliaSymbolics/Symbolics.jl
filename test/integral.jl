@@ -83,3 +83,29 @@ I = Integral(y in ClosedInterval(1, x))
 # anymore unless it appears again in the limits
 I = Integral(x in ClosedInterval(1, 2))
 @test isequal(expand_derivatives(D(I(u(x)))), 0)
+
+integral_hook(s, v) = s
+@register_symbolic integral_hook(s, v)
+@register_derivative integral_hook(s, v) 1 Symbolics.COMMON_ONE
+@register_derivative integral_hook(s, v) 2 Symbolics.COMMON_ZERO
+@variables hook_t hook_s hook_v
+Symbolics.total_derivative(::typeof(integral_hook), args, D) =
+    isequal(D.x, Symbolics.unwrap(hook_t)) ? args[2] : nothing
+
+@testset "Integral hook scope and limits" begin
+    Dt = Differential(hook_t)
+    call = integral_hook(hook_s, hook_v)
+    fixed = Integral(hook_t in ClosedInterval(0, 1))(call)
+    @test iszero(expand_derivatives(Dt(fixed)))
+    @test iszero(Symbolics.dstar_derivative(fixed, hook_t))
+    for (domain, sign) in [(ClosedInterval(0, call), 1), (ClosedInterval(call, 1), -1)]
+        moving = Integral(hook_s in domain)(hook_s^2)
+        expected = sign * call^2 * hook_v
+        @test isequal(expand_derivatives(Dt(moving)), expected)
+        @test isequal(Symbolics.jacobian([moving], [hook_t]), reshape([expected], 1, 1))
+        @test Symbolics.jacobian_sparsity([moving], [hook_t]) == [true;;]
+        @test isequal(Symbolics.dstar_derivative(moving, hook_t), expected)
+    end
+    moving_shadowed = Integral(hook_t in ClosedInterval(0, call))(call)
+    @test isequal(expand_derivatives(Dt(moving_shadowed)), call * hook_v)
+end

@@ -6,6 +6,7 @@ basic_symbolic = symbolic_utils.BasicSymbolic{symbolic_utils.SymReal}
 basic_symbolic_wrapper = getfield(parentmodule(basic_symbolic), nameof(basic_symbolic))
 
 const QUALIFIED_ACCESS_IGNORE = (
+    :get_world_counter, # Detect new hook methods without recounting on every derivative.
     :BlasInt, :Cartesian, :Experimental, :ParseError, :ReshapedArray,
     :Unknown, :acos, :acosh, :alignment, :asin, :atanh, :checknonsingular,
     :cos, :decompose, :diffrule, :diffrules, :eval, :getdoc, :log, :log10, :log1p,
