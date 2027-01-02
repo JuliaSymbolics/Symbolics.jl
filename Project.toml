@@ -72,7 +72,6 @@ ArrayInterface = "7.9"
 BenchmarkTools = "1.0"
 Bijections = "0.1, 0.2"
 CommonWorldInvalidations = "1"
-ComponentArrays = "0.15"
 ConstructionBase = "1.5.7"
 D3Trees = "0.3.5"
 DataStructures = "0.18, 0.19"
@@ -129,7 +128,6 @@ Test = "1"
 
 [extras]
 BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
-ComponentArrays = "b0b7db55-cfe3-40fc-9ded-d10e2dbeff66"
 D3Trees = "e3df1716-f71e-5df9-9e2d-98e193103c45"
 DynamicQuantities = "06fc5a27-2a28-4c7c-a15d-362465fb6821"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
@@ -152,4 +150,4 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "ComponentArrays", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays", "StableRNGs"]
+test = ["Serialization", "Test", "SafeTestsets", "SciMLTesting", "Pkg", "PkgBenchmark", "PreallocationTools", "ForwardDiff", "Groebner", "BenchmarkTools", "ReferenceTests", "Random", "LambertW", "Nemo", "DynamicQuantities", "D3Trees", "SnoopCompile", "Latexify", "LaTeXStrings", "HypergeometricFunctions", "StaticArrays", "StableRNGs"]
