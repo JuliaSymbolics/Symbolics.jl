@@ -77,6 +77,9 @@ if GROUP == "All" || GROUP == "Core"
         @safetestset "Differentiation Test" begin
             include("diff.jl")
         end
+        @safetestset "Opaque Array Jacobian Test" begin
+            include("opaque_array_jacobian.jl")
+        end
         @safetestset "D* differentiation Test" begin
             include("derivativegraph.jl")
         end
