@@ -356,7 +356,11 @@ function Base.:/(x::Complex{Num}, y::Complex{Num})
     den = c^2 + d^2
     return Complex((a * c + b * d) / den, (b * c - a * d) / den)
 end
+_complex_pow(a, b) = Complex{Num}(unwrap(a)^unwrap(b))
+
 Base.:^(z::Complex{Num}, n::Integer) = Base.power_by_squaring(z, n)
+Base.:^(z::Complex{Num}, p::Real) = _complex_pow(z, p)
+Base.:^(z::Complex{Num}, p::Rational) = invoke(^, Tuple{Complex{Num}, Real}, z, p)
 Base.:^(z::Complex{Num}, n::Bool) = invoke(^, Tuple{Complex{Num}, Integer}, z, n)
 Base.:^(::Irrational{:ℯ}, x::Num) = exp(x)
 
