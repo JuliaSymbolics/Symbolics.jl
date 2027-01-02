@@ -696,6 +696,31 @@ function executediff(D::Differential, arg::BasicSymbolic{VartypeT}; simplify=fal
                 base, exp = args
                 prod_args = (exp, (base ^ Const{VartypeT}(exp - 1))::BasicSymbolic{VartypeT}, executediff(D, base; simplify, throw_no_derivative))
                 return SymbolicUtils.mul_worker(VartypeT, prod_args)
+            elseif (f === real || f === imag || f === conj) && length(args) == 1 && symtype(D.x) <: Real
+                innerdiff = executediff(D, args[1]; simplify, throw_no_derivative)
+                return @match innerdiff begin
+                    BSImpl.Term(; f = finner) && if finner isa Differential end => D(arg)
+                    _ => f(innerdiff)
+                end
+            elseif f === complex && length(args) == 2 && symtype(D.x) <: Real
+                dre = executediff(D, args[1]; simplify, throw_no_derivative)
+                dim = executediff(D, args[2]; simplify, throw_no_derivative)
+                if (iscall(dre) && operation(dre) isa Differential) ||
+                        (iscall(dim) && operation(dim) isa Differential)
+                    return D(arg)
+                end
+                _iszero_derivative(dim) && return dre
+                if SymbolicUtils.isconst(dre) && SymbolicUtils.isconst(dim)
+                    return Const{VartypeT}(complex(unwrap_const(dre), unwrap_const(dim)))
+                end
+                sT = promote_type(symtype(dre), symtype(dim))
+                if sT <: Real
+                    return Term{VartypeT}(
+                        complex, SArgsT((dre, dim));
+                        type = Complex{sT}, shape = SymbolicUtils.promote_shape(complex, shape(dre), shape(dim))
+                    )
+                end
+                return dre + Const{VartypeT}(im) * dim
             elseif f isa NormalDerivative # not constant in D.x, so stay unevaluated rather than 0
                 return D(arg)
             elseif f isa SymbolicUtils.Operator # operator applications return a new variable
